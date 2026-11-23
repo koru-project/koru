@@ -251,7 +251,7 @@ impl Rule {
                 return Err(err("status must be a 4xx or 5xx status".into()));
             }
         }
-        let path = raw.path.as_deref().map(PathPattern::parse).transpose().map_err(&err)?;
+        let path = raw.path.as_deref().map(PathPattern::parse).transpose().map_err(err)?;
         let path_loose = raw.path.as_deref().map(|p| match p.strip_suffix('*') {
             Some(prefix) => (prefix.to_ascii_lowercase().into_bytes(), true),
             None => (p.to_ascii_lowercase().into_bytes(), false),
@@ -261,7 +261,7 @@ impl Rule {
         let not_ip = IpSet::parse(&raw.not_ip).map_err(|e| err(format!("not_ip: {e}")))?;
         let mut when = Vec::new();
         for w in raw.when {
-            let field = Field::parse(&w.field).map_err(&err)?;
+            let field = Field::parse(&w.field).map_err(err)?;
             let text = |s: String| s.to_ascii_lowercase().into_bytes();
             let mut tests: Vec<Test> = Vec::new();
             tests.extend(w.contains.map(|s| Test::Contains(text(s))));

@@ -106,7 +106,7 @@ impl ValueDetector for Expression {
     }
 
     fn detect(&self, bytes: &[u8], kind: Kind) -> Option<Hit> {
-        if bytes.len() < 5 || !bytes.iter().any(|b| matches!(b, b'{' | b'#' | b'@' | b'(' | b'%')) {
+        if bytes.len() < 5 || !bytes.iter().any(|b| matches!(b, b'{' | b'#' | b'@' | b'(' | b'%' | b'<')) {
             return None;
         }
         let head = &bytes[..bytes.len().min(64 * 1024)];
@@ -135,6 +135,13 @@ impl ValueDetector for Expression {
             if lower.iter().any(|b| matches!(b, b'(' | b'=' | b'{')) {
                 return hit(Category::CodeInjection, Severity::Critical, format!("Java expression reaching the runtime ({found})"));
             }
+        }
+
+        // Velocity and FreeMarker directives that call into Java.
+        let velocity = (has(&lower, "#set(") || has(&lower, "#foreach(") || has(&lower, "#if(")) && has(&lower, "$") && (has(&lower, ".invoke(") || has(&lower, ".forname(") || has(&lower, ".getclass(") || has(&lower, ".exec(") || has(&lower, "class.inspect("));
+        let freemarker = has(&lower, "freemarker.template.utility") || has(&lower, "?new()") || (has(&lower, "<#assign") || has(&lower, "<#list") || has(&lower, "<#if")) && (has(&lower, "ex(") || has(&lower, "?api") || has(&lower, "exec"));
+        if velocity || freemarker {
+            return hit(Category::Ssti, Severity::Critical, if velocity { "Velocity directive calling into Java" } else { "FreeMarker directive running code" });
         }
 
         for (open, body) in template_bodies(&lower) {

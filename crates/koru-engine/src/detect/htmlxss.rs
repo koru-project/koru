@@ -176,7 +176,12 @@ fn judge_tag(tag: &Tag<'_>, rest: &[u8], depth: u8) -> Option<(Severity, String)
     }
     let has_attr = |n: &str| tag.attrs.iter().any(|(a, v)| a == n.as_bytes() && v.is_some_and(|v| !v.is_empty()));
     let attr = |n: &str| tag.attrs.iter().find(|(a, _)| a == n.as_bytes()).and_then(|(_, v)| *v).map(|v| v.to_ascii_lowercase());
-    match &tag.name[..] {
+    // `<x:script xmlns:x="http://www.w3.org/1999/xhtml">` is still a script element.
+    let local = tag.name.rsplit(|&b| b == b':').next().unwrap_or(&tag.name);
+    if tag.name.starts_with(b"v:") && (has_attr("src") || has_attr("href")) {
+        return Some((Severity::High, "VML element loading external content".into()));
+    }
+    match local {
         b"script" => {
             // Executable when the tag is complete, or loads a file.
             if has_attr("src") || has_attr("xlink:href") || has_attr("href") {
@@ -205,7 +210,8 @@ fn judge_tag(tag: &Tag<'_>, rest: &[u8], depth: u8) -> Option<(Severity, String)
             });
             Some((if js { Severity::Critical } else { Severity::High }, "<meta http-equiv> redirect".into()))
         }
-        b"link" if attr("rel").is_some_and(|v| v == b"import") && has_attr("href") => Some((Severity::High, "<link rel=import>".into())),
+        b"meta" if attr("charset").is_some_and(|v| has(&v, "utf-7") || has(&v, "utf7")) => Some((Severity::Critical, "<meta> switching the page to UTF-7".into())),
+        b"link" if attr("rel").is_some_and(|v| v == b"import" || v == b"stylesheet") && has_attr("href") => Some((Severity::High, "<link> loading an external resource".into())),
         b"style" if tag.closed && css_executes(&rest[..rest.len().min(4096)]) => Some((Severity::Critical, "script-running CSS in <style>".into())),
         _ => None,
     }
@@ -385,6 +391,18 @@ fn scan_script(v: &[u8], kind: Kind) -> Option<(Severity, String)> {
     // Reading the page's secrets through a call or an index.
     let lower = head.to_ascii_lowercase();
     if t.len() <= 300 {
+        // `document /*x*/ . cookie`, `(document)["cookie"]`: the same access, dressed up.
+        let squashed: Vec<u8> = strip_css_comments(&lower).into_iter().filter(|b| !b.is_ascii_whitespace() && !matches!(b, b'(' | b')' | b'"' | b'\'' | b'`')).collect();
+        if squashed.len() + 2 < lower.trim_ascii().len() && (has(&squashed, "document.cookie") || has(&squashed, "document[cookie]") || has(&squashed, "document.domain")) {
+            return Some((Severity::Critical, "obfuscated access to document.cookie or document.domain".into()));
+        }
+        // Tagged templates that hand a function to call: [].sort.call`${alert}1`
+        if let Some(i) = find(&lower, b"`") {
+            let body: Vec<u8> = lower[i..].iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
+            if ["${alert}", "${eval}", "${prompt}", "${confirm}", "${function}", "${settimeout}"].iter().any(|k| has(&body, k)) {
+                return Some((Severity::Critical, "template literal passing a function to call".into()));
+            }
+        }
         let secret = has(&lower, "document.cookie") || has(&lower, "document.domain") || has(&lower, "document[\"cookie\"]") || has(&lower, "document['cookie']") || has(&lower, "document?.cookie");
         if secret && (lower.contains(&b'(') || lower.contains(&b'[') || lower.contains(&b'=')) {
             return Some((Severity::Critical, "script reading document.cookie or document.domain".into()));
@@ -398,7 +416,9 @@ fn scan_script(v: &[u8], kind: Kind) -> Option<(Severity, String)> {
     if t.len() >= 40 {
         let sample = &t[..t.len().min(300)];
         let symbols = sample.iter().filter(|b| matches!(b, b'[' | b']' | b'(' | b')' | b'!' | b'+' | b'{' | b'}')).count();
-        if symbols * 10 >= sample.len() * 8 {
+        // In a form body `+` arrives as a space.
+        let spaces = sample.iter().filter(|b| **b == b' ').count();
+        if symbols * 10 >= sample.len() * 8 || (symbols * 10 >= sample.len() * 6 && (symbols + spaces) * 10 >= sample.len() * 9) {
             return Some((Severity::Critical, "JavaScript written only in brackets and punctuation (JSFuck)".into()));
         }
     }
@@ -429,6 +449,11 @@ pub fn analyze(v: &[u8], kind: Kind) -> Option<(Severity, String)> {
             if v.contains(&q) {
                 keep(&mut best, scan_markup(v, ctx, 0).map(|(s, w)| (s, format!("{w} (breaks out of a {}-quoted attribute)", q as char))));
             }
+        }
+        // `style=background:url(javascript:…)`: the value starts with the attribute.
+        if v.len() < 2048 && v[..v.len().min(6)].eq_ignore_ascii_case(b"style=") {
+            let spaced = [b"x ", v].concat();
+            keep(&mut best, scan_markup(&spaced, Context::ValueNoQuote, 0).map(|(s, w)| (s, format!("{w} (added to an unquoted attribute)"))));
         }
         if v.iter().any(u8::is_ascii_whitespace) || v.contains(&b'/') {
             keep(&mut best, scan_markup(v, Context::ValueNoQuote, 0).map(|(s, w)| (s, format!("{w} (added to an unquoted attribute)"))));

@@ -319,6 +319,20 @@ pub fn utf8_normalize(input: &[u8]) -> Option<Vec<u8>> {
                 continue;
             }
         }
+        // Angle quotation marks, which "best fit" conversions turn into < and >.
+        let fold = match (b, input.get(i + 1), input.get(i + 2)) {
+            (0xC2, Some(0xAB), _) => Some((b'<', 2)),
+            (0xC2, Some(0xBB), _) => Some((b'>', 2)),
+            (0xE2, Some(0x80), Some(0xB9)) => Some((b'<', 3)),
+            (0xE2, Some(0x80), Some(0xBA)) => Some((b'>', 3)),
+            _ => None,
+        };
+        if let Some((c, n)) = fold {
+            out.push(c);
+            i += n;
+            changed = true;
+            continue;
+        }
         out.push(b);
         i += 1;
     }

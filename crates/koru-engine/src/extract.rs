@@ -267,6 +267,13 @@ impl Collector<'_> {
                 let value = part[i + 1..].trim_ascii();
                 let value = value.strip_prefix(b"\"").and_then(|v| v.strip_suffix(b"\"")).unwrap_or(value);
                 self.push(Kind::CookieValue, name_of(&part[..i]), value.to_vec(), vec![]);
+                // A name that is not a plain token is a payload in its own right.
+                let name = &part[..i];
+                if !name.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'$' | b'[' | b']')) {
+                    self.push(Kind::CookieValue, String::new(), part.to_vec(), vec![]);
+                }
+            } else if part.len() >= 4 {
+                self.push(Kind::CookieValue, String::new(), part.to_vec(), vec![]);
             }
         }
     }
@@ -446,8 +453,17 @@ pub fn extract(req: &Request<'_>, limits: &Limits) -> Extracted {
                     let q = q.split(|&b| b == b'#').next().unwrap_or(q);
                     c.pairs(q, Kind::QueryName, Kind::RefererQuery);
                 }
+                // A referer is a URL; anything a URL cannot hold is worth a look.
+                if value.iter().any(|b| matches!(b, b'<' | b'>' | b'"' | b'\'' | b'`' | b'(' | b'{' | b' ' | b'\\') || *b < 0x20) {
+                    c.push(Kind::Header, lower, value.to_vec(), vec![]);
+                }
             }
             h if SKIPPED_HEADERS.contains(&h) || h.starts_with("sec-") => {}
+            // Upload endpoints that take the file name in a header.
+            "x-filename" | "x-file-name" | "x_filename" | "x.filename" => {
+                c.push(Kind::Filename, lower.clone(), value.to_vec(), vec![]);
+                c.push(Kind::Header, lower, value.to_vec(), vec![]);
+            }
             _ => c.push(Kind::Header, lower, value.to_vec(), vec![]),
         }
     }

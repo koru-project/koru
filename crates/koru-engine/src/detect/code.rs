@@ -70,6 +70,57 @@ fn php_call(lower: &[u8]) -> Option<&'static str> {
     None
 }
 
+/// Calls that hide the function name: `(system)('id')`, `$f[0]('id')`,
+/// `@$x("id")`, `system(whoami)`.
+fn php_indirect_call(lower: &[u8]) -> Option<&'static str> {
+    for (i, &b) in lower.iter().enumerate() {
+        match b {
+            b'(' => {
+                // (name)(…  or  (['name'])[0](…
+                let inner = &lower[i + 1..];
+                let Some(close) = inner.iter().take(40).position(|&c| c == b')') else { continue };
+                let name: Vec<u8> = inner[..close].iter().copied().filter(|c| !matches!(c, b'\'' | b'"' | b'[' | b']' | b' ')).collect();
+                let after = &inner[close + 1..];
+                let after = if after.starts_with(b"[") { after.iter().position(|&c| c == b']').map_or(after, |p| &after[p + 1..]) } else { after };
+                if after.starts_with(b"(") && PHP_EXEC.iter().any(|n| n.as_bytes() == name) {
+                    return Some("PHP function called through a parenthesised name");
+                }
+            }
+            b'$' if lower.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') => {
+                let mut j = i + 1;
+                while lower.get(j).is_some_and(|c| is_word(*c)) {
+                    j += 1;
+                }
+                let mut indexed = false;
+                while lower.get(j) == Some(&b'[') {
+                    let Some(p) = lower[j..].iter().take(40).position(|&c| c == b']') else { break };
+                    j += p + 1;
+                    indexed = true;
+                }
+                let silenced = i > 0 && lower[i - 1] == b'@';
+                let arg = lower.get(j + 1).copied();
+                if lower.get(j) == Some(&b'(') && (indexed || silenced) && arg.is_some_and(|c| matches!(c, b'\'' | b'"' | b'$' | b')') || c.is_ascii_digit()) {
+                    return Some("PHP variable called as a function");
+                }
+            }
+            _ => {}
+        }
+    }
+    // system(whoami): an unquoted command name as the only argument.
+    for name in ["system", "passthru", "shell_exec", "exec", "popen"] {
+        if let Some(i) = super::util::find_call(lower, name) {
+            let args = lower[i + name.len()..].trim_ascii_start();
+            let args = args.strip_prefix(b"(").unwrap_or(args);
+            if let Some(close) = args.iter().take(40).position(|&c| c == b')')
+                && super::cmdi::is_command(args[..close].split(|c| *c == b' ').next().unwrap_or_default())
+            {
+                return Some("PHP command execution with a bare command");
+            }
+        }
+    }
+    None
+}
+
 impl ValueDetector for CodeInjection {
     fn name(&self) -> &'static str {
         "code"
@@ -89,6 +140,18 @@ impl ValueDetector for CodeInjection {
         }
         if has(&t, "invokefunction") || has(&t, "\\think\\") {
             return hit(cat, Severity::High, "framework route that invokes an arbitrary function");
+        }
+        // Prototype pollution: a key that reaches Object.prototype.
+        if has(&t, "__proto__") || has(&t, "constructor") && has(&t, "prototype") {
+            let key = kind.is_name()
+                && (has(&t, "__proto__") || has(&t, "constructor.prototype") || has(&t, "constructor[prototype]") || has(&t, "constructor][prototype]"));
+            let in_value = has(&t, "\"__proto__\"") || has(&t, "__proto__[") || has(&t, "__proto__.") || has(&t, "[__proto__]") || has(&t, "constructor[prototype]") || has(&t, "constructor.prototype.");
+            if key || (in_value && t.len() <= 2048 && kind != Kind::Header) {
+                return hit(cat, Severity::Critical, "prototype pollution key");
+            }
+        }
+        if has(&t, "_$$nd_func$$_") {
+            return hit(Category::Deserialization, Severity::Critical, "node-serialize function marker");
         }
         if bytes.len() < 6 || !bytes.iter().any(|b| matches!(b, b'(' | b'<' | b'$')) {
             return None;
@@ -136,6 +199,18 @@ impl ValueDetector for CodeInjection {
         }
         if superglobal && short && (lower.contains(&b'(') || lower.contains(&b'`')) {
             return hit(cat, Severity::Critical, "PHP request variable used in code");
+        }
+        if short && let Some(what) = php_indirect_call(&lower) {
+            return hit(cat, Severity::Critical, what);
+        }
+        // `$_SERVER['x'];`: a superglobal being indexed.
+        if short && let Some((at, name)) = SUPERGLOBALS.first_at(&lower) {
+            if lower.get(at + name.len()) == Some(&b'[') {
+                return hit(cat, Severity::Critical, "PHP request variable indexed in a value");
+            }
+            if kind.is_name() && at == 0 {
+                return hit(cat, Severity::High, "parameter named after a PHP superglobal");
+            }
         }
         if let Some(found) = OTHER_RUNTIMES.first(&lower) {
             let sev = if short { Severity::Critical } else { Severity::High };

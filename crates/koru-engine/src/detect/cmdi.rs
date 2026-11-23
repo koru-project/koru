@@ -200,6 +200,11 @@ fn lookup(word: &[u8]) -> Option<Cmd> {
     std::str::from_utf8(base).ok().and_then(|b| KNOWN.get(b)).map(|c| Cmd::Known(c))
 }
 
+/// Whether `word` is a well-known command name.
+pub(super) fn is_command(word: &[u8]) -> bool {
+    matches!(lookup(word), Some(Cmd::Strong(_)))
+}
+
 fn skip_blank(s: &[u8], mut i: usize) -> usize {
     loop {
         while i < s.len() && (s[i] == b' ' || s[i] == b'\t') {

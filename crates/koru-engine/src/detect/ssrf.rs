@@ -14,6 +14,17 @@ const DANGEROUS_SCHEMES: &[&str] = &["gopher", "dict", "tftp", "ldap", "ldaps", 
 
 const METADATA_HOSTS: &[&str] = &["metadata.google.internal", "metadata.tencentyun.com", "metadata.azure.com", "instance-data", "metadata", "kubernetes.default.svc", "kubernetes.default"];
 
+/// Names that only resolve inside a container host or a cluster.
+const CONTAINER_HOSTS: &[&str] = &[
+    "host.docker.internal", "gateway.docker.internal", "kubernetes.docker.internal", "host.containers.internal",
+    "kubernetes.default.svc.cluster.local", "metadata.packet.net", "metadata.platformequinix.com",
+    "metadata.oraclecloud.com", "rancher-metadata",
+];
+
+/// Names for the machine itself.
+const LOOPBACK_NAMES: &[&str] =
+    &["localhost", "localhost.localdomain", "localhost4", "localhost4.localdomain4", "localhost6", "ip6-localhost", "ipv6-localhost", "ip6-loopback"];
+
 const REBINDING: &[&str] = &[".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me", ".vcap.me", ".lacolhost.com", ".burpcollaborator.net", ".oastify.com", ".interact.sh", ".dnslog.cn", ".ceye.io"];
 
 /// Parse an IPv4 address the way `inet_aton` does: 1 to 4 parts, each
@@ -106,7 +117,14 @@ impl ValueDetector for Ssrf {
         let text = std::str::from_utf8(bytes).ok()?.trim();
         // URL parsers disagree about `\`: browsers read it as `/`, others
         // keep or drop it. Judge both readings and keep the worse.
-        let clean: String = text.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+        let mut clean: String = text.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+        // `localhost/admin`, `host.docker.internal/`: a URL given without a scheme.
+        if let Some((host, _)) = clean.split_once('/') {
+            let host = host.to_ascii_lowercase();
+            if LOOPBACK_NAMES.contains(&host.as_str()) || CONTAINER_HOSTS.contains(&host.as_str()) || matches!(host.as_str(), "localtest.me" | "lvh.me") {
+                clean = format!("http://{clean}");
+            }
+        }
         let slashed = judge(&clean.replace('\\', "/"));
         if !clean.contains('\\') {
             return slashed;
@@ -134,7 +152,12 @@ fn judge(url: &str) -> Option<Hit> {
         if !matches!(scheme.as_str(), "" | "http" | "https" | "ftp" | "ws" | "wss") {
             return None;
         }
-        let rest = rest.strip_prefix("//")?;
+        // `http:127.0.0.1`: some clients accept the URL without slashes.
+        let Some(rest) = rest.strip_prefix("//") else {
+            let host = rest.split(['/', '?', '#', ':']).next().unwrap_or(rest);
+            let internal = parse_ipv4(host).is_some_and(|(ip, _)| zone_v4(ip) != Zone::Public) || LOOPBACK_NAMES.contains(&host);
+            return if internal && scheme.starts_with("http") { hit(cat, Severity::Critical, format!("URL without slashes points at an internal address ({host})")) } else { None };
+        };
         let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
         // What follows the last `@` is where the request really goes.
         let (userinfo, hostport) = match authority.rsplit_once('@') {
@@ -158,9 +181,9 @@ fn judge(url: &str) -> Option<Hit> {
             }
         } else if let Some((ip, canonical)) = parse_ipv4(&host) {
             (zone_v4(ip), !canonical)
-        } else if METADATA_HOSTS.contains(&host.as_str()) {
+        } else if METADATA_HOSTS.contains(&host.as_str()) || CONTAINER_HOSTS.contains(&host.as_str()) {
             (Zone::Metadata, false)
-        } else if host == "localhost" || host.ends_with(".localhost") || host == "localhost.localdomain" || host == "ip6-localhost" {
+        } else if LOOPBACK_NAMES.contains(&host.as_str()) || host.ends_with(".localhost") {
             (Zone::Loopback, false)
         } else {
             // Helper domains that resolve to an address named in the host.

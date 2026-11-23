@@ -387,6 +387,11 @@ and for differential tests; the engine does not use it.
   before any koru hook runs. Such requests never reach the upstream, but
   they are not logged as events and ignore `block_status`. Fixing this
   needs a hook in Pingora or a fork.
+- No HTTP/3 (QUIC): Pingora implements HTTP/1 and HTTP/2 only. Decided
+  (2026-11-23) to wait for Pingora rather than build QUIC into koru; until
+  then, an edge proxy or CDN can terminate HTTP/3 in front of koru
+  (`trusted_proxies` keeps the client address). Clients fall back to
+  HTTP/2 since koru never advertises HTTP/3.
 - Listener addresses only change on restart; everything else reloads on
   SIGHUP.
 - CRS rule conversion and the bot challenge are not started.

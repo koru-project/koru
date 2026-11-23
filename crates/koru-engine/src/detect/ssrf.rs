@@ -117,7 +117,12 @@ impl ValueDetector for Ssrf {
         let text = std::str::from_utf8(bytes).ok()?.trim();
         // URL parsers disagree about `\`: browsers read it as `/`, others
         // keep or drop it. Judge both readings and keep the worse.
-        let mut clean: String = text.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+        // Apache mod_proxy: `unix:<padding>|http://backend/` reroutes the request.
+        let l = text.to_ascii_lowercase();
+        if l.starts_with("unix:") && (l.contains("|http://") || l.contains("|https://")) {
+            return hit(Category::Ssrf, Severity::Critical, "unix: socket prefix rerouting a proxied request");
+        }
+                let mut clean: String = text.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
         // `localhost/admin`, `host.docker.internal/`: a URL given without a scheme.
         if let Some((host, _)) = clean.split_once('/') {
             let host = host.to_ascii_lowercase();

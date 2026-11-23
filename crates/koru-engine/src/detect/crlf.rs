@@ -57,19 +57,43 @@ impl ValueDetector for Crlf {
         let lower = head.to_ascii_lowercase();
         // Text typed into a form legitimately has line breaks; a URL,
         // cookie or header value does not.
-        let free_text = matches!(kind, Kind::FormValue | Kind::JsonValue | Kind::MultipartValue | Kind::XmlText);
+        let free_text = matches!(kind, Kind::FormValue | Kind::JsonValue | Kind::MultipartValue | Kind::XmlText | Kind::XmlAttr | Kind::BodyRaw);
+        let has_break = bytes.iter().any(|b| matches!(b, b'\r' | b'\n'));
+        // Nothing legitimate puts a line break in the path or a parameter name.
+        if has_break && kind == Kind::Path {
+            return hit(Category::HeaderInjection, Severity::Critical, "line break in the request path");
+        }
+        // Values that never hold several lines of text.
+        let strict = matches!(kind, Kind::Header | Kind::CookieValue | Kind::PathSegment);
         for start in line_starts(&lower) {
             let line = &lower[start..];
             let name_len = line.iter().take(40).take_while(|b| b.is_ascii_alphanumeric() || **b == b'-').count();
             if name_len >= 2 && line.get(name_len) == Some(&b':') {
                 let name = &line[..name_len];
                 let known = HEADERS.iter().any(|h| h.as_bytes() == name);
-                if known && (!free_text || name == b"set-cookie") {
+                // In free text only when the value opens with the line break:
+                // prose does not start that way, an injected header does.
+                let opens = lower[..start].iter().all(|b| matches!(b, b'\r' | b'\n'));
+                if known && (!free_text || name == b"set-cookie" || opens) {
                     return hit(Category::HeaderInjection, Severity::Critical, format!("line break followed by a {} header", String::from_utf8_lossy(name)));
                 }
                 if !free_text {
-                    return hit(Category::HeaderInjection, Severity::High, "line break followed by a header-like line");
+                    let sev = if strict { Severity::Critical } else { Severity::High };
+                    return hit(Category::HeaderInjection, sev, "line break followed by a header-like line");
                 }
+            }
+            // A second request smuggled after the first: `\nGET /x HTTP/1.1`.
+            if let Some(m) = ["get ", "post ", "put ", "head ", "delete ", "options ", "patch ", "connect ", "trace "].iter().find(|m| line.starts_with(m.as_bytes())) {
+                let rest = &line[m.len()..line.len().min(m.len() + 2048)];
+                let first = rest.split(|b| matches!(b, b'\r' | b'\n')).next().unwrap_or(rest);
+                if super::util::find(first, b" http/").is_some() {
+                    let sev = if free_text && head.len() > 256 { Severity::High } else { Severity::Critical };
+                    return hit(Category::HeaderInjection, sev, "line break followed by an HTTP request line");
+                }
+            }
+            // A blank line and then markup: a whole response body.
+            if strict && line.starts_with(b"<") && start >= 2 && lower[..start].iter().rev().take(4).filter(|b| **b == b'\n').count() >= 2 {
+                return hit(Category::HeaderInjection, Severity::Critical, "blank line followed by markup (response splitting)");
             }
             if !free_text && line.starts_with(b"http/1.") {
                 return hit(Category::HeaderInjection, Severity::Critical, "line break followed by an HTTP status line");

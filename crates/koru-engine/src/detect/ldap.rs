@@ -34,6 +34,22 @@ impl ValueDetector for Ldap {
         if (v.starts_with(b"(&(") || v.starts_with(b"(|(") || v.starts_with(b"(!(")) && v.ends_with(b"))") && v.contains(&b'=') {
             return hit(Category::LdapInjection, Severity::Critical, "value is a complete LDAP filter");
         }
+        // A `)` with nothing open before it closes the application's clause;
+        // what follows is the attacker's own: john)(sn~=smith, bar)(&), *)!(sn=*
+        if let Some(close) = v.iter().position(|&b| b == b')')
+            && !v[..close].contains(&b'(')
+        {
+            let rest = v[close + 1..].strip_prefix(b"!").or_else(|| v[close + 1..].strip_prefix(b"|")).or_else(|| v[close + 1..].strip_prefix(b"&")).unwrap_or(&v[close + 1..]);
+            if let Some(clause) = rest.strip_prefix(b"(") {
+                let name = clause.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'-').count();
+                let op = &clause[name..];
+                let filter_op = name >= 2 && (op.starts_with(b"=") || op.starts_with(b"~=") || op.starts_with(b">=") || op.starts_with(b"<="));
+                let boolean = clause.starts_with(b"&") || clause.starts_with(b"|") || clause.starts_with(b"!");
+                if filter_op || boolean {
+                    return hit(Category::LdapInjection, Severity::Critical, "closes an LDAP filter clause and adds another");
+                }
+            }
+        }
         // Close a clause, then open a new one or a boolean operator.
         let breaks = ["*)(", ")(|", ")(&", ")(!", "*))", ")|(", ")&("].iter().any(|p| has(&v, p));
         let attr = v.windows(2).any(|w| w[0].is_ascii_alphanumeric() && w[1] == b'=');

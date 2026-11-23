@@ -15,6 +15,7 @@ use pingora::proxy::{ProxyHttp, Session};
 use pingora::upstreams::peer::HttpPeer;
 
 use crate::config::{Config, Mode, OnError, OversizeBody, Site, SiteTable};
+use crate::events::EventSink;
 use crate::policy::{self, IpSet};
 
 /// Everything a request needs that changes on a config reload.
@@ -22,11 +23,17 @@ pub struct Runtime {
     pub sites: SiteTable,
     pub trusted_proxies: IpSet,
     pub engine: Engine,
+    pub events: EventSink,
 }
 
 impl Runtime {
-    pub fn new(config: Config) -> Self {
-        Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new() }
+    /// Build the runtime for a configuration; opens the event log.
+    pub fn new(config: Config) -> Result<Self, String> {
+        let events = match &config.event_log {
+            Some(path) => EventSink::open(path)?,
+            None => EventSink::to_log(),
+        };
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events })
     }
 }
 
@@ -118,7 +125,7 @@ fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, b
         (false, _) => "pass",
     };
     let event_id = new_event_id();
-    log_event(&event_id, site, session, client, action, if attack { "attack detected" } else { "below threshold" }, Some(&verdict));
+    log_event(&rt.events, &event_id, site, session, client, action, if attack { "attack detected" } else { "below threshold" }, Some(&verdict));
     if block { Decision::Block { status: site.block_status, event_id, error: "blocked by koru" } } else { Decision::Forward }
 }
 
@@ -149,7 +156,7 @@ async fn respond_json(session: &mut Session, status: u16, body: String) -> Resul
 }
 
 /// One line per noteworthy request, as JSON, under the `koru::event` target.
-fn log_event(event_id: &str, site: &Site, session: &Session, client: Option<IpAddr>, action: &str, reason: &str, verdict: Option<&Verdict>) {
+fn log_event(events: &EventSink, event_id: &str, site: &Site, session: &Session, client: Option<IpAddr>, action: &str, reason: &str, verdict: Option<&Verdict>) {
     let req = session.req_header();
     let findings: Vec<_> = verdict
         .map(|v| &v.findings[..])
@@ -170,6 +177,7 @@ fn log_event(event_id: &str, site: &Site, session: &Session, client: Option<IpAd
     let event = serde_json::json!({
         "event_id": event_id,
         "site": site.name,
+        "host": request_host(session),
         "action": action,
         "reason": reason,
         "score": verdict.map_or(0, Verdict::score),
@@ -178,7 +186,7 @@ fn log_event(event_id: &str, site: &Site, session: &Session, client: Option<IpAd
         "target": String::from_utf8_lossy(req.raw_path()),
         "findings": findings,
     });
-    log::warn!(target: "koru::event", "{event}");
+    events.write(event);
 }
 
 fn new_event_id() -> String {
@@ -186,9 +194,9 @@ fn new_event_id() -> String {
 }
 
 /// Refuse a request for a policy reason (not an engine verdict).
-async fn refuse(session: &mut Session, site: &Site, client: Option<IpAddr>, status: u16, reason: &str, retry_after: Option<u64>) -> Result<bool> {
+async fn refuse(session: &mut Session, rt: &Runtime, site: &Site, client: Option<IpAddr>, status: u16, reason: &str, retry_after: Option<u64>) -> Result<bool> {
     let event_id = new_event_id();
-    log_event(&event_id, site, session, client, "block", reason, None);
+    log_event(&rt.events, &event_id, site, session, client, "block", reason, None);
     let body = serde_json::json!({"error": reason, "event_id": event_id}).to_string();
     let mut resp = ResponseHeader::build(status, Some(4))?;
     resp.insert_header(http::header::CONTENT_TYPE, "application/json")?;
@@ -261,10 +269,10 @@ impl ProxyHttp for KoruProxy {
             && !trusted
         {
             if site.ip_deny.contains(ip) {
-                return refuse(session, &site, client, 403, "client address is denied", None).await;
+                return refuse(session, &rt, &site, client, 403, "client address is denied", None).await;
             }
             if !site.ip_allow.is_empty() && !site.ip_allow.contains(ip) {
-                return refuse(session, &site, client, 403, "client address is not on the allow list", None).await;
+                return refuse(session, &rt, &site, client, 403, "client address is not on the allow list", None).await;
             }
         }
         if site.https_redirect && !ctx.tls {
@@ -280,12 +288,12 @@ impl ProxyHttp for KoruProxy {
         }
         let method = session.req_header().method.as_str();
         if !site.allowed_methods.iter().any(|m| m == method) {
-            return refuse(session, &site, client, 405, "method not allowed", None).await;
+            return refuse(session, &rt, &site, client, 405, "method not allowed", None).await;
         }
         if let (Some(limit), Some(ip), false) = (site.rate_limit.as_ref(), client, trusted)
             && let Err(retry) = limit.check(ip)
         {
-            return refuse(session, &site, client, 429, "rate limit exceeded", Some(retry)).await;
+            return refuse(session, &rt, &site, client, 429, "rate limit exceeded", Some(retry)).await;
         }
         if site.mode == Mode::Off || trusted {
             return Ok(false);

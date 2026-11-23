@@ -36,6 +36,7 @@ cat > "$work/koru.toml" <<TOML
 listen_http = ["127.0.0.1:18081"]
 listen_https = ["127.0.0.1:18444"]
 trusted_proxies = ["127.0.0.1"]
+event_log = "$work/events.jsonl"
 
 [[site]]
 hosts = ["block.test"]
@@ -154,11 +155,18 @@ check  "forwarded: chain through proxy"  "X-Forwarded-For=198.51.100.9, 127.0.0.
     "$(curl -s -H 'Host: detect.test' -H 'X-Forwarded-For: 198.51.100.9' "$url/echo")"
 check  "forwarded: https scheme"         "X-Forwarded-Proto=https|X-Forwarded-Host=secure.test" "$(curl -s $tls https://secure.test:18444/echo)"
 
+# Events are JSON lines in their own file.
+check  "event log: a block was recorded" '"reason":"attack detected"' "$(grep -m1 '"location":"query:id"' "$work/events.jsonl")"
+check  "event log: a refusal was recorded" '"client":"203.0.113.9"' "$(grep -m1 'client address is denied' "$work/events.jsonl")"
+# Rotation: move the file away; the reload below starts a new one.
+mv "$work/events.jsonl" "$work/events.1"
+
 # Reload: trust the client that was being blocked.
 write_config 'ip_trust = ["198.51.100.9"]'
 kill -HUP $waf; sleep 1
 expect "reload: trusted client skips inspection" 200 -H 'Host: block.test' -H 'X-Forwarded-For: 198.51.100.9' "$url/?id=1%27%20or%20%271%27=%271"
 expect "reload: others still blocked"            403 -H 'Host: block.test' -H 'X-Forwarded-For: 198.51.100.10' "$url/?id=1%27%20or%20%271%27=%271"
+check  "event log: reopened after rotation" '"client":"198.51.100.10"' "$(cat "$work/events.jsonl" 2>/dev/null)"
 # A broken file must leave the running configuration alone.
 echo 'not toml [' > "$work/koru.toml"
 kill -HUP $waf; sleep 1

@@ -1,6 +1,7 @@
 //! Koru reverse proxy: Pingora integration, configuration and logging.
 
 pub mod config;
+pub mod events;
 pub mod policy;
 pub mod proxy;
 pub mod tls;
@@ -27,28 +28,27 @@ struct Reloader {
 
 impl Reloader {
     fn reload(&self) {
-        match Config::load(&self.path) {
-            Ok(config) => {
-                let listeners: Vec<String> = config.listen_http.iter().chain(&config.listen_https).cloned().collect();
-                if listeners != self.listeners {
-                    log::warn!("reload: listener addresses changed; they only take effect on restart");
+        // Everything is prepared first and applied only if all of it loads:
+        // a bad file must never take a running proxy down or half-apply.
+        let prepared = Config::load(&self.path).map_err(|e| e.to_string()).and_then(|config| {
+            let listeners: Vec<String> = config.listen_http.iter().chain(&config.listen_https).cloned().collect();
+            if listeners != self.listeners {
+                log::warn!("reload: listener addresses changed; they only take effect on restart");
+            }
+            let certs = if self.certs.is_some() { Some(CertTable::load(&config.tls)?) } else { None };
+            let sites = config.sites.len();
+            Ok((Runtime::new(config)?, certs, sites))
+        });
+        match prepared {
+            Ok((runtime, certs, sites)) => {
+                match (&self.certs, certs) {
+                    (Some(resolver), Some(table)) if !table.is_empty() => resolver.replace(table),
+                    (Some(_), _) => log::warn!("reload: no site has certificates any more; keeping the loaded ones"),
+                    _ => {}
                 }
-                // Certificates first: if they do not load, nothing changes.
-                if let Some(resolver) = &self.certs {
-                    match CertTable::load(&config.tls) {
-                        Ok(table) if !table.is_empty() => resolver.replace(table),
-                        Ok(_) => log::warn!("reload: no site has certificates any more; keeping the loaded ones"),
-                        Err(e) => {
-                            log::error!("reload: keeping the current configuration: {e}");
-                            return;
-                        }
-                    }
-                }
-                let sites = config.sites.len();
-                self.runtime.store(Arc::new(Runtime::new(config)));
+                self.runtime.store(Arc::new(runtime));
                 log::info!("reload: configuration applied ({sites} host entries)");
             }
-            // A bad file must never take a running proxy down.
             Err(e) => log::error!("reload: keeping the current configuration: {e}"),
         }
     }
@@ -98,7 +98,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>) -> Result<std::convert:
 
     let listen_http = config.listen_http.clone();
     let listen_https = config.listen_https.clone();
-    let proxy = KoruProxy::new(Runtime::new(config));
+    let proxy = KoruProxy::new(Runtime::new(config)?);
     let runtime = proxy.handle();
     let mut service = pingora::proxy::http_proxy_service(&server.configuration, proxy);
     for addr in &listen_http {

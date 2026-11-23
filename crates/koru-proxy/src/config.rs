@@ -75,6 +75,7 @@ struct RawServer {
     threads: Option<usize>,
     #[serde(default)]
     trusted_proxies: Vec<String>,
+    event_log: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -275,6 +276,8 @@ pub struct Config {
     pub threads: usize,
     /// Proxies in front of koru whose `X-Forwarded-For` is believed.
     pub trusted_proxies: IpSet,
+    /// File that receives one JSON line per event; the process log if unset.
+    pub event_log: Option<String>,
     pub sites: SiteTable,
 }
 
@@ -411,7 +414,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && tls.is_empty() {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, threads, trusted_proxies, sites })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, threads, trusted_proxies, event_log: raw.server.event_log, sites })
     }
 }
 

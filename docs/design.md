@@ -179,6 +179,10 @@ The upstream receives `X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Proto` and
 `X-Forwarded-Host`. Values sent by the client are replaced unless the request
 came through a trusted proxy, in which case the chain is extended.
 
+Events (attacks found, requests refused by policy) are JSON lines: to the
+file named by `[server] event_log`, or to the process log without it. The
+file is reopened on SIGHUP, so log rotation is "rename, then signal".
+
 Still planned: ACME.
 
 ## Proxy decisions (Pingora 0.9)

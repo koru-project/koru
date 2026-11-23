@@ -33,6 +33,22 @@ impl PhraseSet {
         self.automaton.find(haystack).map(|m| self.phrases[m.pattern().as_usize()])
     }
 
+    /// The leftmost phrase found, with its position.
+    pub fn first_at(&self, haystack: &[u8]) -> Option<(usize, &'static str)> {
+        self.automaton.find(haystack).map(|m| (m.start(), self.phrases[m.pattern().as_usize()]))
+    }
+
+    /// Every occurrence of every phrase, overlapping ones included.
+    pub fn all<'h>(&'h self, haystack: &'h [u8]) -> impl Iterator<Item = (usize, &'static str)> + 'h {
+        self.automaton.find_overlapping_iter(haystack).map(|m| (m.start(), self.phrases[m.pattern().as_usize()]))
+    }
+
+    /// Build from the non-comment lines of an embedded word list.
+    pub fn from_list(text: &'static str) -> Self {
+        let lines: Vec<&'static str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+        Self::new(Box::leak(lines.into_boxed_slice()))
+    }
+
     pub fn any(&self, haystack: &[u8]) -> bool {
         self.automaton.is_match(haystack)
     }

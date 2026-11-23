@@ -41,6 +41,56 @@ const WRAPPERS: &[&str] = &[
 static SENSITIVE_SET: LazyLock<PhraseSet> = LazyLock::new(|| PhraseSet::new(SENSITIVE));
 static SENSITIVE_PATH_SET: LazyLock<PhraseSet> = LazyLock::new(|| PhraseSet::new(SENSITIVE_PATHS));
 
+/// Longer lists of files that should not be reachable, from the OWASP CRS
+/// (see `data/crs/README.md`): one for the request path, one for values.
+static LISTED_PATHS: LazyLock<PhraseSet> = LazyLock::new(|| PhraseSet::from_list(include_str!("../../data/crs/restricted-files.data")));
+static LISTED_AI: LazyLock<PhraseSet> = LazyLock::new(|| PhraseSet::from_list(include_str!("../../data/crs/ai-critical-artifacts.data")));
+static LISTED_VALUES: LazyLock<PhraseSet> = LazyLock::new(|| PhraseSet::from_list(include_str!("../../data/crs/lfi-os-files.data")));
+
+/// Listed names that are also ordinary project files or directories: a
+/// source browser or an admin panel shows them all day. Reported, but not
+/// enough to block on their own.
+const ORDINARY: &[&str] = &[
+    "package.json", "package-lock.json", "npm-shrinkwrap.json", "gruntfile.js", "webpack.config.js", "yarn.lock",
+    "composer.json", "composer.lock", "packages.json", "bower.json", "dockerfile", "phpcs.xml", "cargo.toml",
+    "pyproject.toml", "pytest.ini", "go.mod", "go.sum", "setup.py", "build.zig.zon", "compose.yml", "compose.yaml",
+    "bitbucket-pipelines.yml", "kustomization.yml", "chart.yaml", "vercel.json", "netlify.toml", "remix.config.js",
+    "node_modules/", "perl/", "anaconda3/", "miniconda3/", "openvpn/", "nbproject/", "desktop.ini", "thumbs.db",
+    ".gitkeep", ".ds_store", "coverage.xml", "__pycache__/", "/tmp/", "tmp/", "var/www", "var/log", "var/mail",
+    "program files", "www/logs", ".cache/", ".config/", ".tools/", ".vscode", ".idea", ".npm/", ".bundle/",
+    ".prettierrc", ".eslintrc", ".editorconfig", ".rubocop", ".profile", ".pass", ".pwd", ".history", "config.",
+    "config_", "config-", "data/", "library/", "logs/", "sb/config", "server/default", "php/", "php5/", "apache/",
+    "apache2/", "mysql/", "security.yml", "services.yml", "routing.yml", "parameters.yml", "database.yml",
+    "database.yaml", ".bun", ".java/", ".snap/", ".gem", ".pip/", ".m2/", ".rvm/", ".nvm/", ".vim/", ".nano",
+    ".fish", ".atom/", ".cargo/", ".rustup", ".gradle/", ".keras/", ".access/", ".wine/", ".tor/", ".pki/",
+    ".cups/", ".dbus/", ".gnome", ".redhat/", ".konan/", ".plenv", ".pyenv/", ".rbenv/", ".sdkman/", ".cpan/",
+    ".bowerrc", ".yarnrc", ".pnpmrc", ".condarc", ".gemrc", ".nanorc", ".curlrc", ".wgetrc", ".vimrc", ".bashrc",
+    ".zshrc", ".cshrc", ".tcshrc", ".kshrc", ".ashrc", ".zshenv", ".envrc", ".forward", ".digrc", ".oh-my-",
+    "etc/x11", "etc/vim", "etc/xml", "etc/opt", "etc/init", "etc/java", "etc/perl", "etc/mail", "etc/menu",
+    "sys/dev", "sys/fs", "sys/bus", "/sys/", "wp-cli.", "www/", "home/",
+];
+
+/// The best listed file in `norm`: the name, and whether it is serious.
+/// A name only counts where a path component starts.
+fn listed(set: &PhraseSet, norm: &[u8]) -> Option<(&'static str, bool)> {
+    let mut ordinary = None;
+    for (at, name) in set.all(norm) {
+        // `.sql.gz` style entries are suffixes; everything else must start a component.
+        let aligned = name.starts_with(".sql.") || name.starts_with('/') || at == 0 || matches!(norm[at - 1], b'/' | b'=' | b' ' | b':');
+        if !aligned {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let bare = lower.trim_start_matches('/');
+        if ORDINARY.iter().any(|o| bare.starts_with(o.trim_start_matches('/'))) {
+            ordinary = Some((name, false));
+        } else {
+            return Some((name, true));
+        }
+    }
+    ordinary
+}
+
 /// Lowercase, unify separators, drop `.` segments and repeated slashes.
 fn normalise(bytes: &[u8]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -108,7 +158,7 @@ impl ValueDetector for Traversal {
 
     fn detect(&self, bytes: &[u8], kind: Kind) -> Option<Hit> {
         // Nothing here is possible without a separator, a colon or a null.
-        if bytes.len() < 3 || !bytes.iter().any(|b| matches!(b, b'/' | b'\\' | b':' | 0)) {
+        if bytes.len() < 3 || !bytes.iter().any(|b| matches!(b, b'/' | b'\\' | b':' | b'.' | 0)) {
             return None;
         }
         let norm = normalise(bytes);
@@ -127,6 +177,10 @@ impl ValueDetector for Traversal {
             }
             if c.dotdots > 0 && norm.contains(&0) {
                 return hit(cat, Severity::High, "request path has parent segments and a null byte");
+            }
+            if let Some((f, serious)) = listed(&LISTED_AI, &norm).or_else(|| listed(&LISTED_PATHS, &norm)) {
+                let sev = if serious { Severity::Critical } else { Severity::Medium };
+                return hit(cat, sev, format!("request path names the restricted file `{f}`"));
             }
             return None;
         }
@@ -171,6 +225,18 @@ impl ValueDetector for Traversal {
         }
         if null_then_ext && (c.dotdots > 0 || norm.contains(&b'/')) {
             return hit(cat, Severity::High, "null byte cuts off a file extension");
+        }
+        if norm.len() <= 2048
+            && let Some((f, serious)) = listed(&LISTED_VALUES, &norm)
+        {
+            // A bare path is a request for the file; inside a sentence it may be talk about it.
+            let bare = !norm.iter().any(u8::is_ascii_whitespace) && norm.len() <= 256;
+            let sev = match (serious, bare) {
+                (true, true) => Severity::Critical,
+                (true, false) => Severity::High,
+                (false, _) => Severity::Low,
+            };
+            return hit(cat, sev, format!("value names the system file `{f}`"));
         }
         None
     }

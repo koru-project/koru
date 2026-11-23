@@ -4,6 +4,7 @@ pub mod config;
 pub mod events;
 pub mod policy;
 pub mod proxy;
+pub mod rules;
 pub mod tls;
 
 use std::path::PathBuf;

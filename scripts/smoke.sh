@@ -50,6 +50,27 @@ $1
 path = "/paste/*"
 detectors = ["xss"]
 
+[[site.rule]]
+name = "health check"
+action = "allow"
+path = "/health"
+
+[[site.rule]]
+name = "admin is internal"
+action = "block"
+status = 404
+path = "/admin/*"
+not_ip = ["192.0.2.0/24"]
+
+[[site.rule]]
+name = "no scripted logins"
+action = "block"
+path = "/login"
+methods = ["POST"]
+[[site.rule.when]]
+field = "header:user-agent"
+regex = "(?i)^python-requests"
+
 [[site]]
 hosts = ["detect.test"]
 upstreams = ["http://127.0.0.1:19002"]
@@ -130,6 +151,18 @@ expect "exclusion: no path tricks"       403 -H 'Host: block.test' -d 'c=<script
 for i in 1 2 3; do expect "rate limit: request $i"  200 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/"; done
 expect "rate limit: request 4"           429 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/"
 expect "rate limit: another client"      200 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.51' "$url/"
+
+# User-defined rules.
+sqli='id=1%27%20or%20%271%27=%271'
+expect "rule: allow skips inspection"     200 -H 'Host: block.test' "$url/health?$sqli"
+expect "rule: allow is exact"             403 -H 'Host: block.test' --path-as-is "$url/health/../x?$sqli"
+expect "rule: block with its own status"  404 -H 'Host: block.test' "$url/admin/users"
+expect "rule: block survives encoding"    404 -H 'Host: block.test' "$url/%41dmin/users"
+expect "rule: block survives dot segments" 404 -H 'Host: block.test' --path-as-is "$url/x/../admin/users"
+expect "rule: not_ip exempts"             200 -H 'Host: block.test' -H 'X-Forwarded-For: 192.0.2.7' "$url/admin/users"
+expect "rule: header regex"               403 -H 'Host: block.test' -A 'python-requests/2.31' -d 'u=a' "$url/login"
+expect "rule: other clients pass"         200 -H 'Host: block.test' -d 'u=a' "$url/login"
+check  "rule: named in the event log"     '"reason":"rule: admin is internal"' "$(grep -m1 'admin is internal' "$work/events.jsonl")"
 
 # Bodies larger than the inspection limit are streamed, but their first
 # part is inspected before any of it is forwarded.

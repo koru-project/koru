@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::Deserialize;
 
 use crate::policy::{Exclusion, IpSet, PathPattern, RateLimit};
+use crate::rules::{RawRule, Rule};
 use crate::tls::TlsFiles;
 
 #[derive(Debug, thiserror::Error)]
@@ -135,6 +136,8 @@ struct RawSite {
     tls: Option<RawTls>,
     #[serde(default)]
     https_redirect: bool,
+    #[serde(default)]
+    rule: Vec<RawRule>,
 }
 
 fn default_methods() -> Vec<String> {
@@ -207,6 +210,8 @@ pub struct Site {
     pub exclusions: Vec<Exclusion>,
     /// Answer plain-HTTP requests with a redirect to HTTPS.
     pub https_redirect: bool,
+    /// User-defined rules, in the order they are checked.
+    pub rules: Vec<Rule>,
     next: AtomicUsize,
 }
 
@@ -355,6 +360,10 @@ impl Config {
             if rs.https_redirect && raw.server.listen_https.is_empty() {
                 return invalid(format!("site {label}: https_redirect needs server.listen_https"));
             }
+            let mut rules = Vec::new();
+            for raw_rule in rs.rule {
+                rules.push(Rule::parse(raw_rule, |s| (400..600).contains(&s)).map_err(|e| ConfigError::Invalid(format!("site {label}: {e}")))?);
+            }
             let mut exclusions = Vec::new();
             for ex in &rs.exclude {
                 let path = ex.path.as_deref().map(PathPattern::parse).transpose().map_err(|e| ConfigError::Invalid(format!("site {label}: exclude: {e}")))?;
@@ -383,6 +392,7 @@ impl Config {
                 rate_limit,
                 exclusions,
                 https_redirect: rs.https_redirect,
+                rules,
                 next: AtomicUsize::new(0),
             });
             for h in &rs.hosts {

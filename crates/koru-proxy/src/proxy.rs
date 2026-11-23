@@ -17,6 +17,7 @@ use pingora::upstreams::peer::HttpPeer;
 use crate::config::{Config, Mode, OnError, OversizeBody, Site, SiteTable};
 use crate::events::EventSink;
 use crate::policy::{self, IpSet};
+use crate::rules;
 
 /// Everything a request needs that changes on a config reload.
 pub struct Runtime {
@@ -304,6 +305,36 @@ impl ProxyHttp for KoruProxy {
             && let Err(retry) = limit.check(ip)
         {
             return refuse(session, &rt, &site, client, 429, "rate limit exceeded", Some(retry)).await;
+        }
+        // The site's own rules, in order; the first block or allow decides.
+        if !site.rules.is_empty() && !trusted {
+            let (decision, logged) = {
+                let header = session.req_header();
+                let view = rules::View {
+                    method: header.method.as_str(),
+                    target: header.raw_path(),
+                    host: request_host(session).unwrap_or_default(),
+                    headers: &header.headers,
+                    body: session.get_buffered_body().map_or(&[][..], |b| b.as_ref()),
+                    client,
+                };
+                let mut logged = Vec::new();
+                let decision = rules::evaluate(&site.rules, &view, |r| logged.push(r));
+                (decision, logged)
+            };
+            for rule in logged {
+                let reason = format!("rule: {}", rule.name);
+                log_event(&rt.events, &site, session, client, Outcome { event_id: &new_event_id(), action: "log", reason: &reason, verdict: None });
+            }
+            if let Some(rule) = decision {
+                let reason = format!("rule: {}", rule.name);
+                match rule.action {
+                    rules::Action::Block => return refuse(session, &rt, &site, client, rule.status.unwrap_or(site.block_status), &reason, None).await,
+                    // Allowed requests are routine (health checks, webhooks)
+                    // and are not logged; add a `log` rule to record them.
+                    _ => return Ok(false),
+                }
+            }
         }
         if site.mode == Mode::Off || trusted {
             return Ok(false);

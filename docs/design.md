@@ -152,7 +152,8 @@ locations = ["json:/content"]
 ```
 
 Order of checks for a request: host routing (404), denied / not-allowed
-address (403), method (405), rate limit (429), then inspection. Each refusal
+address (403), method (405), rate limit (429), the site's own rules, then
+inspection. Each refusal
 is logged as an event with its reason.
 
 The client address is the TCP peer, unless the peer is in
@@ -163,6 +164,19 @@ An exclusion's `path` never matches a request path containing `..`, `//`,
 `%`, `\` or `;`: the server behind koru may read such a path differently
 from koru, and an attacker must not be able to borrow an exclusion by
 spelling a path so that it only looks like the excluded one.
+
+User-defined rules (`[[site.rule]]`) block, allow or log by path, method,
+client address and conditions on the path, query, a query parameter, a
+header, a cookie, the host or the buffered body (`contains`, `equals`,
+`prefix`, `suffix`, `regex`, `exists`, each negatable). They are checked in
+order and the first block or allow decides. The two actions match paths
+differently on purpose: a block rule sees the path decoded, with `..`, `//`,
+`;params` and case removed, so it cannot be dodged by respelling; an allow
+rule sees the path exactly as sent and refuses ambiguous ones, so it cannot
+be reached by a path that merely resolves to it. Rules apply in every mode,
+including `off`, but not to `ip_trust` clients. A `body` condition only sees
+a body that was buffered: nothing in mode `off`, and nothing for bodies over
+`body_inspect_limit`.
 
 Reload: `SIGHUP` re-reads the file, builds a new immutable `Arc<Runtime>`
 and swaps it with `arc-swap`; in-flight requests finish on the old one. A

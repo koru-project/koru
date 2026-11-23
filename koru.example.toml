@@ -40,6 +40,38 @@ body_timeout_secs = 10
 # requests = 300
 # window_secs = 60
 
+# Your own rules, checked in order after the access policy; the first block
+# or allow that matches decides. A rule matches when all its conditions do.
+#   action   block (status optional) | allow (forward without inspection) | log
+#   path     exact, or a prefix when it ends in `*`
+#   methods, ip, not_ip
+#   when     field = path | query | query:<name> | header:<name> | cookie:<name> | host | body
+#            with one of: contains, equals, prefix, suffix (ignore case), regex, exists
+#            and optionally `not = true`
+# Block rules match the path after decoding and resolving `..`, ignoring case,
+# so they cannot be dodged with /Admin or /%61dmin. Allow rules match the path
+# exactly as sent, so they cannot be reached by a path that only resolves to it.
+# [[site.rule]]
+# name = "admin is internal"
+# action = "block"
+# status = 404
+# path = "/admin/*"
+# not_ip = ["10.0.0.0/8"]
+#
+# [[site.rule]]
+# name = "no scripted logins"
+# action = "block"
+# path = "/login"
+# methods = ["POST"]
+# [[site.rule.when]]
+# field = "header:user-agent"
+# regex = "(?i)^(curl|python-requests)"
+#
+# [[site.rule]]
+# name = "health check"
+# action = "allow"
+# path = "/health"
+
 # Findings to ignore. `path` is exact, or a prefix when it ends in `*`;
 # `detectors` are names from the event log's "source" field; `locations` are
 # prefixes of its "location" field. Leave a key out to mean "any".

@@ -335,7 +335,7 @@ that publishes a discovery document.
 - The first sign-in creates a local user without a password; sessions,
   the audit trail and everything else then work as for any user.
   Removing someone means removing them at the provider, or from the lists,
-  and ending their sessions (`koru admin user delete`).
+  and ending their sessions (`koru admin user remove`).
 - Local passwords keep working: the WAF's interface must stay reachable
   when the provider is down, not least because the provider may sit behind
   the WAF.

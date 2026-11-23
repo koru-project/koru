@@ -1,0 +1,290 @@
+# koru
+
+A web application firewall and reverse proxy in one binary, written in Rust
+on [Pingora](https://github.com/cloudflare/pingora).
+
+koru stands where nginx or Caddy would in front of your applications:
+it terminates TLS, routes by host and path, and forwards. On the way it
+inspects every request with its own detection engine and blocks attacks,
+or only logs them while you find out what your traffic looks like.
+
+> **Status: pre-release (0.1.0).** Everything below is built and covered by
+> tests, but koru has not yet run in front of real traffic or under load,
+> and its ACME, Cloudflare and OIDC support has only been tested against
+> stand-ins. Start in `detect` mode, on something you can roll back.
+> No licence has been chosen yet.
+
+## What it does
+
+**Firewall**
+
+- Detects SQL injection, cross-site scripting, path traversal, command
+  injection and more, after undoing the encodings attackers hide behind
+  (URL, base64, JSON, HTML entities, nested).
+- Every decision is explainable: which value, where in the request, how it
+  was decoded, which detector, what score.
+- Per site or per route: `off`, `detect` (log only) or `block`.
+- Your own rules, exclusions for false positives, IP allow/deny lists,
+  rate limits, and allow/deny by country with a GeoIP database.
+
+**Reverse proxy**
+
+- HTTP/1.1, HTTP/2, WebSocket, streaming responses.
+- Automatic certificates (ACME): HTTP-01, or DNS-01 through Cloudflare for
+  wildcards and internal names. Or your own certificate files.
+- Routes by path with their own upstreams, prefix stripping, rewrites,
+  redirects and header changes.
+- Several upstreams per site, failover when one refuses connections, and
+  health checks.
+- Static files, response compression (zstd, brotli, gzip), custom error
+  pages.
+- Access control: basic authentication, forward authentication (ask
+  another service), client certificates (mTLS) with koru's own CA.
+- Reload without dropping connections.
+
+**Admin interface** (optional; leave it out with the lite build)
+
+- Overview, events with the evidence for each finding, a live request log.
+- Edit sites in the browser; the configuration file stays the source of
+  truth, comments included, with history and rollback.
+- Sign in with a local password or through an OpenID Connect provider.
+- English and Turkish, light and dark.
+
+## Screenshots
+
+The admin interface, with sample traffic.
+
+**Events**: each attack with the evidence: which value, how it was decoded,
+which detector. "Ignore here…" turns a false positive into a narrow exclusion.
+
+![Events page: a list of blocked and detected requests with their countries, and the detail of one SQL injection](docs/images/events.png)
+
+**Overview**: traffic, attacks, and where they come from.
+
+![Overview page: request and attack counts, charts, and the most frequent detectors, client addresses, countries and paths](docs/images/overview.png)
+
+**Requests**: a live log of everything koru handled, not only attacks.
+
+![Requests page: recent requests with status, client, country, time taken and size](docs/images/requests.png)
+
+**Site editor**: the same settings as the configuration file, which stays
+the source of truth.
+
+![Site editor: host names, upstream servers, mode, timeouts, headers and other forwarding settings](docs/images/site.png)
+
+## Quick start
+
+You need Rust 1.89 or newer, and Node with corepack for the admin
+interface.
+
+```sh
+git clone https://github.com/koru-project/koru && cd koru
+
+# The admin interface is built first and embedded in the binary.
+corepack pnpm --dir ui install
+corepack pnpm --dir ui build
+cargo build --release
+
+cp koru.example.toml koru.toml      # then edit it
+./target/release/koru check -c koru.toml
+./target/release/koru run   -c koru.toml
+```
+
+For a proxy without the admin interface, skip the `pnpm` steps and build
+with `cargo build --release -p koru-cli --no-default-features`.
+
+A minimal configuration:
+
+```toml
+[server]
+listen_http = ["0.0.0.0:8080"]
+
+[[site]]
+hosts = ["example.com"]
+upstreams = ["http://127.0.0.1:3000"]
+mode = "detect"        # log attacks, block nothing; "block" when you are ready
+```
+
+To change the configuration, edit the file and send `SIGHUP`
+(`kill -HUP <pid>`). A file that does not load is refused and the running
+configuration stays in force.
+
+### With Docker Compose
+
+`deploy/compose/` has two examples: `full/` (proxy and admin interface) and
+`lite/` (proxy only). See [deploy/compose/README.md](deploy/compose/README.md).
+
+```sh
+cd deploy/compose/full
+# edit koru/koru.toml: your upstreams, mode = "detect"
+docker compose up -d --build
+docker compose run --rm koru admin user add admin -c /etc/koru/koru.toml
+```
+
+## Configuration
+
+[`koru.example.toml`](koru.example.toml) documents every setting with an
+example. A few common shapes:
+
+**HTTPS with automatic certificates**
+
+```toml
+[server]
+listen_http = ["0.0.0.0:80"]
+listen_https = ["0.0.0.0:443"]
+
+[server.acme]
+dir = "/var/lib/koru/acme"
+
+[[site]]
+hosts = ["example.com"]
+upstreams = ["http://127.0.0.1:3000"]
+tls = "acme"
+https_redirect = true
+```
+
+**One wildcard certificate for many internal sites** (DNS-01, no inbound port)
+
+```toml
+[server.acme]
+dir = "/var/lib/koru/acme"
+dns = "cloudflare"
+cloudflare_token_file = "/etc/koru/cloudflare-token"
+
+[[server.acme.certificate]]
+hosts = ["*.home.example.com"]
+```
+
+**An API on its own upstream, a webhook left uninspected, an old path redirected**
+
+```toml
+[[site]]
+hosts = ["example.com"]
+upstreams = ["http://127.0.0.1:3000"]
+mode = "block"
+
+[[site.route]]
+path = "/api/*"
+upstreams = ["http://127.0.0.1:4000"]
+strip_prefix = "/api"
+
+[[site.route]]
+path = "/webhook/*"
+mode = "off"
+
+[[site.route]]
+path = "/old/*"
+redirect = "/new{path}"
+redirect_status = 301
+```
+
+**A static site, with a fallback for single-page applications**
+
+```toml
+[[site]]
+hosts = ["app.example.com"]
+root = "/var/www/app"
+fallback = "/index.html"
+compress = true
+```
+
+**Applications behind a sign-in service** (forward authentication)
+
+```toml
+[[site]]
+hosts = ["sonarr.home.example.com"]
+upstreams = ["http://10.0.0.20:8989"]
+
+[site.forward_auth]
+url = "http://account:8080/gate/check"
+copy_headers = ["Remote-User", "Remote-Email", "Remote-Groups"]
+```
+
+**The admin interface**
+
+```toml
+[admin]
+listen = "0.0.0.0:9443"
+db = "/var/lib/koru/admin.db"
+tls = "self-signed"
+```
+
+```sh
+koru admin user add admin -c koru.toml
+```
+
+## Trying it safely
+
+1. Run koru beside what you have now, on other ports, with every site in
+   `mode = "detect"`.
+2. Send it real traffic and read the events (the admin interface's Events
+   page, or `event_log`). Use **Ignore here…** on false positives; it
+   writes a narrow exclusion.
+3. When the event list shows only real attacks, switch sites to
+   `mode = "block"`, one at a time.
+
+## Command line
+
+| Command | What it does |
+|---|---|
+| `koru run -c koru.toml` | Run the proxy. `SIGHUP` reloads the file. |
+| `koru check -c koru.toml` | Validate a configuration and exit. |
+| `koru admin user add NAME -c koru.toml` | Create an admin user (also `list`, `passwd`, `remove`). |
+| `koru hash-password` | Hash a password for `[site.basic_auth]`. |
+| `koru ca init DIR --name …` | Create a CA for client certificates (also `issue`, `revoke`, `list`, `crl`). |
+| `koru inspect FILE…` | Run the engine on raw HTTP request files and explain the verdict. |
+| `koru bench`, `koru lines` | Measure detection on labelled corpora. |
+
+## How well it detects
+
+Measured with the tools' own runners. Both suites were also used while
+tuning the engine, so expect lower numbers on traffic it has not seen.
+
+| Suite | Attacks caught | Normal requests blocked |
+|---|---|---|
+| BlazeHTTP (658 attacks, 33,218 normal) | 650 (98.8%) | 7 (0.02%) |
+| GoTestWAF (673 attacks, 141 benign) | 656 (97.5%) | 0 |
+
+## What it does not do (yet)
+
+- HTTP/3, TCP/UDP proxying, response caching, FastCGI.
+- Load balancing other than round-robin.
+- DNS providers other than Cloudflare for DNS-01.
+- Roles in the admin interface: every admin can change everything.
+- Inspection of response bodies, or of request bodies beyond
+  `body_inspect_limit`.
+- Published images or packages: you build it yourself.
+
+[`docs/design.md`](docs/design.md) has the reasoning behind each part and
+the full list of known gaps.
+
+## Development
+
+```sh
+cargo test                       # unit tests
+cargo clippy --all-targets
+corepack pnpm --dir ui test      # interface tests
+
+# End-to-end tests; each starts koru and throwaway upstreams.
+# They need a release build, python3, curl and openssl.
+scripts/smoke.sh                 # blocking, policy, reload
+scripts/proxy-test.sh            # routes, failover, health checks, WebSocket
+scripts/static-test.sh           # files, compression, error pages, basic auth
+scripts/gate-test.sh             # forward auth, self-signed upstreams, streaming
+scripts/geo-test.sh              # countries, request log
+scripts/admin-test.sh            # admin API
+scripts/oidc-test.sh             # OIDC sign-in
+scripts/mtls-test.sh scripts/ca-test.sh          # client certificates
+scripts/acme-test.sh scripts/acme-dns-test.sh    # certificates (need Docker, for Pebble)
+```
+
+The workspace:
+
+| Crate | Role |
+|---|---|
+| `koru-engine` | The detection engine: a pure library, no I/O. |
+| `koru-proxy` | The Pingora proxy, configuration, TLS, ACME. |
+| `koru-admin` | The admin API and embedded web interface. |
+| `koru-ca` | The client-certificate authority. |
+| `koru-cli` | The `koru` binary. |
+| `ui/` | The admin interface (React, TypeScript). |

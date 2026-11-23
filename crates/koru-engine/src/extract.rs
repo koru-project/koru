@@ -111,6 +111,17 @@ impl Default for Limits {
     }
 }
 
+/// Whether a body is binary data rather than text in some encoding:
+/// more than a few control characters near its start. Text has none, in
+/// any encoding (UTF-16 has NULs, which are not counted), and markup with
+/// control characters in it is not well-formed, so nothing that a parser
+/// would accept is taken for binary.
+fn looks_binary(body: &[u8]) -> bool {
+    let head = &body[..body.len().min(1024)];
+    let control = head.iter().filter(|&&b| matches!(b, 0x01..=0x08 | 0x0e..=0x1f | 0x7f)).count();
+    control * 50 > head.len()
+}
+
 /// The result of extraction.
 #[derive(Debug, Default)]
 pub struct Extracted {
@@ -513,7 +524,10 @@ pub fn extract(req: &Request<'_>, limits: &Limits) -> Extracted {
                     Err(_) => {}
                 }
             }
-            if !structured && (has(b"xml") || trimmed.starts_with(b"<")) {
+            // Ciphertext and other binary data start with `<` one time in
+            // 256; read as markup, random bytes then look like anything.
+            let binary = looks_binary(trimmed);
+            if !structured && (has(b"xml") || (trimmed.starts_with(b"<") && !binary)) {
                 c.xml(body);
                 structured = true;
                 // Markup that nobody declared as XML may just as well be an
@@ -522,7 +536,7 @@ pub fn extract(req: &Request<'_>, limits: &Limits) -> Extracted {
                     c.push(Kind::FormValue, String::new(), trimmed.to_vec(), vec![]);
                 }
             }
-            if !structured && (has(b"x-www-form-urlencoded") || looks_like_form(trimmed)) {
+            if !structured && (has(b"x-www-form-urlencoded") || (!binary && looks_like_form(trimmed))) {
                 c.pairs(trimmed, Kind::FormName, Kind::FormValue);
                 c.unsplit(trimmed, Kind::FormValue);
                 structured = true;
@@ -636,6 +650,32 @@ mod tests {
         assert_eq!(first(get(&e, "filename:f")), b"a.php");
         let e = run(b"/", vec![("Content-Type", b"multipart/form-data; boundary=XX")], b"garbage");
         assert_eq!(e.malformed_body, Some("multipart"));
+    }
+
+    #[test]
+    fn binary_bodies_are_not_read_as_markup() {
+        // Deterministic "ciphertext" that happens to start with `<`.
+        let mut body = vec![b'<'];
+        let mut x: u32 = 0x9e3779b9;
+        for _ in 0..8000 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            body.push((x >> 8) as u8);
+        }
+        assert!(looks_binary(&body));
+        for ct in [&b"application/offset+octet-stream"[..], b"application/octet-stream", b""] {
+            let e = run(b"/upload", vec![("Content-Type", ct)], &body);
+            assert!(!e.values.iter().any(|v| matches!(v.kind, Kind::XmlText | Kind::XmlAttr | Kind::FormValue | Kind::FormName)), "{:?}", String::from_utf8_lossy(ct));
+        }
+        // Declared as XML, it is read as XML whatever it looks like.
+        assert!(run(b"/", vec![("Content-Type", b"text/xml")], &body).values.iter().any(|v| v.kind == Kind::XmlText));
+        // Text is text: plain, accented, UTF-16, with tabs and newlines.
+        assert!(!looks_binary(b"<a>\tte\xc3\xa9xt\r\n</a>"));
+        assert!(!looks_binary(b"<\0a\0>\0t\0e\0x\0t\0<\0/\0a\0>\0"));
+        assert!(!looks_binary(b""));
+        let undeclared = run(b"/", vec![], b"<a><b>1' or '1'='1</b></a>");
+        assert!(undeclared.values.iter().any(|v| v.kind == Kind::XmlText), "undeclared markup is still read");
     }
 
     #[test]

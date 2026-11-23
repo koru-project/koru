@@ -71,7 +71,11 @@ pub fn detect(value: &[u8]) -> Option<(Severity, String)> {
         if let Some(stmt) = rest.strip_prefix(b";") {
             let stmt = stmt.trim_ascii_start();
             // `; select name(`, `; select @@version`, `; select … from …`
-            let select = stmt.strip_prefix(b"select ").is_some_and(|list| {
+            let select = stmt.strip_prefix(b"select").is_some_and(|list| {
+                if !list.first().is_some_and(|c| matches!(c, b' ' | b'*' | b'@' | b'(')) {
+                    return false;
+                }
+                let list = list.trim_ascii_start();
                 let name = list.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
                 list.starts_with(b"@") || list.starts_with(b"*") || (name > 0 && list.get(name) == Some(&b'(')) || has(list, " from ")
             });
@@ -95,6 +99,24 @@ pub fn detect(value: &[u8]) -> Option<(Severity, String)> {
         if starts_with_any(call, DELAYS) {
             return Some((Severity::Critical, format!("closes a {q}-quoted string and calls a delay function")));
         }
+        // `' or json_valid (id);`, `' and starts_with(password,…) and 'true`:
+        // a condition that calls a function, in a value that ends the way
+        // an injection does.
+        if let Some(cond) = rest.strip_prefix(b"or ").or_else(|| rest.strip_prefix(b"and ")) {
+            let name = cond.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
+            let call = name >= 2 && cond[name..].trim_ascii_start().starts_with(b"(");
+            let index = name >= 2 && cond[name..].starts_with(b"[") || cond[name..].starts_with(b"~");
+            let ended = s.ends_with(b"--") || s.ends_with(b"#") || s.ends_with(b";");
+            // …and 'true : the value re-opens the string it closed.
+            let reentry = s.iter().rposition(|c| *c == b).filter(|&last| last > i).is_some_and(|last| {
+                let after = &s[last + 1..];
+                let before = s[..last].trim_ascii_end();
+                after.len() <= 10 && after.iter().all(u8::is_ascii_alphanumeric) && (before.ends_with(b"and") || before.ends_with(b"or") || before.ends_with(b"="))
+            });
+            if (call || index) && (ended || call && reentry) {
+                return Some((Severity::Critical, format!("closes a {q}-quoted string and adds a condition calling a function")));
+            }
+        }
     }
 
     // benchmark(N, md5(…)): the MySQL timing probe, complete or not.
@@ -103,6 +125,64 @@ pub fn detect(value: &[u8]) -> Option<(Severity, String)> {
         if args.first().is_some_and(u8::is_ascii_digit) && ["md5(", "sha1(", "sha(", "encode(", "rand(", "now(", "sha2("].iter().any(|f| has(args, f)) {
             return Some((Severity::Critical, "benchmark() timing probe".into()));
         }
+    }
+    // PostgreSQL casts used to force an error that leaks the value:
+    // `unistr(password)::int`, `current_user::int`.
+    for ty in ["::int", "::text", "::bool", "::bigint", "::jsonb", "::json", "::regclass", "::numeric", "::double precision", "::varchar"] {
+        if let Some(i) = find(s, ty.as_bytes()) {
+            let after_ok = s.get(i + ty.len()).is_none_or(|c| !c.is_ascii_alphanumeric());
+            let before = &s[..i];
+            let secret = ["current_user", "session_user", "user", "version()", "password", "current_database()"].iter().any(|w| before.ends_with(w.as_bytes()));
+            if after_ok && (before.ends_with(b")") && before.contains(&b'(') || secret) && !has(s, "' ? '") {
+                return Some((Severity::Critical, "PostgreSQL cast on a function result or a secret".into()));
+            }
+        }
+    }
+    // Comments standing in for spaces between keywords: SELECT/**/password/**/FROM/**/users
+    const KEYWORDS: &[&str] = &["select", "union", "from", "drop", "insert", "delete", "update", "where", "table", "into", "and", "or", "order", "having", "limit", "all"];
+    let lower = value.to_ascii_lowercase();
+    let mut glued = 0;
+    let mut keywords = 0;
+    let mut i = 0;
+    while let Some(o) = find(&lower[i..], b"/*").map(|p| p + i) {
+        let Some(c) = find(&lower[o + 2..], b"*/").map(|p| p + o + 4) else { break };
+        let before = lower[..o].iter().rev().take_while(|b| b.is_ascii_alphabetic()).count();
+        let after = lower[c..].iter().take_while(|b| b.is_ascii_alphabetic()).count();
+        let (wb, wa) = (&lower[o - before..o], &lower[c..c + after]);
+        // An executable comment carries the keyword inside it.
+        let body = &lower[o + 2..c - 2];
+        let skip = body.iter().take_while(|b| **b == b'!' || b.is_ascii_digit()).count();
+        let inner = &body[skip..];
+        if before > 0 || after > 0 {
+            glued += 1;
+        }
+        // `DROP/*x*/users`: a statement keyword glued to a comment and a name.
+        if after > 0 && [&b"drop"[..], b"select", b"insert", b"delete", b"update", b"union"].contains(&wb) && (o == before || !lower[o - before - 1].is_ascii_alphanumeric()) {
+            keywords += 1;
+        }
+        keywords += [wb, wa, inner].iter().filter(|w| KEYWORDS.iter().any(|k| k.as_bytes() == **w)).count();
+        i = c;
+    }
+    if glued >= 1 && keywords >= 2 || glued >= 2 && keywords >= 1 {
+        return Some((Severity::Critical, "comments used in place of spaces between SQL keywords".into()));
+    }
+    // Pieces of the classic metadata and error-based reads.
+    if has(s, "from information_schema.") || has(s, "from `information_schema`") || has(s, "from mysql.user") || has(s, "from pg_catalog.") || has(s, "from sysobjects") || has(s, "from all_tables") {
+        return Some((Severity::Critical, "reads the database's own catalogue".into()));
+    }
+    if has(s, "(select") && has(s, "concat(") && (has(s, "floor(rand(") || has(s, "count(*)") || has(s, "0x")) {
+        return Some((Severity::Critical, "error-based extraction query".into()));
+    }
+    if let Some(i) = find(s, b"concat(0x") {
+        let hex = s[i + 9..].iter().take_while(|b| b.is_ascii_hexdigit()).count();
+        if hex >= 4 {
+            return Some((Severity::Critical, "CONCAT with hex-encoded marker strings".into()));
+        }
+    }
+    if let Some(i) = find(s, b";set @").or_else(|| find(s, b"; set @")).or_else(|| find(s, b";declare @")).or_else(|| find(s, b"; declare @"))
+        && (s[i..].contains(&b'=') || has(&s[i..], " as ") || has(&s[i..], "char"))
+    {
+        return Some((Severity::Critical, "a stacked SET / DECLARE of a SQL variable".into()));
     }
     // `9999 or /*+ hint */ true`, `9999 or {if …}`: a number, a boolean
     // operator, and syntax only a database reads.
@@ -178,6 +258,18 @@ mod tests {
             ";RePLAcE/*test*/test/*test*/(id, name) VALUES (1, 'test');",
             "OR '{\"b\":2}'::jsonb <@ '{\"a\":1, \"b\":2}'::jsonb",
             "OR '{\"a\":\"b\"}' ? 'a'",
+            "admin@juice-sh.op\\' or json_valid (id);",
+            "x' or array[id] is not null--",
+            "1' and starts_with(password,$$t$$) and 'true",
+            "unistr(password)::int",
+            "1+current_user::int",
+            "';SELECT*@@version#--(){}",
+            "DROP/*comment*/sampletable",
+            "SELECT/*avoid-spaces*/password/**/FROM/**/Members",
+            "0/**/union/*!50000select*/table_name`foo`/**/",
+            "from information_schema.tables where table_schema=database() limit",
+            "concat(0x223e3c62723e,version(),0x3c696d67207372633d22)",
+            "mod(1,1);SET @a = X'5345542040747066'",
         ] {
             assert!(detect(v.as_bytes()).is_some(), "{v}");
         }
@@ -201,6 +293,12 @@ mod tests {
             "O'Brien; update your records",
             "a 'quoted'; select your seat (row 3)",
             "it's here; select one from the list",
+            "is this your parents' or yours?",
+            "it's good and bad (mostly)",
+            "body { margin: 0 /* reset */; padding: 0 /* reset */ }",
+            "a /* note */ b",
+            "std::int x = f();",
+            "rating::integer",
         ] {
             assert!(detect(v.as_bytes()).is_none(), "{v}");
         }

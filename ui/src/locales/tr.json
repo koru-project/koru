@@ -327,7 +327,10 @@
     "gateHeadersHint": "Hizmetin yanıtından arka sunucuya verilen başlıklar, her satıra bir tane. İstemcinin bu adlarla gönderdikleri her zaman silinir.",
     "gateTimeout": "En fazla bekleme (saniye)",
     "gateSkip": "Bu yolda sitenin kimlik doğrulama hizmetini atla",
-    "gateOwn": "Bu rotanın kendi kimlik doğrulama hizmeti var (yapılandırma dosyasından düzenleyin)"
+    "gateOwn": "Bu rotanın kendi kimlik doğrulama hizmeti var (yapılandırma dosyasından düzenleyin)",
+    "routeMode": "Denetim",
+    "routeModeHint": "Güvenlik duvarının yalnızca bu yol için kipi.",
+    "routeModeSite": "Site ile aynı ({{mode}})"
   },
   "config": {
     "title": "Yapılandırma dosyası",

@@ -30,6 +30,7 @@ pub struct RawRoute {
     pub basic_auth: Option<RawBasicAuth>,
     pub forward_auth: Option<RawRouteForwardAuth>,
     pub upstream_tls_verify: Option<bool>,
+    pub mode: Option<crate::config::Mode>,
     #[serde(default)]
     pub request_headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -338,6 +339,8 @@ pub struct Route {
     pub forward_auth: Option<Option<Arc<ForwardAuth>>>,
     /// Whether an HTTPS upstream's certificate is checked; the site's setting when absent.
     pub upstream_tls_verify: Option<bool>,
+    /// Inspection for this route (off, detect, block); the site's when absent.
+    pub mode: Option<crate::config::Mode>,
     pub rewrite: Rewrite,
     pub redirect: Option<Redirect>,
     pub request_headers: HeaderOps,
@@ -385,6 +388,7 @@ impl Route {
             basic_auth,
             forward_auth,
             upstream_tls_verify: raw.upstream_tls_verify,
+            mode: raw.mode,
             rewrite,
             redirect,
             request_headers: HeaderOps::parse(&raw.request_headers).map_err(|e| at(format!("request_headers: {e}")))?,

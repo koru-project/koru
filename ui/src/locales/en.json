@@ -327,7 +327,10 @@
     "gateHeadersHint": "Headers of the service's answer given to the upstream, one per line. What a client sends under these names is always removed.",
     "gateTimeout": "Wait at most (seconds)",
     "gateSkip": "Skip the site's authentication service on this path",
-    "gateOwn": "This route has its own authentication service (edit it in the configuration file)"
+    "gateOwn": "This route has its own authentication service (edit it in the configuration file)",
+    "routeMode": "Inspection",
+    "routeModeHint": "The firewall's mode for this path only.",
+    "routeModeSite": "As the site ({{mode}})"
   },
   "config": {
     "title": "Configuration file",

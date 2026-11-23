@@ -68,6 +68,7 @@ function tidyRoute(r: Route): Route {
   if (auth) route.basic_auth = auth
   if (r.forward_auth !== undefined) route.forward_auth = r.forward_auth
   if (r.upstream_tls_verify !== undefined) route.upstream_tls_verify = r.upstream_tls_verify
+  if (r.mode) route.mode = r.mode
   if (r.strip_prefix?.trim()) route.strip_prefix = r.strip_prefix.trim()
   if (r.rewrite?.trim()) route.rewrite = r.rewrite.trim()
   if (r.redirect?.trim()) {
@@ -479,6 +480,16 @@ export default function SiteEditor() {
                   <div className="grid-2">
                     <Field label={t('site.routePath')} htmlFor={`${rid}-p`} hint={t('site.routePathHint')}>
                       <input id={`${rid}-p`} type="text" className="mono" placeholder="/api/*" value={r.path} onChange={(e) => upd({ path: e.target.value })} />
+                    </Field>
+                    <Field label={t('site.routeMode')} htmlFor={`${rid}-mo`} hint={t('site.routeModeHint')}>
+                      <select id={`${rid}-mo`} value={r.mode ?? ''} onChange={(e) => upd({ mode: (e.target.value || undefined) as Route['mode'] })}>
+                        <option value="">{t('site.routeModeSite', { mode: t(`mode.${draft.mode ?? 'detect'}`) })}</option>
+                        {(['off', 'detect', 'block'] as const).map((m) => (
+                          <option key={m} value={m}>
+                            {t(`mode.${m}`)}
+                          </option>
+                        ))}
+                      </select>
                     </Field>
                     <Field label={t('site.routeRedirect')} htmlFor={`${rid}-rd`} hint={t('site.routeRedirectHint')}>
                       <input id={`${rid}-rd`} type="text" className="mono" placeholder="/new{path}" value={r.redirect ?? ''} onChange={(e) => upd({ redirect: e.target.value })} />

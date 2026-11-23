@@ -135,8 +135,17 @@ enum Decision {
 
 /// Run the engine on the request with `body`, apply the site's exclusions
 /// and mode, and log the event.
+/// The inspection mode for a request: its route's, or the site's.
+fn mode_of(site: &Site, session: &Session) -> Mode {
+    if site.routes.is_empty() {
+        return site.mode;
+    }
+    site.mode(site.route_for(path_and_query(session.req_header()).0))
+}
+
 fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, body: &[u8]) -> Decision {
     let header = session.req_header();
+    let mode = mode_of(site, session);
     let request = Request {
         method: header.method.as_str(),
         target: header.raw_path(),
@@ -148,7 +157,7 @@ fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, b
         Err(_) => {
             let event_id = new_event_id();
             log::error!(target: "koru::event", "engine panicked; event_id={event_id} site={} on_error={:?}", site.name, site.on_error);
-            if site.on_error == OnError::Block && site.mode == Mode::Block {
+            if site.on_error == OnError::Block && mode == Mode::Block {
                 return Decision::Block { status: 500, event_id, error: "request could not be inspected" };
             }
             return Decision::Forward;
@@ -170,7 +179,7 @@ fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, b
         }
     }
     let attack = verdict.is_attack(site.threshold);
-    let block = attack && site.mode == Mode::Block;
+    let block = attack && mode == Mode::Block;
     let action = match (attack, block) {
         (_, true) => "block",
         (true, false) => "detect",
@@ -513,7 +522,7 @@ impl KoruProxy {
                 }
             }
         }
-        if site.mode == Mode::Off || trusted {
+        if site.mode(ctx.route) == Mode::Off || trusted {
             return Ok(false);
         }
 
@@ -668,7 +677,7 @@ impl ProxyHttp for KoruProxy {
     fn early_request_body_buffer_limit(&self, session: &Session, _ctx: &Self::CTX) -> Option<usize> {
         let rt = self.runtime.load();
         let site = rt.sites.lookup(request_host(session)?)?;
-        if site.mode == Mode::Off || client_ip(session, &rt.trusted_proxies).is_some_and(|ip| site.ip_trust.contains(ip)) {
+        if mode_of(site, session) == Mode::Off || client_ip(session, &rt.trusted_proxies).is_some_and(|ip| site.ip_trust.contains(ip)) {
             return None;
         }
         let oversize = declared_length(session).is_some_and(|n| n > site.body_inspect_limit);

@@ -394,6 +394,11 @@ impl Site {
         }
     }
 
+    /// What is done with the engine's verdict on route `route`.
+    pub fn mode(&self, route: Option<usize>) -> Mode {
+        route.and_then(|i| self.routes.get(i)).and_then(|r| r.mode).unwrap_or(self.mode)
+    }
+
     pub fn upstream_tls_verify(&self, route: Option<usize>) -> bool {
         route.and_then(|i| self.routes.get(i)).and_then(|r| r.upstream_tls_verify).unwrap_or(self.upstream_tls_verify)
     }
@@ -1026,6 +1031,10 @@ redirect = "https://a{uri}"
         assert_eq!(a.pool(Some(0)).unwrap().len(), 2);
         assert_eq!(a.pool(Some(2)).unwrap().upstream(0).host, "web", "a route without upstreams uses the site's");
         assert_eq!(a.pool_ids(), [None, Some(0)]);
+        assert_eq!((a.mode(None), a.mode(Some(0))), (Mode::Detect, Mode::Detect));
+        let modes = Config::parse("[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"m\"]\nupstreams=[\"http://a\"]\nmode=\"block\"\n[[site.route]]\npath=\"/webhook\"\nmode=\"off\"\n[[site.route]]\npath=\"/beta/*\"\nmode=\"detect\"\n").unwrap();
+        let m = modes.sites.lookup("m").unwrap();
+        assert_eq!((m.mode(None), m.mode(m.route_for(b"/webhook")), m.mode(m.route_for(b"/beta/x")), m.mode(m.route_for(b"/other"))), (Mode::Block, Mode::Off, Mode::Detect, Mode::Block));
         let www = c.sites.lookup("www.a").unwrap();
         assert!(www.redirect.is_some() && www.pool(None).is_none() && www.pool_ids().is_empty());
 

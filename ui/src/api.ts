@@ -281,6 +281,8 @@ export interface Route {
   /** Its own settings, or false to leave the route out of the site's. */
   forward_auth?: ForwardAuth | false
   upstream_tls_verify?: boolean
+  /** Inspection on this route; the site's mode when absent. */
+  mode?: 'off' | 'detect' | 'block'
   strip_prefix?: string
   rewrite?: string
   redirect?: string

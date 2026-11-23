@@ -102,6 +102,14 @@ strip_prefix = "/v1"
 rewrite = "/v2{path}"
 
 [[site.route]]
+path = "/webhook/*"
+mode = "off"
+
+[[site.route]]
+path = "/beta/*"
+mode = "detect"
+
+[[site.route]]
 path = "/static/*"
 [site.route.request_headers]
 X-Env = "static"
@@ -165,6 +173,16 @@ check  "route: dot segments are resolved first" "name=web path=/api/../page" "$(
 check  "route: reached through dot segments" "name=api" "$(get app.test --path-as-is "$url/x/../api/users" -o /dev/null -w '%{http_code}'; get app.test "$url/api/users")"
 expect "route: encoded prefix cannot be stripped" 400 -H 'Host: app.test' "$url/%61pi/users"
 expect "route: the WAF still inspects"     403 -H 'Host: app.test' "$url/api/users?id=1%27%20or%20%271%27=%271"
+
+# Inspection per route: the site blocks, one route is off, one only detects.
+sqli='id=1%27%20or%20%271%27=%271'
+expect "route mode off: not inspected"     200 -H 'Host: app.test' "$url/webhook/in?$sqli"
+expect "route mode off: bodies neither"    200 -H 'Host: app.test' -d 'c=<script>alert(1)</script>' "$url/webhook/in"
+expect "route mode detect: forwarded"      200 -H 'Host: app.test' "$url/beta/x?$sqli"
+check  "route mode detect: logged"         '"action":"detect"' "$(grep -m1 '"target":"/beta/x' "$work/events.jsonl")"
+lacks  "route mode off: no event"          '/webhook/in' "$(cat "$work/events.jsonl")"
+expect "other paths still block"           403 -H 'Host: app.test' "$url/page?$sqli"
+expect "a route cannot be borrowed"        403 -H 'Host: app.test' --path-as-is "$url/webhook/../page?$sqli"
 
 # Redirects.
 expect "route redirect"                    301 -H 'Host: app.test' "$url/old/page"

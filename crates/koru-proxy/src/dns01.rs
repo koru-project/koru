@@ -7,17 +7,11 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::{Bytes, BytesMut};
-use pingora::connectors::http::Connector;
-use pingora::http::RequestHeader;
-use pingora::upstreams::peer::HttpPeer;
+use bytes::Bytes;
 use serde_json::{Value, json};
-
-use crate::resolve::Resolver;
-use crate::upstream::Upstream;
 
 pub const CLOUDFLARE_API: &str = "https://api.cloudflare.com/client/v4";
 /// Where the token is looked for when no file is configured.
@@ -86,65 +80,25 @@ pub struct Published {
 
 pub struct Cloudflare {
     settings: DnsSettings,
-    resolver: Arc<Resolver>,
-    connector: OnceLock<Connector>,
+    client: Arc<crate::client::Client>,
 }
 
 impl Cloudflare {
-    pub fn new(settings: DnsSettings, resolver: Arc<Resolver>) -> Self {
-        Self { settings, resolver, connector: OnceLock::new() }
+    pub fn new(settings: DnsSettings, client: Arc<crate::client::Client>) -> Self {
+        Self { settings, client }
     }
 
     /// One API call; the `result` of a successful answer.
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
         let token = self.settings.token()?;
-        let url: http::Uri = format!("{}{path}", self.settings.api).parse().map_err(|e| format!("{}: {e}", self.settings.api))?;
-        let (Some(scheme), Some(authority)) = (url.scheme_str(), url.authority()) else {
-            return Err(format!("{} is not a URL", self.settings.api));
-        };
-        let service = Upstream::parse(&format!("{scheme}://{authority}"))?;
-        let ip = match service.ip {
-            Some(ip) => ip,
-            None => self.resolver.resolve(&service.host).await?,
-        };
-        let mut peer = HttpPeer::new(SocketAddr::new(ip, service.port), service.tls, service.host.clone()).map_err(|e| e.to_string())?;
-        peer.options.connection_timeout = Some(API_TIMEOUT);
-        peer.options.total_connection_timeout = Some(API_TIMEOUT);
+        let mut headers = vec![("Authorization", format!("Bearer {token}")), ("Accept", "application/json".to_string())];
+        if body.is_some() {
+            headers.push(("Content-Type", "application/json".to_string()));
+        }
         let payload = body.map(|b| Bytes::from(b.to_string()));
-        let exchange = async {
-            let mut req = RequestHeader::build(method, url.path_and_query().map_or("/", |p| p.as_str()).as_bytes(), Some(6))?;
-            req.insert_header("Host", authority.as_str())?;
-            req.insert_header("Authorization", format!("Bearer {token}"))?;
-            req.insert_header("Accept", "application/json")?;
-            req.insert_header("User-Agent", "koru")?;
-            if let Some(p) = &payload {
-                req.insert_header("Content-Type", "application/json")?;
-                req.insert_header("Content-Length", p.len().to_string())?;
-            }
-            let connector = self.connector.get_or_init(|| Connector::new(None));
-            let (mut session, _) = connector.get_http_session(&peer).await?;
-            session.write_request_header(Box::new(req)).await?;
-            if let Some(p) = payload {
-                session.write_request_body(p, true).await?;
-            }
-            session.finish_request_body().await?;
-            session.read_response_header().await?;
-            let status = session.response_header().map_or(0, |h| h.status.as_u16());
-            let mut text = BytesMut::new();
-            while let Some(chunk) = session.read_response_body().await? {
-                if text.len() + chunk.len() > 1 << 20 {
-                    break;
-                }
-                text.extend_from_slice(&chunk);
-            }
-            Ok::<_, Box<pingora::Error>>((status, text))
-        };
-        let (status, text) = match tokio::time::timeout(API_TIMEOUT, exchange).await {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(e)) => return Err(format!("Cloudflare API: {e}")),
-            Err(_) => return Err("Cloudflare API: no answer".into()),
-        };
-        let answer: Value = serde_json::from_slice(&text).map_err(|_| format!("Cloudflare API: status {status}, not JSON"))?;
+        let reply = self.client.send(method, &format!("{}{path}", self.settings.api), &headers, payload, API_TIMEOUT).await.map_err(|e| format!("Cloudflare API: {e}"))?;
+        let status = reply.status;
+        let answer = reply.json().map_err(|e| format!("Cloudflare API: {e}"))?;
         if answer.get("success").and_then(Value::as_bool) != Some(true) {
             let errors: Vec<String> = answer.get("errors").and_then(Value::as_array).map(|a| a.iter().filter_map(|e| e.get("message").and_then(Value::as_str).map(str::to_string)).collect()).unwrap_or_default();
             return Err(format!("Cloudflare API: status {status}: {}", if errors.is_empty() { "request refused".to_string() } else { errors.join("; ") }));

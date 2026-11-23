@@ -2,6 +2,7 @@
 
 pub mod acme;
 pub mod auth;
+pub mod client;
 pub mod config;
 pub mod dns01;
 pub mod events;
@@ -68,6 +69,8 @@ pub struct Handles {
     /// The text of the configuration in force.
     pub applied: Arc<ArcSwap<Applied>>,
     pub last_reload: Arc<Mutex<Option<ReloadStatus>>>,
+    /// For the calls an extension makes itself (an identity provider).
+    pub http: Arc<client::Client>,
     reload: Option<mpsc::Sender<oneshot::Sender<ReloadStatus>>>,
 }
 
@@ -304,17 +307,17 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
             },
         ));
     }
-    let resolver_for_acme = resolver.clone();
+    let http = Arc::new(client::Client::new(resolver.clone()));
     if let (Some(settings), Some(resolver)) = (acme_settings, certs) {
         log::info!("acme: certificates from {} are kept in {}", settings.directory, settings.dir.display());
-        let dns = settings.dns.clone().map(|dns| dns01::Cloudflare::new(dns, resolver_for_acme));
+        let dns = settings.dns.clone().map(|dns| dns01::Cloudflare::new(dns, http.clone()));
         server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake, dns }));
     }
     server.add_service(background_service("health checks", upstream::Checker { runtime: runtime.clone(), resolver: resolver.clone() }));
     if !upstream_names.is_empty() {
         server.add_service(background_service("dns warm-up", WarmUp { resolver, names: upstream_names }));
     }
-    let handles = Handles { config_path, runtime, telemetry, tls_sites, applied, last_reload, reload: reload_tx };
+    let handles = Handles { config_path, runtime, telemetry, tls_sites, applied, last_reload, http, reload: reload_tx };
     for ext in extensions {
         server.add_service(background_service("extension", Dyn(ext(handles.clone()))));
     }

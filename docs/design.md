@@ -391,6 +391,11 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   cannot be applied to it literally (the prefix arrived encoded) the
   request gets 400 rather than a guess. Access policy, rules and the
   engine run before and regardless of routing, on the original path.
+- **Inspection per route**: a route's `mode` (off, detect, block)
+  overrides the site's for its paths, so a webhook can go uninspected or
+  a new area can be watched before it is blocked. The route is found
+  from the resolved path, so `/webhook/../admin` does not borrow the
+  webhook's setting.
 - **Redirects**: a site or a route can answer with `redirect` (301, 302
   default, 303, 307, 308) built from `{scheme}`, `{host}`, `{path}`,
   `{query}`, `{uri}`. The configuration is refused unless the target's

@@ -8,6 +8,7 @@
 
 pub mod api;
 pub mod configedit;
+pub mod ca;
 pub mod db;
 pub mod tls;
 
@@ -88,7 +89,9 @@ impl BackgroundService for AdminService {
         };
         let scheme = if p.tls.is_some() { "https" } else { "http" };
         log::info!("admin interface on {scheme}://{}", p.settings.listen);
-        let state = Arc::new(api::AppState::new(handles, p.reader, p.settings, dropped));
+        let admin_cert = p.tls.as_ref().map(|(_, c)| c.clone());
+        let state = Arc::new(api::AppState::new(handles, p.reader, p.settings, dropped, admin_cert));
+        tokio::spawn(ca::keep_crls_fresh(state.clone()));
         let app = api::router(state);
         let stop = async move {
             let _ = shutdown.changed().await;

@@ -307,9 +307,39 @@ clients holding a certificate from that authority.
 - Site CAs and CRLs are re-read on reload; plain HTTP to a site with
   `client_ca` is refused. Certificates must allow client authentication
   (extended key usage `clientAuth`) and be valid now.
+- **koru's own authority** (`koru-ca` crate) for teams without a PKI:
+  `koru ca init DIR --name …`, `koru ca issue DIR NAME` (a password-protected
+  `.p12` with the new key, the certificate and the CA; AES-256/HMAC-SHA256,
+  or `--legacy` 3DES/SHA-1 for older macOS and Windows), `koru ca list`,
+  `koru ca revoke DIR SERIAL`, `koru ca crl`. ECDSA P-256 keys, 128-bit
+  random serials, client certificates limited to `clientAuth` and to the
+  authority's own lifetime, CA constrained to path length 0. Client keys are
+  never stored. Revocation lists are valid 30 days and rewritten on every
+  change and, by the admin service, when under 10 days remain. A file lock
+  serialises the command line and the admin interface. The CLI works in
+  both builds. In the admin interface ("Client certificates") an
+  authority can be created next to the database, certificates issued (the
+  `.p12` downloaded once, a generated password shown once) and revoked; a
+  revocation reloads the sites and the admin listener at once. Only
+  authorities the configuration uses, or that live under the admin
+  directory, can be reached through the API. Tested by `scripts/ca-test.sh`.
 - Tested by `scripts/mtls-test.sh` with an openssl CA: valid, revoked,
   another site's and an unknown authority's certificates, connection reuse,
   forged identity headers, the admin listener and reloads.
+
+## Upstream names
+
+Upstreams given by host name are resolved by koru (hickory, from
+`/etc/resolv.conf` and `/etc/hosts`), never on the request path while an
+answer is cached. Answers are kept for their DNS TTL, clamped to 5 s–5 min;
+an expired one is still used while a single background lookup refreshes
+it, and a failed refresh keeps the last good addresses (logged) and retries
+after 5 s. Only the first request for a name waits, and concurrent first
+requests share one lookup. Several addresses are used in turn; IPv4 is
+preferred when a name has both, so services listening only on IPv4 work.
+Names are looked up once at start so that a typo shows in the log at once.
+The connection still uses the name for TLS SNI, certificate checks and
+`Host`. Addresses written as IPs skip all this.
 
 ## Builds and containers
 
@@ -461,13 +491,9 @@ and for differential tests; the engine does not use it.
 - Listener addresses only change on restart; everything else reloads on
   SIGHUP.
 - CRS rule conversion and the bot challenge are not started.
-- Upstreams given by host name are resolved by Pingora on each request,
-  with a blocking lookup (fast with Docker's resolver or /etc/hosts, but
-  no caching). Use addresses, or expect this to be replaced by a cached
-  resolver.
 - mTLS: certificates are checked per host, never per path (TLS cannot ask
-  for one only under `/admin`); koru does not issue client certificates
-  (use your CA, step-ca or openssl); no OCSP, only CRL files.
+  for one only under `/admin`); no OCSP, only CRL files; koru's authority
+  does not renew certificates automatically (issue a new one).
 - Admin interface: users are managed only on the command line; there are
   no roles (every user may change everything) and no second factor. Live
   traffic counters reset on restart. Rules from a changed `[[site.rule.when]]`

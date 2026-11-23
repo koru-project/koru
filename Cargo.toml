@@ -5,13 +5,14 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 publish = false
 
 [workspace.dependencies]
 koru-engine = { path = "crates/koru-engine" }
 koru-proxy = { path = "crates/koru-proxy" }
 koru-admin = { path = "crates/koru-admin" }
+koru-ca = { path = "crates/koru-ca" }
 aho-corasick = "1"
 anyhow = "1"
 arc-swap = "1"
@@ -35,9 +36,12 @@ uuid = { version = "1", features = ["v4"] }
 argon2 = "0.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 getrandom = "0.3"
+base64 = "0.22"
+hickory-resolver = "0.26"
 hyper = "1"
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio", "http1", "http2"] }
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
+p12-keystore = "0.4"
 rpassword = "7"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 rusqlite = { version = "0.37", features = ["bundled"] }

@@ -12,7 +12,8 @@ workspace = true
 koru-engine.workspace = true
 koru-proxy.workspace = true
 koru-admin = { workspace = true, optional = true }
-rpassword = { workspace = true, optional = true }
+rpassword.workspace = true
+koru-ca.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 env_logger.workspace = true
@@ -22,7 +23,7 @@ log.workspace = true
 default = ["admin"]
 # The admin API and web interface. Without it ("lite"), an [admin] section
 # in the configuration is an error.
-admin = ["dep:koru-admin", "dep:rpassword"]
+admin = ["dep:koru-admin"]
 
 [[bin]]
 name = "koru"

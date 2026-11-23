@@ -23,11 +23,13 @@ toml.workspace = true
 instant-acme.workspace = true
 regex.workspace = true
 x509-parser.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+hickory-resolver.workspace = true
 uuid.workspace = true
 rustls.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["rt", "time", "test-util", "macros"] }
 rcgen.workspace = true
 time.workspace = true

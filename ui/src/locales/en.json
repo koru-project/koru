@@ -18,7 +18,8 @@
     "sites": "Sites",
     "config": "Configuration",
     "activity": "Activity",
-    "account": "Account"
+    "account": "Account",
+    "certificates": "Client certificates"
   },
   "shell": {
     "signedInAs": "Signed in as {{name}}",
@@ -290,7 +291,10 @@
     "password_changed": "Changed password",
     "user_added": "Added user",
     "password_set": "Set password",
-    "user_removed": "Removed user"
+    "user_removed": "Removed user",
+    "authority_created": "Created an authority",
+    "certificate_issued": "Issued a certificate",
+    "certificate_revoked": "Revoked a certificate"
   },
   "account": {
     "title": "Account",
@@ -306,5 +310,49 @@
     "users": "Users",
     "usersHint": "Users are managed on the server with the koru command:",
     "since": "since {{when}}"
+  },
+  "certs": {
+    "title": "Client certificates",
+    "sub": "Certificate authorities koru manages for mTLS: issue a certificate per person or device, and revoke it when it is lost.",
+    "newAuthority": "New authority",
+    "newAuthorityHint": "Creates an authority next to the admin database. Then set a site's client certificate authority to its ca.crt (the revocation list is added with it).",
+    "authorityName": "Name",
+    "authorityPlaceholder": "Example staff",
+    "create": "Create",
+    "noAuthorities": "No authorities yet. Create one here or with `koru ca init`.",
+    "until": "Valid until {{when}}",
+    "issueNew": "Issue certificate",
+    "usedBy": "Used by",
+    "unused": "No site uses it yet.",
+    "missingCrl": "Not using its revocation list: {{list}}. Revoking a certificate will not lock it out there until client_crl lists crl.pem.",
+    "copyPath": "Copy path",
+    "copied": "Copied",
+    "person": "Name",
+    "personHint": "The person or device; shown to the application as the certificate's subject.",
+    "email": "E-mail (optional)",
+    "days": "Valid for (days)",
+    "ownPassword": "Choose the .p12 password myself",
+    "password": ".p12 password",
+    "passwordHint": "At least 8 characters. Otherwise a password is generated.",
+    "legacy": "Older macOS or Windows (3DES instead of AES-256)",
+    "issue": "Issue and download",
+    "issued": "Issued for {{name}}; {{file}} was downloaded. It holds the private key: hand it over safely and delete your copy.",
+    "passwordOnce": "The password, shown only now. Give it to the user separately from the file:",
+    "copyPassword": "Copy password",
+    "fingerprint": "Fingerprint",
+    "install": "To install: open the .p12 file (or import it in the browser's certificate settings) and enter the password. The browser offers it when a site asks.",
+    "downloadAgain": "Download again",
+    "another": "Issue another",
+    "none": "Nothing issued yet.",
+    "serial": "Serial",
+    "issuedOn": "Issued",
+    "expires": "Expires",
+    "state": "State",
+    "status_valid": "Valid",
+    "status_expired": "Expired",
+    "status_revoked": "Revoked",
+    "revoke": "Revoke",
+    "revokeTitle": "Revoke this certificate?",
+    "revokeBody": "{{name}} will be refused from now on, by every site and the admin interface that use this authority's revocation list. This cannot be undone; issue a new certificate instead."
   }
 }

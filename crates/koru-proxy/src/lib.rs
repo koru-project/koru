@@ -6,6 +6,7 @@ pub mod events;
 pub mod mtls;
 pub mod policy;
 pub mod proxy;
+pub mod resolve;
 pub mod rules;
 pub mod telemetry;
 pub mod tls;
@@ -87,6 +88,20 @@ impl BackgroundService for Dyn {
 
 fn epoch_secs() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// Resolves upstream names once at start, so the first requests do not
+/// wait and a name that does not resolve is reported at once.
+struct WarmUp {
+    resolver: Arc<resolve::Resolver>,
+    names: Vec<String>,
+}
+
+#[async_trait]
+impl BackgroundService for WarmUp {
+    async fn start(&self, _shutdown: ShutdownWatch) {
+        self.resolver.warm(self.names.clone()).await;
+    }
 }
 
 /// Re-reads the configuration file on SIGHUP or on request.
@@ -233,7 +248,9 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     let challenges = Arc::new(Challenges::default());
     let acme_wake = Arc::new(Notify::new());
     let telemetry = Arc::new(Telemetry::default());
-    let proxy = KoruProxy::new(Runtime::new(config, telemetry.clone())?, challenges.clone());
+    let resolver = resolve::Resolver::new(Arc::new(resolve::SystemDns::new()?));
+    let upstream_names = config.upstream_names.clone();
+    let proxy = KoruProxy::new(Runtime::new(config, telemetry.clone())?, challenges.clone(), resolver.clone());
     let runtime = proxy.handle();
     let mut service = pingora::proxy::http_proxy_service(&server.configuration, proxy);
     for addr in &listen_http {
@@ -283,6 +300,9 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     if let (Some(settings), Some(resolver)) = (acme_settings, certs) {
         log::info!("acme: certificates from {} are kept in {}", settings.directory, settings.dir.display());
         server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake }));
+    }
+    if !upstream_names.is_empty() {
+        server.add_service(background_service("dns warm-up", WarmUp { resolver, names: upstream_names }));
     }
     let handles = Handles { config_path, runtime, telemetry, tls_sites, applied, last_reload, reload: reload_tx };
     for ext in extensions {

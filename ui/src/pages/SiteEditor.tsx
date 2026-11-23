@@ -81,6 +81,7 @@ export default function SiteEditor() {
   const id = useId()
   const config = useQuery({ queryKey: ['config'], queryFn: api.config })
   const detectors = useQuery({ queryKey: ['detectors'], queryFn: api.detectors, staleTime: Infinity })
+  const authorities = useQuery({ queryKey: ['authorities'], queryFn: api.authorities })
   const original = isNew ? NEW_SITE : config.data?.parsed?.site?.[index]
   const [draft, setDraft] = useState<SiteConfig | null>(null)
   const [note, setNote] = useState('')
@@ -220,7 +221,27 @@ export default function SiteEditor() {
           {tlsKind !== 'none' && (
             <div className="grid-2" style={{ marginTop: 12 }}>
               <Field label={t('site.clientCa')} htmlFor={`${id}-cca`} hint={t('site.clientCaHint')}>
-                <input id={`${id}-cca`} type="text" className="mono" placeholder="/etc/koru/staff-ca.pem" value={draft.client_ca ?? ''} onChange={(e) => set({ client_ca: e.target.value })} />
+                <input
+                  id={`${id}-cca`}
+                  type="text"
+                  className="mono"
+                  list={`${id}-cas`}
+                  placeholder="/etc/koru/staff-ca.pem"
+                  value={draft.client_ca ?? ''}
+                  onChange={(e) => {
+                    // A koru authority brings its revocation list along.
+                    const managed = authorities.data?.find((a) => a.ca_file === e.target.value)
+                    const crl = managed && !(draft.client_crl ?? []).includes(managed.crl_file) ? [...clean(draft.client_crl), managed.crl_file] : draft.client_crl
+                    set({ client_ca: e.target.value, client_crl: crl })
+                  }}
+                />
+                <datalist id={`${id}-cas`}>
+                  {authorities.data?.map((a) => (
+                    <option key={a.dir} value={a.ca_file}>
+                      {a.name}
+                    </option>
+                  ))}
+                </datalist>
               </Field>
               {draft.client_ca && (
                 <Field label={t('site.clientCrl')} htmlFor={`${id}-crl`} hint={t('site.clientCrlHint')}>

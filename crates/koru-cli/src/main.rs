@@ -3,6 +3,7 @@
 #[cfg(feature = "admin")]
 mod admin;
 mod bench;
+mod ca;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -62,6 +63,11 @@ enum Command {
     /// Replay a labelled corpus (*.black = attack, *.white = normal) through
     /// the engine in-process and report detection and false-positive rates.
     Bench(bench::Args),
+    /// A certificate authority for client certificates (mTLS).
+    Ca {
+        #[command(subcommand)]
+        command: ca::CaCommand,
+    },
     /// Manage the admin interface (needs an [admin] section in the configuration).
     #[cfg(feature = "admin")]
     Admin {
@@ -188,6 +194,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(if any_attack { ExitCode::from(3) } else { ExitCode::SUCCESS })
         }
         Command::Bench(args) => bench::run(&args),
+        Command::Ca { command } => ca::run(command),
         #[cfg(feature = "admin")]
         Command::Admin { config, command } => admin::run(&config, command),
         Command::Lines { files, threshold, show_missed, show_flagged } => {

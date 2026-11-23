@@ -35,14 +35,17 @@ pub struct AppState {
     /// Events the database writer could not keep up with.
     pub dropped: Arc<AtomicU64>,
     pub detectors: Vec<&'static str>,
+    /// The admin listener's certificate and client certificate settings.
+    pub admin_cert: Option<Arc<crate::tls::AdminCert>>,
     /// One configuration change at a time.
-    edit: tokio::sync::Mutex<()>,
+    pub(crate) edit: tokio::sync::Mutex<()>,
     throttle: Mutex<HashMap<IpAddr, (u32, i64)>>,
 }
 
 impl AppState {
-    pub fn new(handles: Handles, db: Connection, settings: AdminSettings, dropped: Arc<AtomicU64>) -> Self {
+    pub fn new(handles: Handles, db: Connection, settings: AdminSettings, dropped: Arc<AtomicU64>, admin_cert: Option<Arc<crate::tls::AdminCert>>) -> Self {
         Self {
+            admin_cert,
             handles,
             db: Arc::new(Mutex::new(db)),
             settings,
@@ -54,7 +57,7 @@ impl AppState {
     }
 }
 
-type S = Arc<AppState>;
+pub(crate) type S = Arc<AppState>;
 
 // ---------------------------------------------------------------- errors
 
@@ -75,22 +78,22 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn err(status: StatusCode, msg: impl Into<String>) -> ApiError {
+pub(crate) fn err(status: StatusCode, msg: impl Into<String>) -> ApiError {
     ApiError(status, msg.into())
 }
 
-fn invalid(msg: impl Into<String>) -> ApiError {
+pub(crate) fn invalid(msg: impl Into<String>) -> ApiError {
     err(StatusCode::UNPROCESSABLE_ENTITY, msg)
 }
 
-fn internal(msg: impl Into<String>) -> ApiError {
+pub(crate) fn internal(msg: impl Into<String>) -> ApiError {
     err(StatusCode::INTERNAL_SERVER_ERROR, msg)
 }
 
-type ApiResult<T> = Result<Json<T>, ApiError>;
+pub(crate) type ApiResult<T> = Result<Json<T>, ApiError>;
 
 /// Run database work off the async threads.
-async fn db<T: Send + 'static>(s: &S, f: impl FnOnce(&mut Connection) -> db::Result<T> + Send + 'static) -> Result<T, ApiError> {
+pub(crate) async fn db<T: Send + 'static>(s: &S, f: impl FnOnce(&mut Connection) -> db::Result<T> + Send + 'static) -> Result<T, ApiError> {
     let conn = s.db.clone();
     tokio::task::spawn_blocking(move || {
         let mut c = conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -733,11 +736,13 @@ async fn audit(State(s): State<S>, _: Authed, Query(q): Query<AuditQuery>) -> Ap
     info(title = "koru admin API", description = "Manage a running koru: status, events and the configuration file."),
     paths(
         auth_state, login, logout, change_password, status, traffic, events, event, event_stats, detectors,
-        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, history, history_entry, users, audit
+        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, history, history_entry, users, audit,
+        crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke
     ),
     tags(
         (name = "auth", description = "Sessions. Mutating requests need the header `X-Koru: 1`."),
-        (name = "status"), (name = "events"), (name = "config"), (name = "users")
+        (name = "status"), (name = "events"), (name = "config"), (name = "users"),
+        (name = "ca", description = "Certificate authorities for client certificates (mTLS) managed by koru.")
     )
 )]
 pub struct ApiDoc;
@@ -812,6 +817,9 @@ pub fn router(state: S) -> Router {
         .route("/config/sites/{index}", put(site_put).delete(site_delete))
         .route("/config/history", get(history))
         .route("/config/history/{id}", get(history_entry))
+        .route("/ca", get(crate::ca::list).post(crate::ca::create))
+        .route("/ca/issue", post(crate::ca::issue))
+        .route("/ca/revoke", post(crate::ca::revoke))
         .route("/users", get(users))
         .route("/audit", get(audit))
         .route("/openapi.json", get(openapi));

@@ -56,11 +56,13 @@ pub struct KoruProxy {
     runtime: SharedRuntime,
     /// ACME challenge responses to serve while a certificate is being issued.
     challenges: Arc<Challenges>,
+    /// Upstream host names, resolved and cached.
+    resolver: Arc<crate::resolve::Resolver>,
 }
 
 impl KoruProxy {
-    pub fn new(runtime: Runtime, challenges: Arc<Challenges>) -> Self {
-        Self { runtime: Arc::new(ArcSwap::from_pointee(runtime)), challenges }
+    pub fn new(runtime: Runtime, challenges: Arc<Challenges>, resolver: Arc<crate::resolve::Resolver>) -> Self {
+        Self { runtime: Arc::new(ArcSwap::from_pointee(runtime)), challenges, resolver }
     }
 
     /// A handle for replacing the running configuration; in-flight requests
@@ -492,6 +494,15 @@ impl ProxyHttp for KoruProxy {
             return pingora::Error::e_explain(pingora::ErrorType::InternalError, "no site selected");
         };
         let up = site.pick_upstream();
-        Ok(Box::new(HttpPeer::new((up.host.as_str(), up.port), up.tls, up.host.clone())?))
+        let ip = match up.ip {
+            Some(ip) => ip,
+            None => match self.resolver.resolve(&up.host).await {
+                Ok(ip) => ip,
+                Err(e) => return pingora::Error::e_explain(pingora::ErrorType::ConnectNoRoute, e),
+            },
+        };
+        // The name, not the address, is what the upstream's certificate and
+        // virtual hosting expect.
+        Ok(Box::new(HttpPeer::new(std::net::SocketAddr::new(ip, up.port), up.tls, up.host.clone())?))
     }
 }

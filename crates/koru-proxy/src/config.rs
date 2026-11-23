@@ -245,6 +245,9 @@ pub struct Upstream {
     pub host: String,
     pub port: u16,
     pub tls: bool,
+    /// The address, when the upstream is given as one; names are resolved
+    /// when used (see `resolve`).
+    pub ip: Option<std::net::IpAddr>,
 }
 
 impl Upstream {
@@ -263,7 +266,8 @@ impl Upstream {
             return invalid(format!("upstream {s:?}: must not contain a path or query"));
         }
         let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
-        Ok(Self { host: host.trim_matches(['[', ']']).to_string(), port, tls })
+        let host = host.trim_matches(['[', ']']).to_string();
+        Ok(Self { ip: host.parse().ok(), host, port, tls })
     }
 }
 
@@ -376,6 +380,8 @@ pub struct Config {
     /// listeners to ask for; and whether every site requires one.
     pub client_cas: Vec<Arc<ClientCa>>,
     pub client_cert_required: bool,
+    /// Upstream host names (not addresses), to resolve ahead of use.
+    pub upstream_names: Vec<String>,
     pub admin: Option<AdminSettings>,
 }
 
@@ -491,6 +497,7 @@ impl Config {
         // Each authority (CA file and revocation lists) is loaded once.
         let mut loaded_cas: Vec<(CaFiles, Arc<ClientCa>)> = Vec::new();
         let mut every_site_requires = true;
+        let mut upstream_names: Vec<String> = Vec::new();
         for (i, rs) in raw.site.into_iter().enumerate() {
             let label = rs.hosts.first().cloned().unwrap_or_else(|| format!("#{}", i + 1));
             if rs.hosts.is_empty() {
@@ -510,6 +517,11 @@ impl Config {
             }
             let upstreams =
                 rs.upstreams.iter().map(|u| Upstream::parse(u)).collect::<Result<Vec<_>, _>>()?;
+            for u in upstreams.iter().filter(|u| u.ip.is_none()) {
+                if !upstream_names.contains(&u.host) {
+                    upstream_names.push(u.host.clone());
+                }
+            }
             let ips = |field: &str, list: &[String]| IpSet::parse(list).map_err(|e| ConfigError::Invalid(format!("site {label}: {field}: {e}")));
             let allowed_methods: Vec<String> = rs.allowed_methods.iter().map(|m| m.to_ascii_uppercase()).collect();
             if allowed_methods.is_empty() || allowed_methods.iter().any(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic())) {
@@ -640,7 +652,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, sites, site_names, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, sites, site_names, upstream_names, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 
@@ -668,7 +680,9 @@ upstreams = ["http://[::1]:9001"]
         let s = c.sites.lookup("EXAMPLE.com:8080").unwrap();
         assert_eq!(s.mode, Mode::Block);
         assert_eq!(s.threshold, 5);
-        assert_eq!(s.upstreams[1], Upstream { host: "backend.internal".into(), port: 443, tls: true });
+        assert_eq!(s.upstreams[1], Upstream { host: "backend.internal".into(), port: 443, tls: true, ip: None });
+        assert_eq!(s.upstreams[0].ip, Some("127.0.0.1".parse().unwrap()));
+        assert_eq!(c.upstream_names, ["backend.internal"]);
         assert_eq!(c.sites.lookup("a.example.com").unwrap().name, "Example.com");
         assert_eq!(c.sites.lookup("x.api.example.com").unwrap().name, "*.api.example.com");
         assert_eq!(c.sites.lookup("x.api.example.com").unwrap().upstreams[0].host, "::1");

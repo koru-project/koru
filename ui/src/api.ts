@@ -246,6 +246,35 @@ export interface AuditEntry {
   detail: string
 }
 
+export interface CertRecord {
+  serial: string
+  name: string
+  email: string | null
+  issued: number
+  not_after: number
+  fingerprint: string
+  revoked: number | null
+  status: 'valid' | 'expired' | 'revoked'
+}
+
+export interface Authority {
+  dir: string
+  name: string
+  ca_file: string
+  crl_file: string
+  not_after: number
+  used_by: string[]
+  missing_crl: string[]
+  certs: CertRecord[]
+}
+
+export interface IssuedCert {
+  record: CertRecord
+  password: string | null
+  p12: string
+  filename: string
+}
+
 export const api = {
   authState: () => call<AuthState>('GET', '/auth/state'),
   login: (username: string, password: string) => call<User>('POST', '/auth/login', { username, password }),
@@ -267,5 +296,9 @@ export const api = {
   history: () => call<HistoryEntry[]>('GET', '/config/history'),
   historyText: (id: number) => call<{ text: string }>('GET', `/config/history/${id}`),
   users: () => call<User[]>('GET', '/users'),
+  authorities: () => call<Authority[]>('GET', '/ca'),
+  createAuthority: (name: string, years?: number) => call<Authority>('POST', '/ca', { name, years }),
+  issueCert: (r: { dir: string; name: string; email?: string; days?: number; legacy?: boolean; password?: string }) => call<IssuedCert>('POST', '/ca/issue', r),
+  revokeCert: (dir: string, serial: string) => call<{ record: CertRecord; reload: Reload | null }>('POST', '/ca/revoke', { dir, serial }),
   audit: (limit = 100) => call<AuditEntry[]>('GET', `/audit${query({ limit })}`),
 }

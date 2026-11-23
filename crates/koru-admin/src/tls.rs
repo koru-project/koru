@@ -98,6 +98,12 @@ impl AdminCert {
         Ok(true)
     }
 
+    /// Re-read the client certificate authority and revocation lists now
+    /// (after a revocation), rather than at the next minute.
+    pub fn refresh_client_auth(&self) -> Result<bool, String> {
+        self.client.as_ref().map_or(Ok(false), ClientAuth::refresh)
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.current.load().is_some()
     }

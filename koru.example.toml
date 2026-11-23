@@ -44,7 +44,7 @@ listen_http = ["0.0.0.0:8080"]
 
 [[site]]
 hosts = ["example.com", "*.example.com"]   # "*" matches any other host
-upstreams = ["http://127.0.0.1:3000"]      # several entries are used round-robin
+upstreams = ["http://127.0.0.1:3000"]      # several entries are used round-robin; host names are resolved and cached by TTL
 mode = "detect"                            # off | detect (log only) | block
 threshold = 5                              # anomaly score at which a request is an attack
 block_status = 403                         # status sent for a blocked request
@@ -60,7 +60,8 @@ body_timeout_secs = 10
 # tls = { cert = "/etc/koru/example.com.crt", key = "/etc/koru/example.com.key" }
 # https_redirect = true                    # answer plain HTTP with a 308 to https://
 # Client certificates (mTLS): only clients holding a certificate from this
-# CA get through; the application receives X-Client-Cert-Subject and
+# CA get through (your own CA, or one made by `koru ca init DIR --name …`,
+# which issues .p12 files with `koru ca issue DIR NAME`); the application receives X-Client-Cert-Subject and
 # X-Client-Cert-Fingerprint. Revocation lists are re-read on SIGHUP.
 # client_ca = "/etc/koru/staff-ca.pem"
 # client_crl = ["/etc/koru/staff-ca.crl"]

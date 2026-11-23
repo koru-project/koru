@@ -18,7 +18,8 @@
     "sites": "Siteler",
     "config": "Yapılandırma",
     "activity": "Etkinlik",
-    "account": "Hesap"
+    "account": "Hesap",
+    "certificates": "İstemci sertifikaları"
   },
   "shell": {
     "signedInAs": "{{name}} olarak oturum açıldı",
@@ -290,7 +291,10 @@
     "password_changed": "Parolasını değiştirdi",
     "user_added": "Kullanıcı ekledi",
     "password_set": "Parola belirledi",
-    "user_removed": "Kullanıcı kaldırdı"
+    "user_removed": "Kullanıcı kaldırdı",
+    "authority_created": "Yetkili oluşturdu",
+    "certificate_issued": "Sertifika verdi",
+    "certificate_revoked": "Sertifika iptal etti"
   },
   "account": {
     "title": "Hesap",
@@ -306,5 +310,49 @@
     "users": "Kullanıcılar",
     "usersHint": "Kullanıcılar sunucuda koru komutuyla yönetilir:",
     "since": "{{when}} tarihinden beri"
+  },
+  "certs": {
+    "title": "İstemci sertifikaları",
+    "sub": "koru'nun mTLS için yönettiği sertifika yetkilileri: her kişi ya da cihaz için bir sertifika verin, kaybolduğunda iptal edin.",
+    "newAuthority": "Yeni yetkili",
+    "newAuthorityHint": "Yönetim veritabanının yanında bir yetkili oluşturur. Ardından bir sitenin istemci sertifikası yetkilisini onun ca.crt dosyasına ayarlayın (iptal listesi de birlikte eklenir).",
+    "authorityName": "Ad",
+    "authorityPlaceholder": "Örnek personel",
+    "create": "Oluştur",
+    "noAuthorities": "Henüz yetkili yok. Burada ya da `koru ca init` ile oluşturun.",
+    "until": "{{when}} tarihine kadar geçerli",
+    "issueNew": "Sertifika ver",
+    "usedBy": "Kullananlar",
+    "unused": "Henüz hiçbir site kullanmıyor.",
+    "missingCrl": "İptal listesini kullanmıyor: {{list}}. client_crl crl.pem dosyasını içerene kadar, bir sertifikayı iptal etmek oralarda erişimi kesmez.",
+    "copyPath": "Yolu kopyala",
+    "copied": "Kopyalandı",
+    "person": "Ad",
+    "personHint": "Kişi ya da cihaz; uygulamaya sertifikanın konusu olarak iletilir.",
+    "email": "E-posta (isteğe bağlı)",
+    "days": "Geçerlilik (gün)",
+    "ownPassword": ".p12 parolasını kendim seçeyim",
+    "password": ".p12 parolası",
+    "passwordHint": "En az 8 karakter. Aksi halde parola üretilir.",
+    "legacy": "Eski macOS ya da Windows (AES-256 yerine 3DES)",
+    "issue": "Ver ve indir",
+    "issued": "{{name}} için verildi; {{file}} indirildi. Özel anahtarı içerir: güvenli biçimde teslim edin ve kendi kopyanızı silin.",
+    "passwordOnce": "Parola yalnızca şimdi gösteriliyor. Kullanıcıya dosyadan ayrı iletin:",
+    "copyPassword": "Parolayı kopyala",
+    "fingerprint": "Parmak izi",
+    "install": "Kurmak için: .p12 dosyasını açın (ya da tarayıcının sertifika ayarlarından içe aktarın) ve parolayı girin. Bir site istediğinde tarayıcı onu önerir.",
+    "downloadAgain": "Yeniden indir",
+    "another": "Başka bir tane ver",
+    "none": "Henüz bir şey verilmedi.",
+    "serial": "Seri no",
+    "issuedOn": "Verildi",
+    "expires": "Bitiş",
+    "state": "Durum",
+    "status_valid": "Geçerli",
+    "status_expired": "Süresi dolmuş",
+    "status_revoked": "İptal edildi",
+    "revoke": "İptal et",
+    "revokeTitle": "Bu sertifika iptal edilsin mi?",
+    "revokeBody": "{{name}} bundan sonra, bu yetkilinin iptal listesini kullanan her sitede ve yönetim arayüzünde reddedilecek. Geri alınamaz; bunun yerine yeni bir sertifika verin."
   }
 }

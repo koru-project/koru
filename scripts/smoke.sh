@@ -73,7 +73,7 @@ regex = "(?i)^python-requests"
 
 [[site]]
 hosts = ["detect.test"]
-upstreams = ["http://127.0.0.1:19002"]
+upstreams = ["http://localhost:19002"]   # a name: resolved once and cached
 tls = { cert = "$work/detect.crt", key = "$work/detect.key" }
 
 [[site]]

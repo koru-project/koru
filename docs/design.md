@@ -184,30 +184,72 @@ the old one stays. Listener changes need Pingora's graceful upgrade.
 Published SafeLine numbers (71.65% / 0.07%) were taken on an older, smaller
 corpus (575 / 33,094) and are not directly comparable.
 
+## Results
+
+BlazeHTTP, current corpus (658 attack, 33,219 normal), 2026-11-23. Measured
+with the official tool against the live proxy in block mode
+(`scripts/blazehttp.sh`) and in-process (`koru bench`); the two agree.
+
+| | Attacks blocked | Normal blocked |
+|---|---|---|
+| koru | 603 of 658 (91.64%) | 7 of 33,219 (0.02%) |
+| SafeLine Balance, as published | 71.65% | 0.07% |
+| SafeLine Strict, as published | 76.17% | 0.22% |
+
+SafeLine's figures are from its README, taken on an older corpus (575 /
+33,094); SafeLine has not been re-run by us on the current one, so this is
+not yet a like-for-like comparison. BlazeHTTP is also the corpus koru was
+tuned on. An independent check (GoTestWAF, CRS regression tests, real
+traffic) is still to do.
+
+Other corpora, in-process: libinjection SQLi payloads 98.5% (84,548 of
+85,802), libinjection XSS payloads 94.2% (76,678 of 81,431), libinjection's
+benign list 10 of 423 flagged.
+
+## Detectors
+
+| Detector | Module | Approach |
+|---|---|---|
+| SQL injection | `sqlsem` | Lexer and grammar; a value is tried bare and inside each quote, and judged by what it adds to a query. Also harmful complete statements and SQL embedded in other syntax. |
+| XSS | `htmlxss` | HTML5 tokenizer (libinjection port in `xss`), whole-tag judgement, attribute breakouts, script-only payloads. |
+| Path traversal | `traversal` | Path normalisation, climb depth, sensitive targets, stream wrappers. |
+| Command injection | `cmdi` | Shell word reading with quoting undone, command position after separators and substitutions. |
+| Server-side code | `code` | PHP / ASP / JSP code and webshells, process-starting calls. |
+| Expression / template | `expr` | JNDI lookups with obfuscation resolved, Java runtime expressions, template probes. |
+| Deserialization | `deser` | Object streams, gadget classes, PHP objects, type-hint keys. |
+| XXE | `xxe` | External entities, external DTDs, XInclude. |
+| SSRF | `ssrf` | URL parsing with IPv4/IPv6 canonicalisation, metadata and internal targets. |
+| Upload | `upload` | Executable names and their evasions, code inside files. |
+| LDAP injection | `ldap` | Filter clause breakouts. |
+
+`detect/sqli` is the faithful libinjection SQLi port, kept as a reference
+and for differential tests; the engine does not use it.
+
 ## Known gaps
 
 - `oversize_body = "pass"` is a bypass: padding a body past the limit skips
-  body inspection. Closing it needs prefix inspection of streamed bodies
-  (milestone 5); until then, sites that do not take large uploads should use
-  `"reject"`.
-- Block mode is implemented but has only been exercised by unit tests of the
-  scoring; no detector exists yet to trigger it end to end.
+  body inspection. Closing it needs prefix inspection of streamed bodies;
+  until then, sites that do not take large uploads should use `"reject"`.
+- Pingora answers a malformed request line (raw `"`, `<`, ...) with 400
+  before any koru hook runs. Such requests never reach the upstream, but
+  they are not logged as events and ignore `block_status`. Fixing this
+  needs a hook in Pingora or a fork.
+- No config reload trigger yet; restart to apply changes.
+- TLS, ACLs, rate limiting, CRS rule conversion and the bot challenge are
+  not started.
+- 55 BlazeHTTP attacks are missed: mostly product-specific exploits that
+  need signature rules (ThinkPHP, DedeCMS, PbootCMS, Drupal, Cisco, F5),
+  NoSQL operator injection, argument injection, and a few exotic XSS and
+  SQL forms.
+- 7 normal requests are blocked: real HTML or JavaScript posted to code
+  sharing and logging endpoints. These need per-site exclusions, which do
+  not exist yet.
 
 ## Milestones
 
-Status: milestone 1 done except the external BlazeHTTP run, which needs a
-detector first (BlazeHTTP refuses to start against a WAF that blocks nothing).
-The in-process `koru bench` gives the baseline instead: 0 of 658 attacks,
-0 of 33,219 false positives.
-
-1. **Proxy skeleton**: config, site routing, forward, detect mode wired to an
-   empty engine, `koru inspect`, BlazeHTTP harness producing a baseline.
-2. **Extraction + decoding** with fuzz targets.
-3. **SQLi + XSS** (libinjection port, then extensions).
-4. **Remaining detectors + CRS conversion**; iterate on the three suites.
-5. **Blocking, ACL, rate limiting, block page, event log.**
-6. **TLS polish, ACME, graceful reload.**
-7. **Bot challenge; admin API and UI.**
+Done: 1 (proxy skeleton), 2 (extraction and decoding, no fuzz targets
+yet), 3 (SQLi and XSS), and the detectors of 4. Not done from 4: CRS
+conversion.
 
 ## Open questions
 

@@ -178,7 +178,7 @@ impl ProxyHttp for KoruProxy {
         log_event(&event_id, &site, session, action, &verdict);
         if block {
             let body = serde_json::json!({"error": "blocked by koru", "event_id": event_id});
-            respond_json(session, 403, body.to_string()).await?;
+            respond_json(session, site.block_status, body.to_string()).await?;
             return Ok(true);
         }
         Ok(false)

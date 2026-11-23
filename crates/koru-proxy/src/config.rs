@@ -86,6 +86,8 @@ struct RawSite {
     body_timeout_secs: u64,
     #[serde(default = "default_threshold")]
     threshold: u32,
+    #[serde(default = "default_block_status")]
+    block_status: u16,
 }
 
 fn default_body_limit() -> usize {
@@ -93,6 +95,9 @@ fn default_body_limit() -> usize {
 }
 fn default_body_timeout() -> u64 {
     10
+}
+fn default_block_status() -> u16 {
+    403
 }
 fn default_threshold() -> u32 {
     5
@@ -137,6 +142,8 @@ pub struct Site {
     pub oversize_body: OversizeBody,
     pub body_timeout_secs: u64,
     pub threshold: u32,
+    /// HTTP status sent when a request is blocked.
+    pub block_status: u16,
     next: AtomicUsize,
 }
 
@@ -243,6 +250,9 @@ impl Config {
             if rs.threshold == 0 {
                 return invalid(format!("site {label}: threshold must be at least 1"));
             }
+            if !(400..600).contains(&rs.block_status) {
+                return invalid(format!("site {label}: block_status must be a 4xx or 5xx status"));
+            }
             if rs.body_timeout_secs == 0 {
                 return invalid(format!("site {label}: body_timeout_secs must be at least 1"));
             }
@@ -257,6 +267,7 @@ impl Config {
                 oversize_body: rs.oversize_body,
                 body_timeout_secs: rs.body_timeout_secs,
                 threshold: rs.threshold,
+                block_status: rs.block_status,
                 next: AtomicUsize::new(0),
             });
             for h in &rs.hosts {

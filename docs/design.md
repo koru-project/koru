@@ -449,10 +449,31 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   passwords. It runs after the rate limit, which is what bounds password
   guessing; wrong passwords are events. The upstream gets `X-Remote-User`.
 
-Tested end to end by `scripts/proxy-test.sh` and `scripts/static-test.sh`.
+- **Forward authentication** (`[site.forward_auth]`, per route, or
+  `forward_auth = false` on a route): a GET to the service with the
+  request's headers and `X-Forwarded-Method/-Proto/-Host/-Uri/-For`. 2xx
+  lets the request through and copies the listed answer headers to the
+  upstream; anything else is passed to the client unchanged; a service
+  that cannot be asked means 502, never "allowed". The headers the
+  service sets are removed from what the client sent, both in the
+  question to the service and on the way upstream, also on routes that
+  opt out. The service is asked after access policy, rules and the
+  engine, so it sees only what koru let through. Connections to it are
+  kept alive between checks.
+- **Upstream TLS** (`upstream_tls_verify = false` on a site or route): for
+  upstreams with a self-signed certificate. There is no setting for a
+  custom CA yet.
+- **Streams**: responses are forwarded as they arrive. With `compress`
+  on, event streams and newline-delimited JSON (`text/event-stream`,
+  `application/x-ndjson`, gRPC) are left uncompressed, because the
+  compressor would hold tokens back until the response ends. Other
+  chunked responses are compressed, and so delivered in larger pieces.
 
-Not yet: other load-balancing policies, metrics, forward auth,
-on-demand TLS, FastCGI (as needed). Caching, TCP/UDP proxying and HTTP/3
+Tested end to end by `scripts/proxy-test.sh`, `scripts/static-test.sh` and
+`scripts/gate-test.sh`.
+
+Not yet: other load-balancing policies, metrics, on-demand TLS, FastCGI
+(as needed). Caching, TCP/UDP proxying and HTTP/3
 are out of scope for now.
 
 ## Builds and containers
@@ -629,10 +650,13 @@ and for differential tests; the engine does not use it.
   traffic counters reset on restart. Rules from a changed `[[site.rule.when]]`
   list are written back as `[[site.rule.when]]` sections; rewriting a whole
   rule loses comments inside it.
-- ACME supports the HTTP-01 challenge only: no wildcard certificates, and
-  the host must be reachable on port 80 from the authority. It has been
-  tested against Pebble (`scripts/acme-test.sh`), not against Let's Encrypt
-  itself.
+- ACME: HTTP-01 needs the host reachable on port 80 from the authority
+  and cannot issue wildcards; DNS-01 (`dns = "cloudflare"`) can, and
+  needs no inbound port, but Cloudflare is the only DNS provider. With
+  DNS-01 set, every certificate is issued that way. Both have been tested
+  against Pebble (`scripts/acme-test.sh`, `scripts/acme-dns-test.sh`, the
+  latter with a stand-in for the Cloudflare API), not against Let's
+  Encrypt or Cloudflare themselves.
 - Rate limiting is a fixed window per client address and per process, and
   its counters reset on reload.
 - 8 BlazeHTTP attacks are missed: inert-looking HTML (`<a download>`,

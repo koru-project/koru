@@ -3,6 +3,7 @@
 pub mod acme;
 pub mod auth;
 pub mod config;
+pub mod dns01;
 pub mod events;
 pub mod files;
 pub mod forward;
@@ -303,9 +304,11 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
             },
         ));
     }
+    let resolver_for_acme = resolver.clone();
     if let (Some(settings), Some(resolver)) = (acme_settings, certs) {
         log::info!("acme: certificates from {} are kept in {}", settings.directory, settings.dir.display());
-        server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake }));
+        let dns = settings.dns.clone().map(|dns| dns01::Cloudflare::new(dns, resolver_for_acme));
+        server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake, dns }));
     }
     server.add_service(background_service("health checks", upstream::Checker { runtime: runtime.clone(), resolver: resolver.clone() }));
     if !upstream_names.is_empty() {

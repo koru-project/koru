@@ -151,6 +151,20 @@ struct RawAcme {
     email: Option<String>,
     directory: Option<String>,
     root_cert: Option<String>,
+    /// `"cloudflare"`: prove control of names through DNS (DNS-01).
+    dns: Option<String>,
+    cloudflare_token_file: Option<String>,
+    cloudflare_api: Option<String>,
+    dns_resolvers: Option<Vec<String>>,
+    /// Certificates not tied to one site, such as a wildcard many sites share.
+    #[serde(default)]
+    certificate: Vec<RawAcmeCertificate>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAcmeCertificate {
+    hosts: Vec<String>,
 }
 
 /// `tls = { cert = "…", key = "…" }` or `tls = "acme"`.
@@ -515,6 +529,7 @@ impl Config {
         let trusted_proxies = IpSet::parse(&raw.server.trusted_proxies).map_err(|e| ConfigError::Invalid(format!("server.trusted_proxies: {e}")))?;
         let known = koru_engine::Engine::new().detector_names();
 
+        let mut acme_certificates = Vec::new();
         let acme = match raw.server.acme {
             Some(a) => {
                 let directory = a.directory.unwrap_or_else(|| LETS_ENCRYPT.to_string());
@@ -524,12 +539,60 @@ impl Config {
                 if a.dir.trim().is_empty() {
                     return invalid("server.acme.dir must name a directory");
                 }
-                Some(AcmeSettings { dir: a.dir.into(), email: a.email, directory, root_cert: a.root_cert })
+                let dns = match a.dns.as_deref() {
+                    None => {
+                        if a.cloudflare_token_file.is_some() || a.cloudflare_api.is_some() || a.dns_resolvers.is_some() {
+                            return invalid("server.acme: the cloudflare_* and dns_resolvers settings need dns = \"cloudflare\"");
+                        }
+                        None
+                    }
+                    Some("cloudflare") => {
+                        let api = a.cloudflare_api.unwrap_or_else(|| crate::dns01::CLOUDFLARE_API.to_string()).trim_end_matches('/').to_string();
+                        if !api.starts_with("https://") && !api.starts_with("http://") {
+                            return invalid("server.acme.cloudflare_api must be a URL");
+                        }
+                        if let Some(file) = &a.cloudflare_token_file
+                            && !Path::new(file).is_file()
+                        {
+                            return invalid(format!("server.acme.cloudflare_token_file: {file} is not a file"));
+                        }
+                        let resolvers = a.dns_resolvers.unwrap_or_else(|| crate::dns01::PUBLIC_RESOLVERS.map(String::from).to_vec());
+                        let resolvers = resolvers.iter().map(|r| r.parse().map_err(|_| ConfigError::Invalid(format!("server.acme.dns_resolvers: {r:?} is not an ip:port address")))).collect::<Result<Vec<_>, _>>()?;
+                        Some(crate::dns01::DnsSettings { api, token_file: a.cloudflare_token_file.map(Into::into), resolvers })
+                    }
+                    Some(other) => return invalid(format!("server.acme.dns: {other:?} is not a supported provider (supported: \"cloudflare\")")),
+                };
+                acme_certificates = a.certificate;
+                Some(AcmeSettings { dir: a.dir.into(), email: a.email, directory, root_cert: a.root_cert, dns })
             }
             None => None,
         };
+        let dns01 = acme.as_ref().is_some_and(|a| a.dns.is_some());
 
         let mut tls = Vec::new();
+        // Certificates of their own: issued for these names and used by
+        // whichever sites the names cover.
+        for (i, c) in acme_certificates.iter().enumerate() {
+            let Some(settings) = &acme else { break };
+            let at = format!("server.acme.certificate #{}", i + 1);
+            if c.hosts.is_empty() {
+                return invalid(format!("{at}: hosts must not be empty"));
+            }
+            if let Some(bad) = c.hosts.iter().find(|h| h.is_empty() || h.contains(['/', ' ']) || h.trim_start_matches("*.").contains('*') || *h == "*") {
+                return invalid(format!("{at}: {bad:?} is not a host name"));
+            }
+            if !dns01 && c.hosts.iter().any(|h| h.contains('*')) {
+                return invalid(format!("{at}: a wildcard certificate needs dns = \"cloudflare\" in [server.acme]; the HTTP challenge proves one name at a time"));
+            }
+            if !dns01 && raw.server.listen_http.is_empty() {
+                return invalid(format!("{at}: needs server.listen_http, which is where the authority checks the host (or dns = \"cloudflare\")"));
+            }
+            if raw.server.listen_https.is_empty() {
+                return invalid(format!("{at}: needs server.listen_https"));
+            }
+            let (cert, key) = settings.files_for(&c.hosts[0]);
+            tls.push(TlsFiles { hosts: c.hosts.clone(), cert, key, acme: true });
+        }
         let admin = match raw.admin {
             Some(a) => {
                 let listen: std::net::SocketAddr = a.listen.parse().map_err(|_| ConfigError::Invalid(format!("admin.listen: {:?} is not an ip:port address", a.listen)))?;
@@ -561,7 +624,7 @@ impl Config {
                         if a.hosts.is_empty() {
                             return invalid("admin.tls = \"acme\" needs admin.hosts, the names the certificate is for");
                         }
-                        if raw.server.listen_http.is_empty() {
+                        if raw.server.listen_http.is_empty() && !dns01 {
                             return invalid("admin.tls = \"acme\" needs server.listen_http, which is where the authority checks the host");
                         }
                         let (cert, key) = settings.files_for(&a.hosts[0]);
@@ -675,10 +738,10 @@ impl Config {
                     };
                     // HTTP-01 proves control of one name at a time; a
                     // wildcard would need the DNS challenge.
-                    if let Some(bad) = rs.hosts.iter().find(|h| h.contains('*')) {
-                        return invalid(format!("site {label}: tls = \"acme\" cannot cover the wildcard host {bad:?}; list the names, or use certificate files"));
+                    if let Some(bad) = rs.hosts.iter().find(|h| h.contains('*')).filter(|h| !dns01 || *h == "*") {
+                        return invalid(format!("site {label}: tls = \"acme\" cannot cover the wildcard host {bad:?}; list the names, use certificate files, or set dns = \"cloudflare\" in [server.acme]"));
                     }
-                    if raw.server.listen_http.is_empty() {
+                    if raw.server.listen_http.is_empty() && !dns01 {
                         return invalid(format!("site {label}: tls = \"acme\" needs server.listen_http, which is where the authority checks the host"));
                     }
                     let (cert, key) = settings.files_for(&rs.hosts[0]);
@@ -994,6 +1057,29 @@ redirect = "https://a{uri}"
         assert!(err(&file("", "[[site.rule]]\nname=\"x\"\naction=\"block\"\ncountry=[\"RU\"]\n")).contains("need server.geoip_db"));
         assert!(Config::parse(&file(&geo, "[[site.rule]]\nname=\"x\"\naction=\"block\"\ncountry=[\"RU\"]\n")).is_ok());
         assert!(err(&file(&geo, "country_allow=[\"Turkey\"]\n")).contains("country_allow"));
+    }
+
+    #[test]
+    fn dns_challenge_and_shared_certificates() {
+        let file = |acme: &str, rest: &str| format!("[server]\nlisten_https=[\"127.0.0.1:2\"]\n[server.acme]\ndir=\"/tmp/x\"\n{acme}\n{rest}\n[[site]]\nhosts=[\"app.home.example\"]\nupstreams=[\"http://a\"]\n");
+        let wild = "[[server.acme.certificate]]\nhosts=[\"*.home.example\",\"home.example\"]";
+        // No listen_http is needed: nothing is proved over HTTP.
+        let c = Config::parse(&file("dns=\"cloudflare\"\ndns_resolvers=[\"127.0.0.1:8053\"]", wild)).unwrap();
+        let dns = c.acme.as_ref().unwrap().dns.as_ref().unwrap();
+        assert_eq!((dns.api.as_str(), dns.token_file.as_ref(), dns.resolvers.len()), (crate::dns01::CLOUDFLARE_API, None, 1));
+        assert_eq!(c.tls.len(), 1);
+        assert_eq!((c.tls[0].hosts.len(), c.tls[0].acme, c.tls[0].cert.as_str()), (2, true, "/tmp/x/certs/_.home.example.crt"));
+        assert_eq!(Config::parse(&file("dns=\"cloudflare\"", wild)).unwrap().acme.unwrap().dns.unwrap().resolvers.len(), 2, "public resolvers by default");
+        assert!(err(&file("", wild)).contains("a wildcard certificate needs dns"));
+        assert!(err(&file("dns=\"route53\"", wild)).contains("not a supported provider"));
+        assert!(err(&file("cloudflare_token_file=\"/x\"", "")).contains("need dns"));
+        assert!(err(&file("dns=\"cloudflare\"\ncloudflare_token_file=\"/nonexistent-koru\"", wild)).contains("is not a file"));
+        assert!(err(&file("dns=\"cloudflare\"\ndns_resolvers=[\"one.one.one.one\"]", wild)).contains("ip:port"));
+        assert!(err(&file("dns=\"cloudflare\"", "[[server.acme.certificate]]\nhosts=[]")).contains("hosts must not be empty"));
+        assert!(err(&file("dns=\"cloudflare\"", "[[server.acme.certificate]]\nhosts=[\"*\"]")).contains("not a host name"));
+        // With DNS-01 a site's own certificate may be a wildcard too.
+        let own = "[server]\nlisten_https=[\"127.0.0.1:2\"]\n[server.acme]\ndir=\"/tmp/x\"\ndns=\"cloudflare\"\n[[site]]\nhosts=[\"*.a.example\"]\nupstreams=[\"http://a\"]\ntls=\"acme\"\n";
+        assert_eq!(Config::parse(own).unwrap().tls[0].hosts, ["*.a.example"]);
     }
 
     #[test]

@@ -207,6 +207,9 @@ export interface SiteConfig {
   /** Status to file, for the answers koru writes itself. */
   error_pages?: Record<string, string>
   basic_auth?: BasicAuth
+  forward_auth?: ForwardAuth
+  /** false: an HTTPS upstream's certificate is not checked. */
+  upstream_tls_verify?: boolean
   redirect?: string
   redirect_status?: number
   connect_timeout_secs?: number
@@ -245,6 +248,14 @@ export interface SiteConfig {
 /** Header name to value; an empty value removes the header. */
 export type Headers = Record<string, string>
 
+/** A service asked, per request, whether it may be served. */
+export interface ForwardAuth {
+  url: string
+  copy_headers?: string[]
+  timeout_secs?: number
+  tls_verify?: boolean
+}
+
 export interface BasicAuth {
   realm?: string
   /** User name to password hash. */
@@ -267,6 +278,9 @@ export interface Route {
   index?: string[]
   fallback?: string
   basic_auth?: BasicAuth
+  /** Its own settings, or false to leave the route out of the site's. */
+  forward_auth?: ForwardAuth | false
+  upstream_tls_verify?: boolean
   strip_prefix?: string
   rewrite?: string
   redirect?: string

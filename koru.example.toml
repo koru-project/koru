@@ -33,6 +33,20 @@ listen_http = ["0.0.0.0:8080"]
 # email = "admin@example.com"       # optional: where the authority sends expiry warnings
 # directory = "https://acme-staging-v02.api.letsencrypt.org/directory"   # default: Let's Encrypt production
 # root_cert = "/etc/koru/private-ca.pem"   # only for a private authority
+#
+# Prove control of names through DNS instead (the DNS-01 challenge):
+# needed for wildcard certificates and for names that only resolve
+# internally. koru publishes a TXT record through the Cloudflare API, waits
+# until public DNS shows it, and removes it again. Port 80 is not needed.
+# The token needs Zone:Read and DNS:Edit for the zone.
+# dns = "cloudflare"
+# cloudflare_token_file = "/etc/koru/cloudflare-token"   # or CLOUDFLARE_API_TOKEN in the environment
+# dns_resolvers = ["1.1.1.1:53", "8.8.8.8:53"]           # asked whether the record is visible (default)
+#
+# A certificate of its own, used by every site its names cover; those
+# sites need no `tls` of their own.
+# [[server.acme.certificate]]
+# hosts = ["*.home.example.com", "home.example.com"]
 
 # Admin API and web interface (full build only; the lite build refuses this
 # section). Create a user first:
@@ -78,6 +92,8 @@ body_timeout_secs = 10
 # root = "/var/www/example"
 # index = ["index.html"]                   # tried when a directory is asked for (default)
 # fallback = "/index.html"                 # sent instead of 404: for single-page applications
+#
+# upstream_tls_verify = false              # HTTPS upstream with a self-signed certificate: encrypt, but do not check who answers
 #
 # Instead of upstreams, answer everything with a redirect. Placeholders:
 # {scheme} {host} {path} {query} {uri} (path and query).
@@ -136,6 +152,20 @@ body_timeout_secs = 10
 # realm = "Staff"
 # users = { alice = "$argon2id$v=19$m=19456,t=2,p=1$…" }
 #
+# Forward authentication: before a request is served, ask a service
+# whether it may be. The service gets a GET with the request's headers
+# (cookies included) and X-Forwarded-Method, -Proto, -Host, -Uri and -For.
+# A 2xx answer lets the request through, and the listed headers of that
+# answer are given to the upstream; any other answer (a redirect to a
+# sign-in page, usually) is sent to the client as it is. If the service
+# cannot be asked the request is refused with 502. It is asked after
+# inspection, so it only sees requests koru let through.
+# [site.forward_auth]
+# url = "http://account:8080/gate/check"
+# copy_headers = ["Remote-User", "Remote-Email", "Remote-Groups"]
+# timeout_secs = 5
+# tls_verify = false                       # for an https:// service with a self-signed certificate
+#
 # Ask every upstream for this path now and then. One that answers with a
 # status of 400 or more, or not in time, gets no requests until it passes.
 # [site.health_check]
@@ -163,6 +193,11 @@ body_timeout_secs = 10
 # rewrite = "/v2{path}"                    # placeholders: {path} {query}
 # [site.route.response_headers]
 # Cache-Control = "no-store"
+#
+# [[site.route]]
+# path = "/.auth/*"                        # the sign-in callback goes to the service itself…
+# upstreams = ["http://account:8080"]
+# forward_auth = false                     # …without being asked about (a route may also have its own [site.route.forward_auth])
 #
 # [[site.route]]
 # path = "/assets/*"

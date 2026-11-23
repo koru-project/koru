@@ -318,7 +318,16 @@
     "countryAllowHint": "When set, everyone else is refused, including addresses the database cannot place. Trusted addresses are exempt.",
     "countryNeedsDb": "Allowing or refusing by country needs a GeoIP database: set geoip_db in the server settings.",
     "ruleCountry": "From countries",
-    "ruleNotCountry": "Not from countries"
+    "ruleNotCountry": "Not from countries",
+    "upstreamNoVerify": "Do not check the certificate of HTTPS upstream servers (for self-signed ones)",
+    "forwardAuth": "Ask an authentication service before serving (forward authentication)",
+    "gateUrl": "Service address",
+    "gateUrlHint": "Asked with the request's headers and cookies. A 2xx answer lets the request through; any other answer is sent to the client as it is.",
+    "gateHeaders": "Headers to pass on",
+    "gateHeadersHint": "Headers of the service's answer given to the upstream, one per line. What a client sends under these names is always removed.",
+    "gateTimeout": "Wait at most (seconds)",
+    "gateSkip": "Skip the site's authentication service on this path",
+    "gateOwn": "This route has its own authentication service (edit it in the configuration file)"
   },
   "config": {
     "title": "Configuration file",

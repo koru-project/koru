@@ -132,6 +132,28 @@ describe('tidy: countries', () => {
   })
 })
 
+describe('tidy: forward authentication', () => {
+  it('keeps a gate only with an address, and a route opting out', () => {
+    const out = tidy({
+      hosts: ['a'],
+      upstreams: ['https://omada'],
+      upstream_tls_verify: false,
+      forward_auth: { url: ' http://account/gate/check ', copy_headers: ['Remote-User', ''], timeout_secs: undefined },
+      route: [{ path: '/.gate/*', upstreams: ['http://account'], forward_auth: false }],
+    })
+    expect(out).toEqual({
+      hosts: ['a'],
+      upstreams: ['https://omada'],
+      upstream_tls_verify: false,
+      forward_auth: { url: 'http://account/gate/check', copy_headers: ['Remote-User'] },
+      route: [{ path: '/.gate/*', upstreams: ['http://account'], forward_auth: false }],
+      rule: [],
+      exclude: [],
+    })
+    expect(tidy({ hosts: ['a'], upstreams: ['http://x'], upstream_tls_verify: true, forward_auth: { url: ' ' } })).toEqual({ hosts: ['a'], upstreams: ['http://x'], rule: [], exclude: [] })
+  })
+})
+
 describe('header lines', () => {
   it('reads Name: value lines; a name alone removes the header', () => {
     const headers = parseHeaders('X-Env: prod\nServer:\n\nX-Frame-Options:DENY\nVia')

@@ -1,5 +1,6 @@
 //! Automatic certificates: obtain and renew them from an ACME certificate
-//! authority (Let's Encrypt by default) using the HTTP-01 challenge.
+//! authority (Let's Encrypt by default) using the HTTP-01 challenge, or
+//! DNS-01 (see `dns01`) when a DNS provider is configured.
 //!
 //! The authority proves we control a host name by fetching
 //! `http://<host>/.well-known/acme-challenge/<token>` and expecting a value
@@ -43,6 +44,8 @@ pub struct AcmeSettings {
     pub directory: String,
     /// Extra root certificate (PEM) for reaching a private authority.
     pub root_cert: Option<String>,
+    /// Prove control of names through DNS instead of over HTTP.
+    pub dns: Option<crate::dns01::DnsSettings>,
 }
 
 impl AcmeSettings {
@@ -121,6 +124,8 @@ pub struct AcmeManager {
     pub challenges: Arc<Challenges>,
     /// Signalled on reload so new sites do not wait for the next check.
     pub wake: Arc<Notify>,
+    /// Where DNS-01 records are published; HTTP-01 is used without it.
+    pub dns: Option<crate::dns01::Cloudflare>,
 }
 
 impl AcmeManager {
@@ -153,6 +158,7 @@ impl AcmeManager {
         let mut order = account.new_order(&NewOrder::new(&identifiers)).await.map_err(|e| format!("new order: {e}"))?;
 
         let mut tokens = Vec::new();
+        let mut records = Vec::new();
         let outcome = async {
             let mut authorizations = order.authorizations();
             while let Some(result) = authorizations.next().await {
@@ -161,6 +167,17 @@ impl AcmeManager {
                     AuthorizationStatus::Pending => {}
                     AuthorizationStatus::Valid => continue,
                     other => return Err(format!("authorization is {other:?}")),
+                }
+                if let Some(dns) = &self.dns {
+                    let mut challenge = authz.challenge(ChallengeType::Dns01).ok_or("the authority offered no DNS-01 challenge")?;
+                    let Identifier::Dns(host) = challenge.identifier().identifier else {
+                        return Err("DNS-01 only proves control of DNS names".to_string());
+                    };
+                    let name = crate::dns01::record_name(host);
+                    let value = challenge.key_authorization().dns_value();
+                    records.push(dns.publish(&name, &value).await?);
+                    challenge.set_ready().await.map_err(|e| format!("challenge: {e}"))?;
+                    continue;
                 }
                 let mut challenge = authz.challenge(ChallengeType::Http01).ok_or("the authority offered no HTTP-01 challenge")?;
                 let token = challenge.token.clone();
@@ -171,6 +188,7 @@ impl AcmeManager {
             let retries = RetryPolicy::new().timeout(Duration::from_secs(90));
             match order.poll_ready(&retries).await.map_err(|e| format!("validation: {e}"))? {
                 OrderStatus::Ready => {}
+                other if self.dns.is_some() => return Err(format!("validation ended with the order {other:?}; the authority did not find the TXT record")),
                 other => return Err(format!("validation ended with the order {other:?}; is port 80 of every host reaching this proxy?")),
             }
             let key_pem = order.finalize().await.map_err(|e| format!("finalize: {e}"))?;
@@ -180,6 +198,13 @@ impl AcmeManager {
         .await;
         for token in &tokens {
             self.challenges.remove(token);
+        }
+        if let Some(dns) = &self.dns {
+            for record in &records {
+                if let Err(e) = dns.remove(record).await {
+                    log::warn!("acme: the TXT record {} was not removed: {e}", record.name);
+                }
+            }
         }
         let (chain_pem, key_pem) = outcome?;
         // Key first: a certificate without its key would be picked up as broken.
@@ -260,7 +285,8 @@ mod tests {
 
     #[test]
     fn file_names_are_safe() {
-        let s = AcmeSettings { dir: "/var/lib/koru/acme".into(), email: None, directory: LETS_ENCRYPT.into(), root_cert: None };
+        let s = AcmeSettings { dir: "/var/lib/koru/acme".into(), email: None, directory: LETS_ENCRYPT.into(), root_cert: None, dns: None };
+        assert_eq!(s.files_for("*.home.example.com").0, "/var/lib/koru/acme/certs/_.home.example.com.crt");
         assert_eq!(s.files_for("Example.com"), ("/var/lib/koru/acme/certs/example.com.crt".into(), "/var/lib/koru/acme/certs/example.com.key".into()));
         assert_eq!(s.files_for("../../etc/x").0, "/var/lib/koru/acme/certs/.._.._etc_x.crt");
         assert_eq!(s.account_file(), PathBuf::from("/var/lib/koru/acme/account-acme-v02.api.letsencrypt.org_directory.json"));

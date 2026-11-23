@@ -318,7 +318,16 @@
     "countryAllowHint": "Ayarlanırsa veritabanının yerini bulamadığı adresler dahil geri kalan herkes reddedilir. Güvenilen adresler bunun dışındadır.",
     "countryNeedsDb": "Ülkeye göre izin vermek ya da reddetmek için bir GeoIP veritabanı gerekir: sunucu ayarlarında geoip_db belirleyin.",
     "ruleCountry": "Şu ülkelerden",
-    "ruleNotCountry": "Şu ülkelerden değil"
+    "ruleNotCountry": "Şu ülkelerden değil",
+    "upstreamNoVerify": "HTTPS arka sunucuların sertifikasını denetleme (kendinden imzalı olanlar için)",
+    "forwardAuth": "Sunmadan önce bir kimlik doğrulama hizmetine sor (ileri kimlik doğrulama)",
+    "gateUrl": "Hizmet adresi",
+    "gateUrlHint": "İsteğin başlıkları ve çerezleriyle sorulur. 2xx yanıtı isteği geçirir; başka her yanıt olduğu gibi istemciye gönderilir.",
+    "gateHeaders": "Aktarılacak başlıklar",
+    "gateHeadersHint": "Hizmetin yanıtından arka sunucuya verilen başlıklar, her satıra bir tane. İstemcinin bu adlarla gönderdikleri her zaman silinir.",
+    "gateTimeout": "En fazla bekleme (saniye)",
+    "gateSkip": "Bu yolda sitenin kimlik doğrulama hizmetini atla",
+    "gateOwn": "Bu rotanın kendi kimlik doğrulama hizmeti var (yapılandırma dosyasından düzenleyin)"
   },
   "config": {
     "title": "Yapılandırma dosyası",

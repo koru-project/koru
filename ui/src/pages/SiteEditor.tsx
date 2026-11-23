@@ -66,6 +66,8 @@ function tidyRoute(r: Route): Route {
   }
   const auth = tidyAuth(r.basic_auth)
   if (auth) route.basic_auth = auth
+  if (r.forward_auth !== undefined) route.forward_auth = r.forward_auth
+  if (r.upstream_tls_verify !== undefined) route.upstream_tls_verify = r.upstream_tls_verify
   if (r.strip_prefix?.trim()) route.strip_prefix = r.strip_prefix.trim()
   if (r.rewrite?.trim()) route.rewrite = r.rewrite.trim()
   if (r.redirect?.trim()) {
@@ -159,6 +161,14 @@ export function tidy(site: SiteConfig): SiteConfig {
   const auth = tidyAuth(out.basic_auth)
   if (auth) out.basic_auth = auth
   else delete out.basic_auth
+  if (out.forward_auth?.url.trim()) {
+    const gate = { ...out.forward_auth, url: out.forward_auth.url.trim() }
+    if (clean(gate.copy_headers).length) gate.copy_headers = clean(gate.copy_headers)
+    else delete gate.copy_headers
+    if (gate.timeout_secs === undefined) delete gate.timeout_secs
+    out.forward_auth = gate
+  } else delete out.forward_auth
+  if (out.upstream_tls_verify !== false) delete out.upstream_tls_verify
   if (typeof out.redirect === 'string') out.redirect = out.redirect.trim()
   if (!out.redirect) delete out.redirect_status
   if (typeof out.max_body_size === 'string') {
@@ -389,7 +399,28 @@ export default function SiteEditor() {
             <input type="checkbox" checked={draft.compress ?? false} onChange={(e) => set({ compress: e.target.checked || undefined })} />
             {t('site.compress')}
           </label>
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={draft.upstream_tls_verify === false} onChange={(e) => set({ upstream_tls_verify: e.target.checked ? false : undefined })} />
+            {t('site.upstreamNoVerify')}
+          </label>
           <AuthEditor id={`${id}-auth`} value={draft.basic_auth} onChange={(v) => set({ basic_auth: v })} />
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={!!draft.forward_auth} onChange={(e) => set({ forward_auth: e.target.checked ? { url: '' } : undefined })} />
+            {t('site.forwardAuth')}
+          </label>
+          {draft.forward_auth && (
+            <div className="grid-2">
+              <Field label={t('site.gateUrl')} htmlFor={`${id}-gu`} hint={t('site.gateUrlHint')}>
+                <input id={`${id}-gu`} type="text" className="mono" placeholder="http://auth:9091/check" value={draft.forward_auth.url} onChange={(e) => set({ forward_auth: { ...draft.forward_auth!, url: e.target.value } })} />
+              </Field>
+              <Field label={t('site.gateHeaders')} htmlFor={`${id}-gh`} hint={t('site.gateHeadersHint')}>
+                <LinesInput id={`${id}-gh`} value={draft.forward_auth.copy_headers ?? []} onChange={(v) => set({ forward_auth: { ...draft.forward_auth!, copy_headers: v } })} placeholder={'Remote-User\nRemote-Groups'} />
+              </Field>
+              <Field label={t('site.gateTimeout')} htmlFor={`${id}-gt`}>
+                <NumberInput id={`${id}-gt`} min={1} placeholder="5" value={draft.forward_auth.timeout_secs} onChange={(v) => set({ forward_auth: { ...draft.forward_auth!, timeout_secs: v } })} />
+              </Field>
+            </div>
+          )}
           <label className="check" style={{ marginTop: 12 }}>
             <input type="checkbox" checked={!!check} onChange={(e) => set({ health_check: e.target.checked ? { path: '/' } : undefined })} />
             {t('site.healthCheck')}
@@ -491,6 +522,12 @@ export default function SiteEditor() {
                     )}
                   </div>
                   {!r.redirect && <AuthEditor id={`${rid}-auth`} value={r.basic_auth} onChange={(v) => upd({ basic_auth: v })} />}
+                  {!r.redirect && (draft.forward_auth || r.forward_auth !== undefined) && (
+                    <label className="check" style={{ marginTop: 12 }}>
+                      <input type="checkbox" disabled={typeof r.forward_auth === 'object'} checked={r.forward_auth === false} onChange={(e) => upd({ forward_auth: e.target.checked ? false : undefined })} />
+                      {typeof r.forward_auth === 'object' ? t('site.gateOwn') : t('site.gateSkip')}
+                    </label>
+                  )}
                 </div>
               )
             })}

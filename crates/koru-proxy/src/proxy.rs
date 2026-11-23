@@ -30,6 +30,8 @@ pub struct Runtime {
     pub trusted_proxies: IpSet,
     pub engine: Engine,
     pub events: EventSink,
+    /// The path that answers "koru is up".
+    health_path: Option<String>,
     /// One line per request, when an access log is configured.
     access: Option<EventSink>,
     geoip: Option<Arc<crate::geo::GeoIp>>,
@@ -49,7 +51,7 @@ impl Runtime {
         };
         let access = config.access_log.as_deref().map(EventSink::open).transpose()?;
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events, access, geoip: config.geoip, streams: config.streams, telemetry, counters })
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events, health_path: config.health_path, access, geoip: config.geoip, streams: config.streams, telemetry, counters })
     }
 
     /// The country of an address, when a GeoIP database is configured.
@@ -127,6 +129,8 @@ pub struct Ctx {
     user: Option<String>,
     /// Headers the forward-authentication service set for the upstream.
     auth_headers: Vec<(http::HeaderName, http::HeaderValue)>,
+    /// Not worth a line in the access log (health checks).
+    quiet: bool,
     started: Option<Instant>,
 }
 
@@ -251,6 +255,11 @@ async fn answer(session: &mut Session, site: Option<&Site>, status: u16, error: 
     resp.insert_header(http::header::CACHE_CONTROL, "no-store")?;
     for (name, value) in extra {
         resp.insert_header(name.clone(), value.as_str())?;
+    }
+    // The site's response headers go on what koru says itself, too: a
+    // browser must see Strict-Transport-Security on an error as on a page.
+    if let Some(site) = site {
+        site.response_headers.apply_response(&mut resp)?;
     }
     session.write_response_header(Box::new(resp), false).await?;
     session.write_response_body(Some(body), true).await
@@ -421,6 +430,19 @@ impl KoruProxy {
             return Ok(true);
         }
         let rt = self.runtime.load_full();
+        // "Is koru up?", for deploy scripts and load balancers: on every
+        // listener and for every host, known or not.
+        if rt.health_path.as_deref() == Some(path) {
+            ctx.quiet = true;
+            let body = serde_json::json!({"status": "ok", "version": env!("CARGO_PKG_VERSION"), "sites": rt.sites.iter().count(), "streams": rt.streams.len()}).to_string();
+            let mut resp = ResponseHeader::build(200, Some(3))?;
+            resp.insert_header(http::header::CONTENT_TYPE, "application/json")?;
+            resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
+            resp.insert_header(http::header::CACHE_CONTROL, "no-store")?;
+            session.write_response_header(Box::new(resp), false).await?;
+            session.write_response_body(Some(Bytes::from(body)), true).await?;
+            return Ok(true);
+        }
         let Some(site) = request_host(session).and_then(|h| rt.sites.lookup(h)).cloned() else {
             answer(session, None, 404, "unknown host", None, &[]).await?;
             return Ok(true);
@@ -464,6 +486,7 @@ impl KoruProxy {
             let mut resp = ResponseHeader::build(308, Some(3))?;
             resp.insert_header(http::header::LOCATION, location)?;
             resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
+            site.response_headers.apply_response(&mut resp)?;
             session.write_response_header(Box::new(resp), true).await?;
             return Ok(true);
         }
@@ -497,7 +520,8 @@ impl KoruProxy {
         {
             return refuse(session, &rt, &site, client, 413, "request body too large", None).await;
         }
-        if let (Some(limit), Some(ip), false) = (site.rate_limit.as_ref(), client, trusted)
+        let limit = site.rate_limit(site.route_for(path_and_query(session.req_header()).0));
+        if let (Some(limit), Some(ip), false) = (limit, client, trusted)
             && let Err(retry) = limit.check(ip)
         {
             return refuse(session, &rt, &site, client, 429, "rate limit exceeded", Some(retry)).await;
@@ -541,6 +565,7 @@ impl KoruProxy {
                 let mut resp = ResponseHeader::build(status, Some(2))?;
                 resp.insert_header(http::header::LOCATION, location)?;
                 resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
+                site.response_headers.apply_response(&mut resp)?;
                 session.write_response_header(Box::new(resp), true).await?;
                 return Ok(true);
             }
@@ -659,6 +684,7 @@ async fn serve_files(session: &mut Session, site: &Site, files: &Files, ctx: &Ct
             let mut resp = ResponseHeader::build(308, Some(2))?;
             resp.insert_header(http::header::LOCATION, location)?;
             resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
+            site.response_headers.apply_response(&mut resp)?;
             return session.write_response_header(Box::new(resp), true).await;
         }
         Found::Nothing => return answer(session, Some(site), 404, "not found", None, &[]).await,
@@ -829,6 +855,7 @@ impl ProxyHttp for KoruProxy {
                         resp.append_header(name, value)?;
                     }
                     resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
+                    site.response_headers.apply_response(&mut resp)?;
                     session.write_response_header(Box::new(resp), body.is_empty()).await?;
                     if !body.is_empty() {
                         session.write_response_body(Some(body), true).await?;
@@ -1002,21 +1029,34 @@ impl ProxyHttp for KoruProxy {
             (_, ErrorSource::Downstream) => 400,
             (_, ErrorSource::Internal | ErrorSource::Unset) => 500,
         };
-        let page = ctx.site.as_ref().and_then(|s| s.error_pages.render(code, ""));
-        let sent = match page {
-            _ if code == 0 => Ok(()),
-            Some((content_type, body)) => {
-                let written = async {
-                    let mut resp = ResponseHeader::build(code, Some(3))?;
+        // Written here rather than by Pingora, so that the site's page
+        // and its response headers are on it.
+        let site = ctx.site.clone();
+        let (content_type, body) = match site.as_ref().and_then(|s| s.error_pages.render(code, "")) {
+            Some(page) => (Some(page.0), page.1),
+            None => (None, Bytes::new()),
+        };
+        let sent = if code == 0 {
+            Ok(())
+        } else {
+            let written = async {
+                let mut resp = ResponseHeader::build(code, Some(4))?;
+                if let Some(content_type) = content_type {
                     resp.insert_header(http::header::CONTENT_TYPE, content_type)?;
-                    resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
-                    resp.insert_header(http::header::CACHE_CONTROL, "no-store")?;
-                    session.write_response_header(Box::new(resp), false).await?;
-                    session.write_response_body(Some(body), true).await
-                };
-                written.await
-            }
-            None => session.respond_error(code).await,
+                }
+                resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
+                resp.insert_header(http::header::CACHE_CONTROL, "no-store")?;
+                if let Some(site) = &site {
+                    site.response_headers.apply_response(&mut resp)?;
+                }
+                session.set_keepalive(None);
+                session.write_response_header(Box::new(resp), body.is_empty()).await?;
+                if !body.is_empty() {
+                    session.write_response_body(Some(body), true).await?;
+                }
+                Ok::<_, Box<pingora::Error>>(())
+            };
+            written.await
         };
         if let Err(e) = sent {
             log::error!("failed to send error response to downstream: {e}");
@@ -1035,7 +1075,7 @@ impl ProxyHttp for KoruProxy {
     /// The access log: one line per request, whatever became of it.
     async fn logging(&self, session: &mut Session, error: Option<&pingora::Error>, ctx: &mut Self::CTX) {
         let rt = self.runtime.load();
-        if rt.access.is_none() && !rt.telemetry.keeps_recent() {
+        if ctx.quiet || (rt.access.is_none() && !rt.telemetry.keeps_recent()) {
             return;
         }
         let req = session.req_header();

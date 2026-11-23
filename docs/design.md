@@ -457,6 +457,15 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
 - **Headers**: `request_headers` and `response_headers` on a site or a
   route set a header, or remove it with an empty value; the route's are
   applied after the site's. Connection-level headers cannot be changed.
+  A site's response headers are also put on what koru answers itself
+  (blocks, refusals, redirects, upstream failures), so a security header
+  set at the edge is on every response. Headers that are not named pass
+  through as the upstream sent them.
+- **Rate limits per route**: a route's `rate_limit` replaces the site's
+  for its paths, with its own counters (sign-in at 10 a minute, an API
+  at 50 a second).
+- **Health** (`server.health_path`): 200 and a small JSON body on every
+  listener and host, left out of the access log.
 - **Timeouts and limits**: `connect_timeout_secs` (5), `read_timeout_secs`
   and `write_timeout_secs` (no limit by default, as in Caddy, so
   WebSocket and long polling work untouched), `max_body_size` (413; checked
@@ -702,8 +711,8 @@ and for differential tests; the engine does not use it.
 - Reverse proxy: load balancing is round-robin only; a request is retried
   on another upstream only when the connection fails, not on a 5xx answer
   or a timeout after the request was sent; health checks and timeouts are
-  per site, not per route; the response headers settings do not apply to
-  answers koru writes itself (blocks, redirects, errors); static files
+  per site, not per route; a route's response headers (unlike the site's) are not put on
+  answers koru writes itself; static files
   have no directory listings, no pre-compressed (`.gz`/`.br`) variants and
   are compressed again on every request; basic authentication has no
   lockout of its own (set a rate limit); route paths have

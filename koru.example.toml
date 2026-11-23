@@ -15,6 +15,9 @@ listen_http = ["0.0.0.0:8080"]
 # One JSON line per request (site, client, method, target, status, bytes,
 # duration_ms, upstream, user agent). Off unless set; reopened on SIGHUP.
 # access_log = "/var/log/koru/access.jsonl"
+# A path that answers 200 {"status":"ok",…} on every listener and for every
+# host: for deploy scripts and load balancers. Not written to the access log.
+# health_path = "/healthz"
 
 # Which country each client is in: a MaxMind-format country database, such
 # as GeoLite2-Country (maxmind.com, free account) or DB-IP's free
@@ -91,7 +94,7 @@ block_status = 403                         # status sent for a blocked request
 on_error = "pass"                          # pass | block, when the engine itself fails
 body_inspect_limit = 1048576               # bytes of body held and inspected
 oversize_body = "pass"                     # larger bodies: pass (inspect the first part, stream the rest) | reject (413)
-body_timeout_secs = 10
+body_timeout_secs = 10                     # how long a held-back body may take to arrive; not applied where bodies are not held (inspect_body = false, mode = "off")
 
 # Forwarding. An upstream that refuses a connection is left alone for 10
 # seconds and the request goes to the next one.
@@ -161,9 +164,13 @@ body_timeout_secs = 10
 # [site.request_headers]
 # X-Env = "production"
 #
-# [site.response_headers]
+# [site.response_headers]                 # also on what koru answers itself: blocks, redirects, errors
 # Strict-Transport-Security = "max-age=31536000"
+# X-Content-Type-Options = "nosniff"
+# Referrer-Policy = "no-referrer"
 # Server = ""
+# Headers not named here, such as an upstream's own Content-Security-Policy,
+# pass through untouched.
 #
 # Your own pages for the answers koru writes itself (blocks, refusals, 404
 # for files, 502/504 when the upstream fails), by status. Read at start and
@@ -218,6 +225,16 @@ body_timeout_secs = 10
 # [[site.route]]
 # path = "/webhook/*"
 # mode = "off"                             # inspection for this path only: off | detect | block (default: the site's)
+#
+# [[site.route]]
+# path = "/api/auth/*"                     # a limit of its own, instead of the site's
+# [site.route.rate_limit]
+# requests = 10
+# window_secs = 60
+#
+# [[site.route]]
+# path = "/ws/*"                           # WebSockets that may be quiet for an hour
+# read_timeout_secs = 3600                 # (with no read timeout at all, the default, they are never cut)
 #
 # [[site.route]]
 # path = "/upload/*"                       # large, slow, encrypted uploads

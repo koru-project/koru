@@ -238,6 +238,7 @@ struct RawServer {
     trusted_proxies: Vec<String>,
     event_log: Option<String>,
     access_log: Option<String>,
+    health_path: Option<String>,
     geoip_db: Option<String>,
     acme: Option<RawAcme>,
 }
@@ -278,9 +279,18 @@ enum RawTls {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawRateLimit {
+pub struct RawRateLimit {
     requests: u32,
     window_secs: u64,
+}
+
+impl RawRateLimit {
+    pub fn build(&self) -> Result<RateLimit, String> {
+        if self.requests == 0 || self.window_secs == 0 {
+            return Err("rate_limit: requests and window_secs must be at least 1".into());
+        }
+        Ok(RateLimit::new(self.requests, self.window_secs))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -495,6 +505,11 @@ impl Site {
         }
     }
 
+    /// The rate limit for route `route`: its own, or the site's.
+    pub fn rate_limit(&self, route: Option<usize>) -> Option<&RateLimit> {
+        self.route(route).and_then(|r| r.rate_limit.as_ref()).or(self.rate_limit.as_ref())
+    }
+
     /// The forward authentication for route `route`: its own, none when
     /// the route opts out, or the site's.
     pub fn forward_auth(&self, route: Option<usize>) -> Option<&Arc<crate::forward::ForwardAuth>> {
@@ -649,6 +664,8 @@ pub struct Config {
     pub event_log: Option<String>,
     /// File that receives one JSON line per request; none if unset.
     pub access_log: Option<String>,
+    /// A path that answers "koru is up" on every listener and host.
+    pub health_path: Option<String>,
     /// Which country an address is in, when a database is configured.
     pub geoip: Option<Arc<crate::geo::GeoIp>>,
     pub sites: SiteTable,
@@ -704,6 +721,11 @@ impl Config {
             return invalid("[[stream]] needs server.listen_https: connections are told apart by the name in their TLS hello");
         }
 
+        if let Some(p) = &raw.server.health_path
+            && (!p.starts_with('/') || p.len() < 2 || p.contains(['?', '#', ' ', '*']))
+        {
+            return invalid(format!("server.health_path: {p:?} must be a path such as /healthz"));
+        }
         let geoip = raw.server.geoip_db.as_deref().map(crate::geo::GeoIp::open).transpose().map_err(|e| ConfigError::Invalid(format!("server.geoip_db: {e}")))?.map(Arc::new);
         let trusted_proxies = IpSet::parse(&raw.server.trusted_proxies).map_err(|e| ConfigError::Invalid(format!("server.trusted_proxies: {e}")))?;
         let known = koru_engine::Engine::new().detector_names();
@@ -902,13 +924,7 @@ impl Config {
             if allowed_methods.is_empty() || allowed_methods.iter().any(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic())) {
                 return invalid(format!("site {label}: allowed_methods must be a non-empty list of method names"));
             }
-            let rate_limit = match &rs.rate_limit {
-                Some(r) if r.requests == 0 || r.window_secs == 0 => {
-                    return invalid(format!("site {label}: rate_limit: requests and window_secs must be at least 1"));
-                }
-                Some(r) => Some(RateLimit::new(r.requests, r.window_secs)),
-                None => None,
-            };
+            let rate_limit = rs.rate_limit.as_ref().map(RawRateLimit::build).transpose().map_err(at)?;
             match &rs.tls {
                 Some(RawTls::Files { cert, key }) => tls.push(TlsFiles { hosts: rs.hosts.clone(), cert: cert.clone(), key: key.clone(), acme: false }),
                 Some(RawTls::Mode(mode)) if mode == "acme" => {
@@ -1060,7 +1076,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && streams.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, access_log: raw.server.access_log, geoip, sites, site_names, upstream_names, streams, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, geoip, sites, site_names, upstream_names, streams, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 

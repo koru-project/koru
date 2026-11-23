@@ -297,6 +297,7 @@ export interface Route {
   max_body_size?: number | string
   log_query?: boolean
   log_path?: 'full' | 'prefix'
+  rate_limit?: { requests: number; window_secs: number }
   strip_prefix?: string
   rewrite?: string
   redirect?: string

@@ -52,8 +52,9 @@ PY
 
 cat > "$work/ws.py" <<'PY'
 import os, socket, sys, time
-s = socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=5)
-s.sendall(b'GET /ws HTTP/1.1\r\nHost: ws.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+host, gap = sys.argv[2], float(sys.argv[3])
+s = socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=8)
+s.sendall(b'GET /ws HTTP/1.1\r\nHost: ' + host.encode() + b'\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
           b'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
 head = b''
 while b'\r\n\r\n' not in head: head += s.recv(4096)
@@ -61,9 +62,12 @@ print(head.split(b'\r\n')[0].decode(), 'accept-ok' if b's3pPLMBiTxaQ9kYGzzhZRbK+
 for text in (b'hello', b'again'):
     mask = os.urandom(4)
     s.sendall(bytes([0x81, 0x80 | len(text)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(text)))
-    frame = s.recv(4096)
-    print(frame[2:2 + frame[1]].decode())
-    time.sleep(0.3)
+    try:
+        s.sendall(b'') ; frame = s.recv(4096)
+    except OSError:
+        frame = b''
+    print(frame[2:2 + frame[1]].decode() if len(frame) > 2 else 'closed')
+    time.sleep(gap)
 PY
 
 cat > "$work/koru.toml" <<TOML
@@ -71,6 +75,7 @@ cat > "$work/koru.toml" <<TOML
 listen_http = ["127.0.0.1:18185"]
 event_log = "$work/events.jsonl"
 access_log = "$work/access.jsonl"
+health_path = "/healthz"
 
 [[site]]
 hosts = ["app.test"]
@@ -102,6 +107,12 @@ strip_prefix = "/v1"
 rewrite = "/v2{path}"
 
 [[site.route]]
+path = "/login"
+[site.route.rate_limit]
+requests = 2
+window_secs = 60
+
+[[site.route]]
 path = "/webhook/*"
 mode = "off"
 
@@ -128,6 +139,14 @@ upstreams = ["http://127.0.0.1:19209", "http://127.0.0.1:19201"]   # the first i
 [[site]]
 hosts = ["dead.test"]
 upstreams = ["http://127.0.0.1:19209"]
+[site.response_headers]
+Strict-Transport-Security = "max-age=31536000"
+
+# A WebSocket whose upstream may be quiet for a second at most.
+[[site]]
+hosts = ["ws-short.test"]
+upstreams = ["http://127.0.0.1:19201"]
+read_timeout_secs = 1
 
 [[site]]
 hosts = ["checked.test"]
@@ -227,12 +246,33 @@ check  "health: back in use"               "name=api name=web" "$(names)"
 check  "health: recovery logged"           "is healthy again" "$(cat "$work/koru.log")"
 
 # WebSocket, through a site in block mode.
-ws=$(python3 -I "$work/ws.py" 18185 2>&1 | tr '\n' ' ')
+ws=$(python3 -I "$work/ws.py" 18185 ws.test 0.3 2>&1 | tr '\n' ' ')
 check  "websocket: upgraded"               "HTTP/1.1 101 Switching Protocols accept-ok" "$ws"
 check  "websocket: messages both ways"     "echo:hello echo:again" "$ws"
 
+check  "websocket: quiet for a while, still open" "echo:hello echo:again" "$(python3 -I "$work/ws.py" 18185 ws.test 2.5 2>&1 | tr '\n' ' ')"
+check  "websocket: read_timeout_secs ends a quiet one" "echo:hello closed" "$(python3 -I "$work/ws.py" 18185 ws-short.test 2.5 2>&1 | tr '\n' ' ')"
+
+# A limit of its own on one route; the site has none.
+for i in 1 2; do expect "route limit: request $i"      200 -H 'Host: app.test' -d 'u=a' "$url/login"; done
+expect "route limit: request 3"            429 -H 'Host: app.test' -d 'u=a' "$url/login"
+check  "route limit: says when to come back" "retry-after: " "$(get app.test -D - -o /dev/null -d 'u=a' "$url/login" | tr 'A-Z' 'a-z')"
+expect "route limit: other paths are free" 200 -H 'Host: app.test' "$url/page"
+
+# The site's response headers are on what koru answers itself, too.
+check  "headers on a block"                "x-frame-options: deny" "$(get app.test -D - -o /dev/null "$url/page?id=1%27%20or%20%271%27=%271" | tr 'A-Z' 'a-z')"
+check  "headers on a redirect"             "x-frame-options: deny" "$(get app.test -D - -o /dev/null "$url/old/page" | tr 'A-Z' 'a-z')"
+check  "headers on a refusal (429)"        "x-frame-options: deny" "$(get app.test -D - -o /dev/null -d 'u=a' "$url/login" | tr 'A-Z' 'a-z')"
+check  "headers on an upstream failure"    "strict-transport-security: max-age=31536000" "$(get dead.test -D - -o /dev/null "$url/" | tr 'A-Z' 'a-z')"
+expect "… which is still a 502"            502 -H 'Host: dead.test' "$url/"
+
+# The health path: any host, known or not.
+check  "health"                            '"status":"ok"' "$(get app.test "$url/healthz")"
+check  "health: unknown host"              '"sites":' "$(get nowhere.test "$url/healthz")"
+
 # Access log.
 sleep 0.3
+lacks  "access log: health checks are left out" '/healthz' "$(cat "$work/access.jsonl")"
 line=$(grep -m1 '"target":"/api/users?x=1"' "$work/access.jsonl")
 check  "access log: request line"          '"method":"GET"' "$line"
 check  "access log: status and upstream"   '"status":200' "$line"

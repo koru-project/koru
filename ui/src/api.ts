@@ -89,6 +89,8 @@ export interface Status {
   sites: SiteStatus[]
   certificates: Certificate[]
   events_dropped: number
+  /** A GeoIP database is configured: events and requests carry a country. */
+  geoip: boolean
 }
 
 export interface MinuteCounts {
@@ -120,6 +122,8 @@ export interface KoruEvent {
   reason: string
   score: number
   client: string | null
+  /** Two-letter country code, when a GeoIP database is configured. */
+  country: string | null
   method: string
   target: string
   detectors: string[]
@@ -131,7 +135,36 @@ export interface EventPage {
   next: string | null
 }
 
+/** One request, as the access log records it. */
+export interface RequestRecord {
+  seq: number
+  time: string
+  site: string | null
+  host: string | null
+  client: string | null
+  country: string | null
+  method: string
+  target: string
+  protocol: string
+  tls: boolean
+  status: number
+  bytes: number
+  duration_ms: number
+  upstream: string | null
+  user_agent: string | null
+  referer: string | null
+  error: string | null
+}
+
+export interface RequestFilter {
+  site?: string
+  status?: string
+  country?: string
+  q?: string
+}
+
 export interface EventFilter {
+  country?: string
   site?: string
   action?: string
   client?: string
@@ -157,6 +190,7 @@ export interface EventStats {
   detectors: Top[]
   sites: Top[]
   clients: Top[]
+  countries: Top[]
   paths: Top[]
   total: number
 }
@@ -339,6 +373,7 @@ export const api = {
   event: (id: string) => call<KoruEvent>('GET', `/events/${encodeURIComponent(id)}`),
   eventStats: (hours: number) => call<EventStats>('GET', `/events/stats${query({ hours })}`),
   detectors: () => call<string[]>('GET', '/detectors'),
+  requests: (f: RequestFilter, limit = 300) => call<{ requests: RequestRecord[]; kept: number }>('GET', `/requests${query({ ...f, limit })}`),
   hashPassword: (password: string) => call<{ hash: string }>('POST', '/config/hash-password', { password }),
   config: () => call<ConfigView>('GET', '/config'),
   validate: (text: string) => call<{ ok: boolean; error: string | null }>('POST', '/config/validate', { text }),

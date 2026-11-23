@@ -19,7 +19,8 @@
     "config": "Yapılandırma",
     "activity": "Etkinlik",
     "account": "Hesap",
-    "certificates": "İstemci sertifikaları"
+    "certificates": "İstemci sertifikaları",
+    "requests": "İstekler"
   },
   "shell": {
     "signedInAs": "{{name}} olarak oturum açıldı",
@@ -97,7 +98,8 @@
     "upstreams": "Arka sunucular",
     "upstreamsUp": "{{total}} sunucudan {{up}} tanesi çalışıyor",
     "upstream_resting": "bağlantı kurulamadı",
-    "upstream_down": "sağlık denetimini geçemedi"
+    "upstream_down": "sağlık denetimini geçemedi",
+    "topCountries": "Ülkeler"
   },
   "events": {
     "title": "Olaylar",
@@ -128,7 +130,8 @@
     "severity": "önem {{n}}",
     "ignore": "Burada yok say…",
     "location": "Konum",
-    "decodedVia": "{{chain}} ile çözüldü"
+    "decodedVia": "{{chain}} ile çözüldü",
+    "country": "Ülke"
   },
   "exclude": {
     "title": "Bu bulguyu yok say",
@@ -413,5 +416,31 @@
     "revoke": "İptal et",
     "revokeTitle": "Bu sertifika iptal edilsin mi?",
     "revokeBody": "{{name}} bundan sonra, bu yetkilinin iptal listesini kullanan her sitede ve yönetim arayüzünde reddedilecek. Geri alınamaz; bunun yerine yeni bir sertifika verin."
+  },
+  "requests": {
+    "title": "İstekler",
+    "sub_one": "koru'nun işlediği son istekler, en yenisi üstte. Son {{count}} istek bellekte tutulur.",
+    "sub_other": "koru'nun işlediği son istekler, en yenisi üstte. Son {{count}} istek bellekte tutulur; kalıcı kayıt için access_log ayarlayın.",
+    "filters": "İstekleri süz",
+    "status": "Durum",
+    "class_2xx": "2xx Başarılı",
+    "class_3xx": "3xx Yönlendirme",
+    "class_4xx": "4xx Reddedildi ya da bulunamadı",
+    "class_5xx": "5xx Başarısız",
+    "searchHint": "Yol, istemci, sunucu adı ya da kullanıcı aracısı",
+    "list": "İstek listesi",
+    "none": "Henüz istek yok.",
+    "noneFiltered": "Bu süzgeçlere uyan istek yok.",
+    "duration": "Süre",
+    "size": "Boyut",
+    "pause": "Duraklat",
+    "resume": "Sürdür",
+    "aborted": "yarıda kesildi",
+    "upstream": "Arka sunucu",
+    "noUpstream": "yok (koru yanıtladı)",
+    "protocol": "Protokol",
+    "userAgent": "Kullanıcı aracısı",
+    "referer": "Yönlendiren",
+    "error": "Hata"
   }
 }

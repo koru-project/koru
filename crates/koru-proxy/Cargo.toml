@@ -28,6 +28,7 @@ argon2.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 hickory-resolver.workspace = true
+maxminddb.workspace = true
 uuid.workspace = true
 rustls.workspace = true
 sha2.workspace = true

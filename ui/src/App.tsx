@@ -7,6 +7,7 @@ import Shell from './components/Shell'
 import Login from './pages/Login'
 import Overview from './pages/Overview'
 import Events from './pages/Events'
+import Requests from './pages/Requests'
 import Sites from './pages/Sites'
 import SiteEditor from './pages/SiteEditor'
 import ConfigFile from './pages/ConfigFile'
@@ -39,6 +40,7 @@ export default function App() {
         <Route path="/" element={<Overview />} />
         <Route path="/events" element={<Events />} />
         <Route path="/events/:id" element={<Events />} />
+        <Route path="/requests" element={<Requests />} />
         <Route path="/sites" element={<Sites />} />
         <Route path="/sites/new" element={<SiteEditor />} />
         <Route path="/sites/:index" element={<SiteEditor />} />

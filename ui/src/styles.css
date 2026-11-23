@@ -914,3 +914,40 @@ details.table-view summary {
     transition: background-color 120ms ease;
   }
 }
+
+/* ---------------------------------------------------------------- requests */
+
+.country {
+  white-space: nowrap;
+}
+
+.country abbr {
+  text-decoration: none;
+}
+
+.linklike {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--primary);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 14px;
+  margin: 4px 0;
+}
+
+.detail-grid dt {
+  color: var(--muted-foreground);
+  font-size: 0.85rem;
+}
+
+.detail-grid dd {
+  margin: 0;
+  max-width: none;
+}

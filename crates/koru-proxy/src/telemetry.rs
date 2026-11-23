@@ -1,7 +1,7 @@
 //! Live counters and the event tap: what the admin interface reads while the
 //! proxy runs. Everything here is lock-free on the request path.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -63,11 +63,15 @@ pub struct Telemetry {
     minutes: Box<[Bucket]>,
     sites: Mutex<HashMap<String, Arc<SiteCounters>>>,
     tap: OnceLock<Tap>,
+    /// The latest requests, newest last, when someone asked for them.
+    recent: Mutex<VecDeque<serde_json::Value>>,
+    recent_max: AtomicU64,
+    recent_seq: AtomicU64,
 }
 
 impl Default for Telemetry {
     fn default() -> Self {
-        Self { started: SystemTime::now(), minutes: (0..MINUTES).map(|_| Bucket::default()).collect(), sites: Mutex::default(), tap: OnceLock::new() }
+        Self { started: SystemTime::now(), minutes: (0..MINUTES).map(|_| Bucket::default()).collect(), sites: Mutex::default(), tap: OnceLock::new(), recent: Mutex::default(), recent_max: AtomicU64::new(0), recent_seq: AtomicU64::new(0) }
     }
 }
 
@@ -159,6 +163,37 @@ impl Telemetry {
             tap(event);
         }
     }
+
+    /// Keep the latest `n` requests in memory (for the admin interface).
+    pub fn keep_recent(&self, n: usize) {
+        self.recent_max.store(n as u64, Ordering::Relaxed);
+    }
+
+    pub fn keeps_recent(&self) -> bool {
+        self.recent_max.load(Ordering::Relaxed) > 0
+    }
+
+    /// Remember a request (an access-log record); it is given a `seq`.
+    pub fn record_request(&self, mut request: serde_json::Value) {
+        let max = self.recent_max.load(Ordering::Relaxed) as usize;
+        if max == 0 {
+            return;
+        }
+        if let Some(map) = request.as_object_mut() {
+            map.insert("seq".into(), (self.recent_seq.fetch_add(1, Ordering::Relaxed) + 1).into());
+        }
+        let mut recent = self.recent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while recent.len() >= max {
+            recent.pop_front();
+        }
+        recent.push_back(request);
+    }
+
+    /// Up to `limit` of the remembered requests that `keep` accepts, newest first.
+    pub fn recent(&self, limit: usize, keep: impl Fn(&serde_json::Value) -> bool) -> Vec<serde_json::Value> {
+        let recent = self.recent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        recent.iter().rev().filter(|r| keep(r)).take(limit).cloned().collect()
+    }
 }
 
 #[cfg(test)]
@@ -188,6 +223,21 @@ mod tests {
         t.bucket(old).requests.fetch_add(7, Ordering::Relaxed);
         // The same slot, one day later, starts at zero.
         assert_eq!(t.bucket(now_minute()).requests.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn remembers_the_latest_requests() {
+        let t = Telemetry::default();
+        t.record_request(serde_json::json!({"n": 0}));
+        assert!(t.recent(10, |_| true).is_empty(), "off until asked for");
+        t.keep_recent(3);
+        for n in 1..=5 {
+            t.record_request(serde_json::json!({"n": n}));
+        }
+        let got: Vec<(u64, u64)> = t.recent(10, |_| true).iter().map(|r| (r["n"].as_u64().unwrap(), r["seq"].as_u64().unwrap())).collect();
+        assert_eq!(got, [(5, 5), (4, 4), (3, 3)]);
+        assert_eq!(t.recent(10, |r| r["n"] == 4).len(), 1);
+        assert_eq!(t.recent(1, |_| true)[0]["n"], 5);
     }
 
     #[test]

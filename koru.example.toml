@@ -16,6 +16,13 @@ listen_http = ["0.0.0.0:8080"]
 # duration_ms, upstream, user agent). Off unless set; reopened on SIGHUP.
 # access_log = "/var/log/koru/access.jsonl"
 
+# Which country each client is in: a MaxMind-format country database, such
+# as GeoLite2-Country (maxmind.com, free account) or DB-IP's free
+# "IP to Country Lite" (db-ip.com, CC BY 4.0). Events, the access log and
+# the admin interface then carry a two-letter country code. Re-read on
+# SIGHUP, so replace the file with a newer one and signal.
+# geoip_db = "/var/lib/koru/country.mmdb"
+
 # Automatic certificates (ACME, HTTP-01 challenge) for sites with
 # `tls = "acme"`. Each host name must resolve to this machine and reach
 # listen_http on port 80 from the internet. Wildcard hosts are not supported.

@@ -3,6 +3,7 @@ import { ambiguousPath, buildExclusion } from './ExcludeDialog'
 import { tidy } from './SiteEditor'
 import { formatHeaders, parseHeaders } from '../components/ui'
 import type { Finding } from '../api'
+import { bytes, countryName, flag } from '../format'
 
 const finding: Finding = { category: 'xss', severity: 5, source: 'xss', location: 'json:/content', decoded_via: [], message: '', evidence: '' }
 
@@ -118,5 +119,22 @@ describe('header lines', () => {
     expect(headers).toEqual({ 'X-Env': 'prod', Server: '', 'X-Frame-Options': 'DENY', Via: '' })
     expect(formatHeaders(headers)).toBe('X-Env: prod\nServer:\nX-Frame-Options: DENY\nVia:')
     expect(formatHeaders(undefined)).toBe('')
+  })
+})
+
+describe('countries and sizes', () => {
+  it('turns a country code into a flag and a name', () => {
+    expect(flag('tr')).toBe('\u{1F1F9}\u{1F1F7}')
+    expect(flag('DE')).toBe('\u{1F1E9}\u{1F1EA}')
+    expect(flag('x')).toBe('')
+    expect(flag('T1')).toBe('')
+    expect(countryName('DE')).toBe('Germany')
+    expect(countryName('not a code')).toBe('not a code')
+  })
+
+  it('writes sizes in sensible units', () => {
+    expect(bytes(512)).toBe('512 B')
+    expect(bytes(3400)).toMatch(/^3\.4\skB$/)
+    expect(bytes(1_200_000)).toMatch(/^1\.2\sMB$/)
   })
 })

@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 /// Bumped when the schema changes; older databases are upgraded in `open`.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS users (
@@ -73,6 +73,17 @@ pub fn now_millis() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
 }
 
+/// Create the tables, and bring those of an older koru up to date.
+fn create_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA).map_err(db_err)?;
+    // Schema 2: the client's country on events. Older events have none.
+    let has_country = conn.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'country'").and_then(|mut st| st.exists([])).map_err(db_err)?;
+    if !has_country {
+        conn.execute_batch("ALTER TABLE events ADD COLUMN country TEXT").map_err(db_err)?;
+    }
+    Ok(())
+}
+
 /// Open (creating if needed) the database, readable by its owner only.
 pub fn open(path: &str) -> Result<Connection> {
     let p = Path::new(path);
@@ -92,7 +103,7 @@ pub fn open(path: &str) -> Result<Connection> {
     if version > SCHEMA_VERSION {
         return Err(format!("{path} was written by a newer koru (schema {version}, this build knows {SCHEMA_VERSION})"));
     }
-    conn.execute_batch(SCHEMA).map_err(db_err)?;
+    create_schema(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(db_err)?;
     Ok(conn)
 }
@@ -257,8 +268,8 @@ pub fn insert_events(conn: &mut Connection, batch: &[(i64, Value)]) -> Result<()
     {
         let mut st = tx
             .prepare_cached(
-                "INSERT OR IGNORE INTO events (id, time, site, host, action, reason, score, client, method, path, target, detectors, findings)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                "INSERT OR IGNORE INTO events (id, time, site, host, action, reason, score, client, method, path, target, detectors, findings, country)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )
             .map_err(db_err)?;
         for (time, e) in batch {
@@ -285,6 +296,7 @@ pub fn insert_events(conn: &mut Connection, batch: &[(i64, Value)]) -> Result<()
                 target,
                 detectors,
                 findings.to_string(),
+                s("country"),
             ])
             .map_err(db_err)?;
         }
@@ -309,6 +321,8 @@ pub struct EventQuery {
     /// block, detect, pass or log.
     pub action: Option<String>,
     pub client: Option<String>,
+    /// Two-letter country code of the client, such as `TR`.
+    pub country: Option<String>,
     /// A detector name such as `sqli`.
     pub detector: Option<String>,
     /// Text found in the target, reason or event id.
@@ -332,6 +346,8 @@ pub struct Event {
     pub reason: String,
     pub score: i64,
     pub client: Option<String>,
+    /// Two-letter country code, when a GeoIP database is configured.
+    pub country: Option<String>,
     pub method: String,
     pub target: String,
     pub detectors: Vec<String>,
@@ -366,10 +382,11 @@ fn row_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
         target: r.get(9)?,
         detectors: detectors.split(',').filter(|d| !d.is_empty()).map(str::to_string).collect(),
         findings: serde_json::from_str(&findings).unwrap_or(Value::Null),
+        country: r.get(12)?,
     })
 }
 
-const EVENT_COLUMNS: &str = "id, time, site, host, action, reason, score, client, method, target, detectors, findings";
+const EVENT_COLUMNS: &str = "id, time, site, host, action, reason, score, client, method, target, detectors, findings, country";
 
 pub fn query_events(conn: &Connection, q: &EventQuery) -> Result<EventPage> {
     let limit = q.limit.unwrap_or(50).clamp(1, 200) as usize;
@@ -387,6 +404,9 @@ pub fn query_events(conn: &Connection, q: &EventQuery) -> Result<EventPage> {
     }
     if let Some(v) = q.client.as_deref().filter(|v| !v.is_empty()) {
         add(" AND client = ?", v.to_string().into());
+    }
+    if let Some(v) = q.country.as_deref().filter(|v| !v.is_empty()) {
+        add(" AND country = ?", v.to_ascii_uppercase().into());
     }
     if let Some(v) = q.detector.as_deref().filter(|v| !v.is_empty()) {
         add(" AND detectors LIKE ? ESCAPE '\\'", format!("%,{},%", like_escape(v)).into());
@@ -444,6 +464,8 @@ pub struct EventStats {
     pub detectors: Vec<Top>,
     pub sites: Vec<Top>,
     pub clients: Vec<Top>,
+    /// By two-letter country code; empty without a GeoIP database.
+    pub countries: Vec<Top>,
     pub paths: Vec<Top>,
     pub total: i64,
 }
@@ -483,6 +505,7 @@ pub fn event_stats(conn: &Connection, hours: i64) -> Result<EventStats> {
         ))?,
         sites: top(&format!("SELECT site, COUNT(*) AS n FROM events WHERE time >= ?1 AND {ATTACKS} GROUP BY site ORDER BY n DESC, site LIMIT 10"))?,
         clients: top(&format!("SELECT client, COUNT(*) AS n FROM events WHERE time >= ?1 AND {ATTACKS} AND client IS NOT NULL GROUP BY client ORDER BY n DESC, client LIMIT 10"))?,
+        countries: top(&format!("SELECT country, COUNT(*) AS n FROM events WHERE time >= ?1 AND {ATTACKS} AND country IS NOT NULL GROUP BY country ORDER BY n DESC, country LIMIT 10"))?,
         paths: top(&format!("SELECT path, COUNT(*) AS n FROM events WHERE time >= ?1 AND {ATTACKS} GROUP BY path ORDER BY n DESC, path LIMIT 10"))?,
         total: conn.query_row(&format!("SELECT COUNT(*) FROM events WHERE time >= ?1 AND {ATTACKS}"), params![since], |r| r.get(0)).map_err(db_err)?,
     })
@@ -547,7 +570,8 @@ mod tests {
 
     fn memory() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(SCHEMA).unwrap();
+        create_schema(&conn).unwrap();
+        create_schema(&conn).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         conn
     }
@@ -618,6 +642,17 @@ mod tests {
         assert_eq!(stats.hourly.last().unwrap().block + stats.hourly.last().unwrap().detect, 5);
         assert_eq!((stats.detectors[0].key.as_str(), stats.detectors[0].count), ("sqli", 5));
         assert_eq!(stats.paths[0].key, "/x");
+        assert!(stats.countries.is_empty() && e.country.is_none(), "no GeoIP database: no countries");
+
+        // With a country (and an older database brought up to date).
+        let mut located = event("geo1", "block", &["sqli"]);
+        located["country"] = json!("TR");
+        insert_events(&mut conn, &[(now, located)]).unwrap();
+        assert_eq!(get_event(&conn, "geo1").unwrap().unwrap().country.as_deref(), Some("TR"));
+        assert_eq!(query_events(&conn, &EventQuery { country: Some("tr".into()), ..Default::default() }).unwrap().events.len(), 1);
+        let stats = event_stats(&conn, 24).unwrap();
+        assert_eq!((stats.countries[0].key.as_str(), stats.countries[0].count), ("TR", 1));
+        conn.execute("DELETE FROM events WHERE id = 'geo1'", []).unwrap();
 
         assert_eq!(prune_events(&conn, 30, 3).unwrap(), 2);
         assert_eq!(query_events(&conn, &EventQuery::default()).unwrap().events.len(), 3);

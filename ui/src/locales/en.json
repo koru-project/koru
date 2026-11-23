@@ -19,7 +19,8 @@
     "config": "Configuration",
     "activity": "Activity",
     "account": "Account",
-    "certificates": "Client certificates"
+    "certificates": "Client certificates",
+    "requests": "Requests"
   },
   "shell": {
     "signedInAs": "Signed in as {{name}}",
@@ -97,7 +98,8 @@
     "upstreams": "Upstreams",
     "upstreamsUp": "{{up}} of {{total}} up",
     "upstream_resting": "connection failed",
-    "upstream_down": "failed health check"
+    "upstream_down": "failed health check",
+    "topCountries": "Countries"
   },
   "events": {
     "title": "Events",
@@ -128,7 +130,8 @@
     "severity": "severity {{n}}",
     "ignore": "Ignore here…",
     "location": "Where",
-    "decodedVia": "decoded via {{chain}}"
+    "decodedVia": "decoded via {{chain}}",
+    "country": "Country"
   },
   "exclude": {
     "title": "Ignore this finding",
@@ -413,5 +416,31 @@
     "revoke": "Revoke",
     "revokeTitle": "Revoke this certificate?",
     "revokeBody": "{{name}} will be refused from now on, by every site and the admin interface that use this authority's revocation list. This cannot be undone; issue a new certificate instead."
+  },
+  "requests": {
+    "title": "Requests",
+    "sub_one": "The latest requests koru handled, newest first. The last {{count}} is kept in memory.",
+    "sub_other": "The latest requests koru handled, newest first. The last {{count}} are kept in memory; set access_log for a permanent record.",
+    "filters": "Filter requests",
+    "status": "Status",
+    "class_2xx": "2xx Success",
+    "class_3xx": "3xx Redirect",
+    "class_4xx": "4xx Refused or not found",
+    "class_5xx": "5xx Failed",
+    "searchHint": "Path, client, host or user agent",
+    "list": "Request list",
+    "none": "No requests yet.",
+    "noneFiltered": "No requests match these filters.",
+    "duration": "Time taken",
+    "size": "Size",
+    "pause": "Pause",
+    "resume": "Resume",
+    "aborted": "aborted",
+    "upstream": "Upstream",
+    "noUpstream": "none (answered by koru)",
+    "protocol": "Protocol",
+    "userAgent": "User agent",
+    "referer": "Referer",
+    "error": "Error"
   }
 }

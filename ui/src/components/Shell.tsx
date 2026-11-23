@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { NavLink, Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Activity, FileCog, Gauge, Globe, KeyRound, LogOut, ListTree, Shield, UserRound } from 'lucide-react'
+import { Activity, FileCog, Gauge, Globe, KeyRound, LogOut, ListTree, ScrollText, Shield, UserRound } from 'lucide-react'
 import { api, type User } from '../api'
 import { LANGUAGES, setLanguage, type Language } from '../i18n'
 import { useThemePreference, type ThemePreference } from '../theme'
@@ -11,6 +11,7 @@ import { Notice } from './ui'
 const NAV = [
   { to: '/', key: 'nav.overview', icon: Gauge, end: true },
   { to: '/events', key: 'nav.events', icon: ListTree, end: false },
+  { to: '/requests', key: 'nav.requests', icon: ScrollText, end: false },
   { to: '/sites', key: 'nav.sites', icon: Globe, end: false },
   { to: '/config', key: 'nav.config', icon: FileCog, end: false },
   { to: '/certificates', key: 'nav.certificates', icon: KeyRound, end: false },

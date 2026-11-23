@@ -29,6 +29,8 @@ use serde_json::Value;
 /// Events waiting for the database writer; beyond this they are dropped
 /// (and counted) rather than slowing the proxy down.
 const QUEUE: usize = 16_384;
+/// Requests kept in memory for the interface's request log.
+pub const RECENT_REQUESTS: usize = 5000;
 const BATCH: usize = 500;
 
 /// What is opened before the proxy starts, so that a bad database path or a
@@ -69,6 +71,8 @@ impl BackgroundService for AdminService {
         let dropped = Arc::new(AtomicU64::new(0));
         let (tx, rx) = sync_channel::<(i64, Value)>(QUEUE);
         let lost = dropped.clone();
+        // The latest requests, for the interface's request log.
+        handles.telemetry.keep_recent(RECENT_REQUESTS);
         handles.telemetry.set_tap(move |event| {
             if tx.try_send((db::now_millis(), event.clone())).is_err() {
                 lost.fetch_add(1, Ordering::Relaxed);

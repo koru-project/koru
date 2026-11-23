@@ -22,6 +22,33 @@ export function number(n: number): string {
   return new Intl.NumberFormat(locale()).format(n)
 }
 
+/** A size in the largest sensible unit: "512 B", "3.4 kB", "1.2 MB". */
+export function bytes(n: number): string {
+  const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte']
+  let i = 0
+  while (n >= 1000 && i < units.length - 1) {
+    n /= 1000
+    i++
+  }
+  if (i === 0) return `${number(n)} B`
+  return new Intl.NumberFormat(locale(), { style: 'unit', unit: units[i], unitDisplay: 'short', maximumFractionDigits: 1 }).format(n)
+}
+
+/** A country's name in the interface language, from its two-letter code. */
+export function countryName(code: string): string {
+  try {
+    return new Intl.DisplayNames([locale()], { type: 'region' }).of(code.toUpperCase()) ?? code
+  } catch {
+    return code
+  }
+}
+
+/** The flag for a two-letter country code (two regional-indicator letters). */
+export function flag(code: string): string {
+  if (!/^[A-Za-z]{2}$/.test(code)) return ''
+  return String.fromCodePoint(...[...code.toUpperCase()].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65))
+}
+
 /** A length of time in the largest sensible unit: "3 d", "5 h", "12 min". */
 export function duration(seconds: number): string {
   const units: [Intl.RelativeTimeFormatUnit, number][] = [

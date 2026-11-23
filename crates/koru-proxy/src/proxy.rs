@@ -32,6 +32,7 @@ pub struct Runtime {
     pub events: EventSink,
     /// One line per request, when an access log is configured.
     access: Option<EventSink>,
+    geoip: Option<Arc<crate::geo::GeoIp>>,
     pub telemetry: Arc<Telemetry>,
     /// Each site's counters, looked up by site name without a lock.
     counters: HashMap<String, Arc<SiteCounters>>,
@@ -46,7 +47,17 @@ impl Runtime {
         };
         let access = config.access_log.as_deref().map(EventSink::open).transpose()?;
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events, access, telemetry, counters })
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events, access, geoip: config.geoip, telemetry, counters })
+    }
+
+    /// The country of an address, when a GeoIP database is configured.
+    pub fn country(&self, ip: Option<IpAddr>) -> Option<String> {
+        self.geoip.as_ref()?.country(ip?)
+    }
+
+    /// Whether addresses are being located.
+    pub fn has_geoip(&self) -> bool {
+        self.geoip.is_some()
     }
 
     fn counters(&self, site: &Site) -> Option<&SiteCounters> {
@@ -259,6 +270,7 @@ fn log_event(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr
         "reason": reason,
         "score": verdict.map_or(0, Verdict::score),
         "client": client.map(|a| a.to_string()),
+        "country": rt.country(client),
         "method": req.method.as_str(),
         "target": String::from_utf8_lossy(req.raw_path()),
         "client_cert": peer_cert(session).map(|p| serde_json::json!({"subject": p.subject, "fingerprint": p.fingerprint})),
@@ -857,13 +869,17 @@ impl ProxyHttp for KoruProxy {
     /// The access log: one line per request, whatever became of it.
     async fn logging(&self, session: &mut Session, error: Option<&pingora::Error>, ctx: &mut Self::CTX) {
         let rt = self.runtime.load();
-        let Some(log) = &rt.access else { return };
+        if rt.access.is_none() && !rt.telemetry.keeps_recent() {
+            return;
+        }
         let req = session.req_header();
+        let client = ctx.client.or_else(|| peer_ip(session));
         let header = |name: http::HeaderName| req.headers.get(name).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
-        log.write(serde_json::json!({
+        let mut record = serde_json::json!({
             "site": ctx.site.as_ref().map(|s| s.name.as_str()),
             "host": request_host(session),
-            "client": ctx.client.or_else(|| peer_ip(session)).map(|a| a.to_string()),
+            "client": client.map(|a| a.to_string()),
+            "country": rt.country(client),
             "method": req.method.as_str(),
             "target": String::from_utf8_lossy(req.raw_path()),
             "protocol": format!("{:?}", req.version),
@@ -875,7 +891,12 @@ impl ProxyHttp for KoruProxy {
             "user_agent": header(http::header::USER_AGENT),
             "referer": header(http::header::REFERER),
             "error": error.map(|e| e.to_string()),
-        }));
+        });
+        crate::events::stamp(&mut record);
+        if let Some(log) = &rt.access {
+            log.write(record.clone());
+        }
+        rt.telemetry.record_request(record);
     }
 
     async fn upstream_peer(&self, _session: &mut Session, ctx: &mut Self::CTX) -> Result<Box<HttpPeer>> {

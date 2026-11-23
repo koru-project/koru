@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, CheckCircle2, Info, OctagonAlert, ShieldAlert, ShieldCheck, ShieldOff, Eye, NotebookPen } from 'lucide-react'
 import type { Action } from '../api'
+import { countryName, flag } from '../format'
 
 export function Notice({ kind = 'info', children, role }: { kind?: 'info' | 'error' | 'warning' | 'success'; children: ReactNode; role?: 'alert' | 'status' }) {
   const Icon = { info: Info, error: OctagonAlert, warning: AlertTriangle, success: CheckCircle2 }[kind]
@@ -79,6 +80,16 @@ export function HeadersInput({ id, value, onChange, placeholder }: { id?: string
 /** Drop the blank lines a LinesInput leaves behind. */
 export function clean(lines: string[] | undefined): string[] {
   return (lines ?? []).map((l) => l.trim()).filter(Boolean)
+}
+
+/** A country as its flag and code; the name is the tooltip and what a screen reader says. */
+export function Country({ code, name = false }: { code: string; name?: boolean }) {
+  const full = countryName(code)
+  return (
+    <span className="country" title={full}>
+      <span aria-hidden>{flag(code)}</span> {name ? full : <abbr title={full}>{code}</abbr>}
+    </span>
+  )
 }
 
 export function ActionBadge({ action }: { action: Action | string }) {

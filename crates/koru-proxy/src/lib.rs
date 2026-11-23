@@ -5,6 +5,7 @@ pub mod auth;
 pub mod config;
 pub mod events;
 pub mod files;
+pub mod geo;
 pub mod mtls;
 pub mod policy;
 pub mod proxy;

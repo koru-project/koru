@@ -282,6 +282,27 @@ Users are created on the server: `koru admin user add NAME -c koru.toml`
   `pnpm --dir ui test` (locales complete in both languages, edit helpers),
   and `scripts/admin-test.sh` end to end.
 
+### Countries and the request log
+
+With `server.geoip_db` (a MaxMind-format country database; koru ships
+none, the operator supplies GeoLite2-Country or DB-IP's free one), the
+proxy looks up the country of the address a request is attributed to and
+writes its two-letter code into events and access-log records. The lookup
+is in the proxy, not the admin crate, so the lite build's logs have it
+too. The database is read into memory with the configuration and replaced
+on reload. The interface shows the flag and the country's name (from the
+browser's own `Intl.DisplayNames`, so in the interface language), offers
+a country filter on events, and lists the countries attacks came from.
+
+The Requests page shows every request koru handled, not only those that
+became events: the proxy keeps the latest 5,000 access-log records in
+memory when the admin interface is running, and `GET /api/v1/requests`
+filters them by site, status, country or text. They are not stored;
+`server.access_log` is the permanent record.
+
+Not done: rules or access lists by country (the data is there to build
+them on), and city or network-owner (ASN) lookups.
+
 ## Client certificates (mTLS)
 
 `client_ca` (a PEM file with one or more CA certificates) and optional

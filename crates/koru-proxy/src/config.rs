@@ -140,6 +140,7 @@ struct RawServer {
     trusted_proxies: Vec<String>,
     event_log: Option<String>,
     access_log: Option<String>,
+    geoip_db: Option<String>,
     acme: Option<RawAcme>,
 }
 
@@ -433,6 +434,8 @@ pub struct Config {
     pub event_log: Option<String>,
     /// File that receives one JSON line per request; none if unset.
     pub access_log: Option<String>,
+    /// Which country an address is in, when a database is configured.
+    pub geoip: Option<Arc<crate::geo::GeoIp>>,
     pub sites: SiteTable,
     /// Site names in file order.
     pub site_names: Vec<String>,
@@ -477,6 +480,7 @@ impl Config {
             return invalid("at least one [[site]] is required");
         }
 
+        let geoip = raw.server.geoip_db.as_deref().map(crate::geo::GeoIp::open).transpose().map_err(|e| ConfigError::Invalid(format!("server.geoip_db: {e}")))?.map(Arc::new);
         let trusted_proxies = IpSet::parse(&raw.server.trusted_proxies).map_err(|e| ConfigError::Invalid(format!("server.trusted_proxies: {e}")))?;
         let known = koru_engine::Engine::new().detector_names();
 
@@ -757,7 +761,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, access_log: raw.server.access_log, sites, site_names, upstream_names, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, access_log: raw.server.access_log, geoip, sites, site_names, upstream_names, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 

@@ -38,6 +38,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 getrandom = "0.3"
 base64 = "0.22"
 hickory-resolver = "0.26"
+maxminddb = "0.33"
 hyper = "1"
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio", "http1", "http2"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }

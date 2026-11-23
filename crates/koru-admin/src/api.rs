@@ -394,6 +394,8 @@ pub struct Status {
     pub sites: Vec<SiteStatus>,
     pub certificates: Vec<Certificate>,
     pub events_dropped: u64,
+    /// A GeoIP database is configured: events and requests carry a country.
+    pub geoip: bool,
 }
 
 fn strings(v: Option<&Value>) -> Vec<String> {
@@ -472,6 +474,7 @@ async fn status(State(s): State<S>, _: Authed) -> ApiResult<Status> {
         sites,
         certificates,
         events_dropped: s.dropped.load(Ordering::Relaxed),
+        geoip: runtime.has_geoip(),
     }))
 }
 
@@ -509,6 +512,55 @@ async fn traffic(State(s): State<S>, _: Authed, Query(q): Query<TrafficQuery>) -
         .map(|m| MinuteCounts { at: m.at, requests: m.counts.requests, blocked: m.counts.blocked, detected: m.counts.detected, logged: m.counts.logged })
         .collect();
     Ok(Json(Traffic { minutes }))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct RequestQuery {
+    pub site: Option<String>,
+    /// A status (`404`) or a class (`4xx`).
+    pub status: Option<String>,
+    /// Two-letter country code of the client.
+    pub country: Option<String>,
+    /// Text found in the target, client address, host or user agent.
+    pub q: Option<String>,
+    /// Only requests after this sequence number (`seq` of the newest one seen).
+    pub after: Option<u64>,
+    /// 1 to 1000 (default 200).
+    pub limit: Option<usize>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Requests {
+    /// Newest first: the access-log record of each request, with a `seq`.
+    #[schema(value_type = Vec<Object>)]
+    pub requests: Vec<Value>,
+    /// How many requests are kept in memory.
+    pub kept: usize,
+}
+
+/// The latest requests koru handled, from memory: all of them, not only
+/// the ones that became events. Gone on restart; set `server.access_log`
+/// for a permanent record.
+#[utoipa::path(get, path = "/api/v1/requests", tag = "status", params(RequestQuery), responses((status = 200, body = Requests)))]
+async fn requests(State(s): State<S>, _: Authed, Query(q): Query<RequestQuery>) -> ApiResult<Requests> {
+    let text = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_default();
+    let site = q.site.filter(|v| !v.is_empty());
+    let country = q.country.filter(|v| !v.is_empty()).map(|c| c.to_ascii_lowercase());
+    let needle = q.q.filter(|v| !v.is_empty()).map(|v| v.to_ascii_lowercase());
+    let status = q.status.filter(|v| !v.is_empty()).map(|v| v.to_ascii_lowercase());
+    let requests = s.handles.telemetry.recent(q.limit.unwrap_or(200).clamp(1, 1000), |r| {
+        let code = r.get("status").and_then(Value::as_u64).unwrap_or(0);
+        q.after.is_none_or(|after| r.get("seq").and_then(Value::as_u64).is_some_and(|seq| seq > after))
+            && site.as_deref().is_none_or(|v| r.get("site").and_then(Value::as_str) == Some(v))
+            && country.as_deref().is_none_or(|v| text(r, "country") == v)
+            && status.as_deref().is_none_or(|v| match v.strip_suffix("xx") {
+                Some(class) => class.parse::<u64>().is_ok_and(|c| code / 100 == c),
+                None => v.parse::<u64>().is_ok_and(|c| code == c),
+            })
+            && needle.as_deref().is_none_or(|v| ["target", "client", "host", "user_agent"].iter().any(|k| text(r, k).contains(v)))
+    });
+    Ok(Json(Requests { requests, kept: crate::RECENT_REQUESTS }))
 }
 
 // ---------------------------------------------------------------- events
@@ -771,7 +823,7 @@ async fn hash_password(_: Authed, Json(body): Json<HashRequest>) -> ApiResult<Ha
 #[openapi(
     info(title = "koru admin API", description = "Manage a running koru: status, events and the configuration file."),
     paths(
-        auth_state, login, logout, change_password, status, traffic, events, event, event_stats, detectors,
+        auth_state, login, logout, change_password, status, traffic, requests, events, event, event_stats, detectors,
         config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, hash_password, history, history_entry, users, audit,
         crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke
     ),
@@ -845,6 +897,7 @@ pub fn router(state: S) -> Router {
         .route("/events", get(events))
         .route("/events/stats", get(event_stats))
         .route("/events/{id}", get(event))
+        .route("/requests", get(requests))
         .route("/detectors", get(detectors))
         .route("/config/hash-password", post(hash_password))
         .route("/config", get(config_get).put(config_put))

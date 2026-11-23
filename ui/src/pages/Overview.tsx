@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, type Certificate, type SiteStatus, type Top } from '../api'
 import { StackedBars } from '../components/StackedBars'
-import { Empty, ModeBadge, Notice, errorText } from '../components/ui'
+import { Country, Empty, ModeBadge, Notice, errorText } from '../components/ui'
 import { dateTime, duration, number, time } from '../format'
 
 function CertBadge({ c }: { c: Certificate }) {
@@ -14,7 +14,7 @@ function CertBadge({ c }: { c: Certificate }) {
   return <span className={`badge ${low ? 'warn' : 'good'}`}>{t('overview.certLeft', { left: duration(c.expires_in) })}</span>
 }
 
-function TopList({ title, items, param }: { title: string; items: Top[]; param: string }) {
+function TopList({ title, items, param, country = false }: { title: string; items: Top[]; param: string; country?: boolean }) {
   const { t } = useTranslation()
   return (
     <section className="card" aria-label={title}>
@@ -26,7 +26,7 @@ function TopList({ title, items, param }: { title: string; items: Top[]; param: 
           {items.map((i) => (
             <li key={i.key}>
               <Link className="key" to={`/events?${new URLSearchParams({ [param]: i.key })}`}>
-                {i.key || '—'}
+                {country && i.key ? <Country code={i.key} name /> : i.key || '—'}
               </Link>
               <span className="count">{number(i.count)}</span>
             </li>
@@ -145,6 +145,7 @@ export default function Overview() {
       <div className="cards">
         <TopList title={t('overview.topDetectors')} items={stats.data?.detectors ?? []} param="detector" />
         <TopList title={t('overview.topClients')} items={stats.data?.clients ?? []} param="client" />
+        {s?.geoip && <TopList title={t('overview.topCountries')} items={stats.data?.countries ?? []} param="country" country />}
         <TopList title={t('overview.topPaths')} items={stats.data?.paths ?? []} param="q" />
       </div>
 

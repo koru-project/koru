@@ -4,11 +4,11 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Filter, RefreshCw, X } from 'lucide-react'
 import { api, type EventFilter, type Finding, type KoruEvent } from '../api'
-import { ActionBadge, Empty, Notice, errorText } from '../components/ui'
+import { ActionBadge, Country, Empty, Notice, errorText } from '../components/ui'
 import { dateTime } from '../format'
 import ExcludeDialog from './ExcludeDialog'
 
-const FILTER_KEYS = ['site', 'action', 'detector', 'client', 'q'] as const
+const FILTER_KEYS = ['site', 'action', 'detector', 'client', 'country', 'q'] as const
 
 export default function Events() {
   const { t } = useTranslation()
@@ -16,7 +16,7 @@ export default function Events() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const filter: EventFilter = Object.fromEntries(FILTER_KEYS.map((k) => [k, params.get(k) ?? undefined]))
-  const [draft, setDraft] = useState({ client: filter.client ?? '', q: filter.q ?? '' })
+  const [draft, setDraft] = useState({ client: filter.client ?? '', country: filter.country ?? '', q: filter.q ?? '' })
 
   const status = useQuery({ queryKey: ['status'], queryFn: api.status })
   const detectors = useQuery({ queryKey: ['detectors'], queryFn: api.detectors, staleTime: Infinity })
@@ -103,6 +103,12 @@ export default function Events() {
           <label htmlFor="f-client">{t('events.client')}</label>
           <input id="f-client" type="text" spellCheck={false} value={draft.client} onChange={(e) => setDraft({ ...draft, client: e.target.value })} />
         </div>
+        {(status.data?.geoip || filter.country) && (
+          <div className="field">
+            <label htmlFor="f-country">{t('events.country')}</label>
+            <input id="f-country" type="text" spellCheck={false} maxLength={2} placeholder="TR" value={draft.country} onChange={(e) => setDraft({ ...draft, country: e.target.value })} />
+          </div>
+        )}
         <div className="field">
           <label htmlFor="f-q">{t('events.search')}</label>
           <input id="f-q" type="search" spellCheck={false} placeholder={t('events.searchHint')} value={draft.q} onChange={(e) => setDraft({ ...draft, q: e.target.value })} />
@@ -117,7 +123,7 @@ export default function Events() {
               className="btn ghost"
               type="button"
               onClick={() => {
-                setDraft({ client: '', q: '' })
+                setDraft({ client: '', country: '', q: '' })
                 setParams(new URLSearchParams())
               }}
             >
@@ -163,7 +169,9 @@ export default function Events() {
                         <span className="muted">{e.method}</span> {e.target}
                         <div className="muted small">{e.host ?? e.site}</div>
                       </td>
-                      <td className="mono small">{e.client ?? '—'}</td>
+                      <td className="mono small" style={{ whiteSpace: 'nowrap' }}>
+                        {e.client ?? '—'} {e.country && <Country code={e.country} />}
+                      </td>
                       <td className="small">{e.detectors.length ? e.detectors.join(', ') : <span className="muted">{e.reason}</span>}</td>
                     </tr>
                   ))}
@@ -222,6 +230,16 @@ function EventDetail({ e }: { e: KoruEvent }) {
             '—'
           )}
         </dd>
+        {e.country && (
+          <>
+            <dt>{t('events.country')}</dt>
+            <dd>
+              <Link to={`/events?${new URLSearchParams({ country: e.country })}`}>
+                <Country code={e.country} name />
+              </Link>
+            </dd>
+          </>
+        )}
         <dt>{t('events.request')}</dt>
         <dd className="target">
           {e.method} {e.target}

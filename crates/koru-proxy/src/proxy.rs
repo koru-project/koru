@@ -125,7 +125,8 @@ fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, b
         (false, _) => "pass",
     };
     let event_id = new_event_id();
-    log_event(&rt.events, &event_id, site, session, client, action, if attack { "attack detected" } else { "below threshold" }, Some(&verdict));
+    let reason = if attack { "attack detected" } else { "below threshold" };
+    log_event(&rt.events, site, session, client, Outcome { event_id: &event_id, action, reason, verdict: Some(&verdict) });
     if block { Decision::Block { status: site.block_status, event_id, error: "blocked by koru" } } else { Decision::Forward }
 }
 
@@ -156,7 +157,16 @@ async fn respond_json(session: &mut Session, status: u16, body: String) -> Resul
 }
 
 /// One line per noteworthy request, as JSON, under the `koru::event` target.
-fn log_event(events: &EventSink, event_id: &str, site: &Site, session: &Session, client: Option<IpAddr>, action: &str, reason: &str, verdict: Option<&Verdict>) {
+/// What happened to a request, for the event log.
+struct Outcome<'a> {
+    event_id: &'a str,
+    action: &'a str,
+    reason: &'a str,
+    verdict: Option<&'a Verdict>,
+}
+
+fn log_event(events: &EventSink, site: &Site, session: &Session, client: Option<IpAddr>, outcome: Outcome<'_>) {
+    let Outcome { event_id, action, reason, verdict } = outcome;
     let req = session.req_header();
     let findings: Vec<_> = verdict
         .map(|v| &v.findings[..])
@@ -196,7 +206,7 @@ fn new_event_id() -> String {
 /// Refuse a request for a policy reason (not an engine verdict).
 async fn refuse(session: &mut Session, rt: &Runtime, site: &Site, client: Option<IpAddr>, status: u16, reason: &str, retry_after: Option<u64>) -> Result<bool> {
     let event_id = new_event_id();
-    log_event(&rt.events, &event_id, site, session, client, "block", reason, None);
+    log_event(&rt.events, site, session, client, Outcome { event_id: &event_id, action: "block", reason, verdict: None });
     let body = serde_json::json!({"error": reason, "event_id": event_id}).to_string();
     let mut resp = ResponseHeader::build(status, Some(4))?;
     resp.insert_header(http::header::CONTENT_TYPE, "application/json")?;

@@ -228,9 +228,20 @@ impl Engine {
                 if !d.applies(value.kind) {
                     continue;
                 }
-                // One finding per detector per value: the first variant that
-                // hits, which is the least-decoded one.
-                let hit = value.variants.iter().find_map(|v| d.detect(&v.bytes, value.kind).map(|h| (h, v)));
+                // One finding per detector per value: the most severe
+                // reading, and among equals the least-decoded one.
+                let mut hit: Option<(Hit, &decode::Variant)> = None;
+                for v in &value.variants {
+                    if let Some(h) = d.detect(&v.bytes, value.kind)
+                        && hit.as_ref().is_none_or(|(best, _)| h.severity > best.severity)
+                    {
+                        let done = h.severity == Severity::Critical;
+                        hit = Some((h, v));
+                        if done {
+                            break;
+                        }
+                    }
+                }
                 if let Some((hit, variant)) = hit {
                     findings.push(Finding {
                         category: hit.category,

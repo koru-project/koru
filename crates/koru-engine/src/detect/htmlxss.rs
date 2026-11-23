@@ -204,8 +204,10 @@ fn judge_tag(tag: &Tag<'_>, rest: &[u8], depth: u8) -> Option<(Severity, String)
         }
         b"base" if has_attr("href") => Some((Severity::High, "<base> changes where relative URLs load from".into())),
         b"meta" if attr("http-equiv").is_some_and(|v| v == b"refresh" || v == b"set-cookie") => {
-            let js = attr("content").is_some_and(|c| {
-                let u = url_form(&c);
+            // The raw value: entity names are case-sensitive (`&Tab;`).
+            let content = tag.attrs.iter().find(|(a, _)| a == b"content").and_then(|(_, v)| *v);
+            let js = content.is_some_and(|c| {
+                let u = url_form(c);
                 find(&u, b"url=").is_some_and(|i| bad_scheme(u[i + 4..].strip_prefix(b"'").unwrap_or(&u[i + 4..])).is_some())
             });
             Some((if js { Severity::Critical } else { Severity::High }, "<meta http-equiv> redirect".into()))
@@ -239,10 +241,15 @@ fn scan_markup(input: &[u8], ctx: Context, depth: u8) -> Option<(Severity, Strin
     let mut tags = 0;
     let finish = |tag: Tag<'_>, breakout: bool, rest: &[u8]| -> Option<(Severity, String)> {
         if breakout {
-            if !tag.attrs.iter().all(|(n, _)| valid_attr_name(n)) {
+            // What follows a working handler may be anything (the rest of
+            // an obfuscated script, read as more attributes); the browser
+            // has run the handler by then. So only the attributes that come
+            // first, before any malformed name, are judged.
+            let valid = tag.attrs.iter().take_while(|(n, _)| valid_attr_name(n)).count();
+            if valid < tag.attrs.len() && valid > 2 {
                 return None;
             }
-            judge_attrs(None, &tag.attrs, depth)
+            judge_attrs(None, &tag.attrs[..valid], depth)
         } else {
             judge_tag(&tag, rest, depth)
         }

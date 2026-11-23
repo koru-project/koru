@@ -48,6 +48,7 @@ pub enum Category {
     Xxe,
     FileUpload,
     Protocol,
+    LdapInjection,
     Rule,
 }
 
@@ -65,6 +66,7 @@ impl Category {
             Self::Xxe => "xxe",
             Self::FileUpload => "file_upload",
             Self::Protocol => "protocol",
+            Self::LdapInjection => "ldap_injection",
             Self::Rule => "rule",
         }
     }
@@ -119,9 +121,20 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    /// Sum of finding scores across all detectors.
+    /// Sum of finding scores across all detectors. The same observation
+    /// repeated on many values (twenty JSON fields that each look slightly
+    /// odd) counts once, so weak signals cannot add up to a block by volume.
     pub fn score(&self) -> u32 {
-        self.findings.iter().map(|f| f.severity.score()).sum()
+        let mut seen: Vec<(&str, &str)> = Vec::new();
+        let mut total = 0;
+        for f in &self.findings {
+            let key = (f.source, f.message.as_str());
+            if !seen.contains(&key) {
+                seen.push(key);
+                total += f.severity.score();
+            }
+        }
+        total
     }
 
     /// Whether the score reaches the blocking threshold.
@@ -260,7 +273,7 @@ mod tests {
                 source: "always",
                 location: "path".into(),
                 decoded_via: vec![],
-                message: "test".into(),
+                message: format!("test {}", out.len()),
                 evidence: String::new(),
             });
         }

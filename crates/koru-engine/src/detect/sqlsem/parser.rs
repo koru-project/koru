@@ -28,7 +28,7 @@ pub struct Evidence {
     pub any_calls: u32,
     pub subquery: bool,
     pub union_select: bool,
-    /// A `SELECT` of one bare name with no `FROM`: valid SQL, but also what
+    /// A `SELECT` of bare names with no `FROM`: valid SQL, but also what
     /// the words "union select something" look like in a sentence.
     pub bare_select: bool,
     /// Keyword of a statement stacked after `;`.
@@ -764,10 +764,8 @@ impl<'a> Parser<'a> {
             }
         }
         // Select list.
-        let mut items = 0;
         let mut plain = true;
         loop {
-            items += 1;
             if self.eat_op("*") {
                 plain = false;
             } else {
@@ -787,7 +785,7 @@ impl<'a> Parser<'a> {
         }
         if self.eat_word("from") {
             self.table_refs()?;
-        } else if items == 1 && plain {
+        } else if plain {
             self.ev.bare_select = true;
         }
         if self.eat_word("where") {

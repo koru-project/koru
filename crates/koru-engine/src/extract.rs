@@ -208,6 +208,12 @@ impl Collector<'_> {
                     Some(n) => self.push(name_kind, String::new(), n, vec!["url"]),
                     None => self.push(name_kind, String::new(), raw_name.to_vec(), vec![]),
                 }
+                // `?<svg onload=alert(1)>` arrives split at the `=`: look at
+                // the pair as one piece of text too.
+                if !raw_value.is_empty() {
+                    let whole = decode::url_decode(pair, true);
+                    self.push(name_kind, String::new(), whole.unwrap_or_else(|| pair.to_vec()), vec!["url"]);
+                }
             }
         }
     }
@@ -439,6 +445,12 @@ pub fn extract(req: &Request<'_>, limits: &Limits) -> Extracted {
             if !structured {
                 c.out.malformed_body = Some("multipart");
             }
+        } else if trimmed.starts_with(b"--") && find(body, b"form-data").is_some() && {
+            // Multipart sent under another content type.
+            let boundary = trimmed[2..].split(|&b| b == b'\r' || b == b'\n').next().unwrap_or_default().to_vec();
+            !boundary.is_empty() && c.multipart(body, &boundary)
+        } {
+            structured = true;
         } else {
             let json_like = trimmed.starts_with(b"{") || trimmed.starts_with(b"[");
             if has(b"json") || json_like {

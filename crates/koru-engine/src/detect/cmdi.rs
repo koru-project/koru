@@ -69,6 +69,11 @@ fn read_word(s: &[u8], mut i: usize) -> (Vec<u8>, usize, bool) {
             obfuscated = true;
         }
         match b {
+            // An empty `` pair expands to nothing: wh``oami.
+            b'`' if s.get(i + 1) == Some(&b'`') && !word.is_empty() => {
+                obfuscated = true;
+                i += 1;
+            }
             b'\'' | b'"' => quote_inside = !word.is_empty(),
             b'\\' => {
                 obfuscated = true;
@@ -225,7 +230,7 @@ fn command_at(s: &[u8], sep_end: usize, sep: Sep) -> Option<String> {
     let ok = match (cmd_strength(&cmd), sep) {
         _ if capitalised => args.shell_like,
         (true, Sep::Strong) => args.none || args.shell_like || obfuscated || (plain_args && word.len() >= 4),
-        (true, Sep::Weak) => args.shell_like || obfuscated || (glued && args.none),
+        (true, Sep::Weak) => args.shell_like || obfuscated || (args.none && (glued || word.len() >= 5)),
         (false, Sep::Strong) => args.shell_like || (glued && args.none && word.len() >= 3),
         (false, Sep::Weak) => args.shell_like && glued,
     };
@@ -402,6 +407,8 @@ mod tests {
             "a & ping -n 3 127.0.0.1 &",
             "| powershell -enc aQBlAHgA",
             "a||sleep 5",
+            "127.0.0.1 | whoami",
+            "127.0.0.1;wh``oami",
             "1;sleep${IFS}5",
         ] {
             assert_eq!(score(v), 5, "{v}");

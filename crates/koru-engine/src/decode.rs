@@ -37,6 +37,8 @@ const DECODERS: &[(&str, Decoder)] = &[
     ("utf8", utf8_normalize),
     ("base64", base64_decode),
     ("hex", hex_decode),
+    ("utf7", utf7_decode),
+    ("base64-part", base64_part),
 ];
 
 /// All distinct decodings of `initial`, breadth first, `initial` included.
@@ -362,6 +364,88 @@ pub fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
     mostly_text(&out).then_some(out)
 }
 
+fn base64_raw(s: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for &c in s {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// UTF-7 shifted sequences (`+ADw-` for `<`), which old browsers and some
+/// mail and XML stacks honour.
+pub fn utf7_decode(input: &[u8]) -> Option<Vec<u8>> {
+    if !input.windows(2).any(|w| w[0] == b'+' && w[1] == b'A') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(input.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] == b'+' {
+            // `+` ends the run, so a base64 blob full of `+` stays linear.
+            let run = input[i + 1..].iter().take(512).take_while(|c| c.is_ascii_alphanumeric() || **c == b'/').count();
+            let units = base64_raw(&input[i + 1..i + 1 + run]).filter(|d| run >= 3 && d.len() >= 2);
+            if let Some(d) = units {
+                let chars: Vec<u16> = d.as_chunks::<2>().0.iter().map(|p| u16::from_be_bytes(*p)).collect();
+                if let Ok(text) = String::from_utf16(&chars)
+                    && text.chars().all(|c| c.is_ascii_graphic() || c.is_ascii_whitespace())
+                {
+                    out.extend_from_slice(text.as_bytes());
+                    i += 1 + run;
+                    if input.get(i) == Some(&b'-') {
+                        i += 1;
+                    }
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+        out.push(input[i]);
+        i += 1;
+    }
+    changed.then_some(out)
+}
+
+/// A base64 token inside a larger value (`s:16:"L2V0Yy9wYXNzd2Q="`,
+/// `user[I3RoaXM…]`): the decoded token on its own.
+pub fn base64_part(input: &[u8]) -> Option<Vec<u8>> {
+    if input.len() < 14 || input.len() > 8192 {
+        return None;
+    }
+    let is_delim = |b: u8| matches!(b, b'"' | b'\'' | b'[' | b']' | b'=' | b':' | b',' | b' ' | b'{' | b'}');
+    let mut i = 0;
+    while i < input.len() {
+        let run = input[i..].iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'_' | b'-')).count();
+        if run >= 12 && run < input.len() && (i == 0 || is_delim(input[i - 1])) {
+            let token = &input[i..i + run];
+            // Words and hex ids are not base64: want mixed case or digits.
+            let mixed = token.iter().any(u8::is_ascii_uppercase) && token.iter().any(u8::is_ascii_lowercase);
+            if mixed && run % 4 != 1
+                && let Some(d) = base64_raw(token).filter(|d| mostly_text(d))
+            {
+                return Some(d);
+            }
+        }
+        i += run.max(1);
+    }
+    None
+}
+
 /// A whole value written as hex digits (optionally `0x` prefixed).
 pub fn hex_decode(input: &[u8]) -> Option<Vec<u8>> {
     let s = input.trim_ascii();
@@ -416,6 +500,15 @@ mod tests {
         assert_eq!(s(utf8_normalize("＜script＞".as_bytes())), Some("<script>".into()));
         assert_eq!(utf8_normalize("héllo".as_bytes()), None);
         assert_eq!(utf8_normalize(b"\xC0"), None);
+    }
+
+    #[test]
+    fn utf7_and_embedded_base64() {
+        assert_eq!(s(utf7_decode(b"+ADw-script+AD4-alert(1)+ADw-/script+AD4-")), Some("<script>alert(1)</script>".into()));
+        assert_eq!(utf7_decode(b"a+b=c"), None);
+        assert_eq!(utf7_decode(b"1 +Apple pie"), None);
+        assert_eq!(s(base64_part(b"s:16:\"L2V0Yy9wYXNzd2Q=\";")), Some("/etc/passwd".into()));
+        assert_eq!(base64_part(b"name=administrator_account"), None);
     }
 
     #[test]

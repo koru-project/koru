@@ -225,6 +225,21 @@ impl Engine {
                 }
             }
         }
+        // A value that holds a JSON document is inspected both whole and
+        // string by string; one payload must not be scored twice.
+        let nested: Vec<(usize, String)> = findings
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.location.starts_with("json:"))
+            .map(|(i, f)| (i, f.location.clone()))
+            .collect();
+        let mut keep = vec![true; findings.len()];
+        for (i, f) in findings.iter().enumerate() {
+            let prefix = format!("json:{}", f.location);
+            keep[i] = !nested.iter().any(|(j, loc)| *j != i && findings[*j].source == f.source && loc.starts_with(&prefix));
+        }
+        let mut keep = keep.into_iter();
+        findings.retain(|_| keep.next().unwrap_or(true));
         Verdict { findings }
     }
 }

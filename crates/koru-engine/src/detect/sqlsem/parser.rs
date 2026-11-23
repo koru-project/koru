@@ -983,6 +983,31 @@ impl<'a> Parser<'a> {
 
     // ---- top level -------------------------------------------------------
 
+    /// Try to read a query or a dangerous call starting at token `at`, for
+    /// SQL that sits in the middle of a value. Returns the number of tokens
+    /// it covers.
+    pub fn embedded(&mut self, at: usize) -> Option<usize> {
+        self.pos = at;
+        if self.word() == Some("select") {
+            self.select()?;
+        } else {
+            self.expr(prec::UNARY)?;
+        }
+        Some(self.pos - at)
+    }
+
+    /// Whether token `i` could start embedded SQL worth trying.
+    pub fn embedded_start(toks: &[Token], i: usize) -> bool {
+        match &toks[i].t {
+            T::Word(w) if w == "select" => true,
+            T::Word(w) => {
+                matches!(toks.get(i + 1).map(|t| &t.t), Some(T::LParen))
+                    && (DANGER_FUNCTIONS.contains(&w.as_str()) || DANGER_PREFIXES.iter().any(|p| w.starts_with(p)))
+            }
+            _ => false,
+        }
+    }
+
     /// How the token stream begins.
     pub fn classify_start(&self) -> Start {
         match self.peek() {
@@ -1115,6 +1140,7 @@ impl<'a> Parser<'a> {
                 Some("set")
             }
             "grant" | "revoke" if name(self, 1) => Some("grant"),
+            "copy" if self.peek_at(1) == Some(&T::LParen) => Some("copy"),
             "use" | "show" | "describe" | "explain" | "pragma" | "attach" | "backup" | "load" | "copy" | "handler" if name(self, 1) => {
                 Some("statement")
             }
@@ -1132,7 +1158,6 @@ impl<'a> Parser<'a> {
         while let Some(t) = self.peek() {
             match t {
                 T::Semi => break,
-                T::Unknown(_) => return None,
                 T::Str { closed: false, quote } if self.quote != Some(*quote) || self.pos + 1 != self.toks.len() => return None,
                 T::Word(w) => {
                     let w = w.as_str();

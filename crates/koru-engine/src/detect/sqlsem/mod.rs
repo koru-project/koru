@@ -70,7 +70,9 @@ pub fn judge(a: &Analysis, len: usize) -> Option<(Severity, String)> {
     let comment = a.trailing_comment;
     // "union select <one word>" with nothing else is as likely a sentence.
     let union = e.union_select && !(e.bare_select && !comment && !e.subquery && e.sql_calls == 0);
-    let strong = union || e.stacked.is_some() || e.subquery || e.danger_calls > 0 || e.into_file;
+    // `(select all that apply)` parses as a subquery of one bare name.
+    let subquery = e.subquery && !(e.bare_select && e.sql_calls == 0);
+    let strong = union || e.stacked.is_some() || subquery || e.danger_calls > 0 || e.into_file;
     let what = describe(e, comment);
     match a.context {
         Context::Quoted(q) => {
@@ -107,10 +109,13 @@ pub fn judge(a: &Analysis, len: usize) -> Option<(Severity, String)> {
         }
         Context::Bare => match a.start {
             Start::Statement => {
-                // A whole statement is not an injection into anything. It is
-                // worth a note only when it does something harmful itself.
-                (e.danger_calls > 0 || e.into_file || e.meta_table)
-                    .then(|| (Severity::Medium, format!("complete SQL statement with {what}")))
+                // A whole statement is not an injection into anything, and
+                // people do type `select a from b` into search boxes. It
+                // counts when it does what attack tooling does: probes the
+                // database, nests queries, or changes data.
+                let probing = e.danger_calls > 0 || e.into_file || e.meta_table || subquery || e.sql_calls > 0 || union;
+                let changing = e.stacked.is_some_and(|k| k != "select" && k != "statement" && k != "set" && k != "if");
+                (probing || changing).then(|| (Severity::Critical, "a complete SQL statement that probes or changes the database".to_string()))
             }
             Start::Literal | Start::Continuation => {
                 if strong {
@@ -140,7 +145,7 @@ pub fn judge(a: &Analysis, len: usize) -> Option<(Severity, String)> {
                 if union || e.stacked.is_some() || e.danger_calls > 0 || e.into_file {
                     return Some((Severity::Critical, format!("adds {what} to the query")));
                 }
-                if e.subquery {
+                if subquery {
                     let sev = if e.logic > 0 || e.comparisons > 0 { Severity::Critical } else { Severity::High };
                     return Some((sev, format!("adds {what} to the query")));
                 }
@@ -211,6 +216,54 @@ fn describe(e: &Evidence, comment: bool) -> String {
     s
 }
 
+/// SQL in the middle of a value that does not parse as a whole: a subquery
+/// or a dangerous call inside other syntax (XML, a filter language, an
+/// array index in a parameter name).
+fn embedded(value: &[u8]) -> Option<(Severity, String)> {
+    // A quote in the value may open a string that swallows the SQL after
+    // it, so also read the value from just past each of the first quotes.
+    let starts = std::iter::once(0).chain(value.iter().enumerate().filter(|(_, b)| matches!(b, b'\'' | b'"')).map(|(i, _)| i + 1).take(4));
+    starts.into_iter().find_map(|from| embedded_from(value, from))
+}
+
+fn embedded_from(value: &[u8], from: usize) -> Option<(Severity, String)> {
+    let lexed = lexer::lex_from(value, from, true);
+    let toks = &lexed.tokens;
+    let mut tries = 0;
+    for i in 0..toks.len() {
+        if !Parser::embedded_start(toks, i) {
+            continue;
+        }
+        tries += 1;
+        if tries > 12 {
+            break;
+        }
+        let mut p = Parser::new(toks, None);
+        let Some(covered) = p.embedded(i) else { continue };
+        let e = &p.ev;
+        let is_select = matches!(&toks[i].t, lexer::T::Word(w) if w == "select");
+        if !is_select {
+            // A call to a delay / file / error-leak function with real
+            // arguments.
+            if covered >= 4 {
+                return Some((Severity::Critical, "a call to a database delay, file or error-leak function".into()));
+            }
+            continue;
+        }
+        let word_at = |k: usize| match toks.get(k).map(|t| &t.t) {
+            Some(lexer::T::Word(w)) => w.as_str(),
+            _ => "",
+        };
+        let after_union = i > 0 && (word_at(i - 1) == "union" || (i > 1 && word_at(i - 1) == "all" && word_at(i - 2) == "union"));
+        let in_parens = i > 0 && toks[i - 1].t == lexer::T::LParen;
+        let probing = e.danger_calls > 0 || e.meta_table || e.into_file || (e.subquery && !e.bare_select) || e.sql_calls > 0;
+        if covered >= 2 && (probing || (after_union && !e.bare_select)) && (in_parens || after_union || i > 0 || probing) {
+            return Some((Severity::Critical, format!("an embedded query with {}", describe(e, false))));
+        }
+    }
+    None
+}
+
 /// Where the string the value starts in can end: at the first quote. A
 /// backslash before it escapes it in MySQL but not elsewhere, so both
 /// readings are tried.
@@ -254,12 +307,30 @@ pub fn detect(value: &[u8]) -> Option<(Severity, Context, String)> {
             best = Some((sev, a.context, why));
         }
     };
-    consider(analyze_in(value, Context::Bare));
+    let bare = lexer::lex_from(value, 0, true);
+    let mut parsed = parse(&bare, Context::Bare);
+    if parsed.is_none() && bare.executable_comment {
+        // `/*!select*/` used as a decoy rather than as code.
+        parsed = parse(&lexer::lex_from(value, 0, false), Context::Bare);
+    }
+    consider(parsed);
     for quote in *b"'\"" {
         for close in quote_positions(value, quote) {
             let ctx = Context::Quoted(quote);
-            consider(parse(&lexer::lex_after(value, close, quote), ctx));
+            let lexed = lexer::lex_after(value, close, quote);
+            let mut parsed = parse(&lexed, ctx);
+            if parsed.is_none() && lexed.executable_comment {
+                let mut plain = lexer::lex_from(value, close + 1, false);
+                plain.tokens.insert(0, lexed.tokens[0].clone());
+                parsed = parse(&plain, ctx);
+            }
+            consider(parsed);
         }
+    }
+    if best.as_ref().is_none_or(|b| b.0 < Severity::Critical)
+        && let Some((sev, why)) = embedded(value)
+    {
+        best = Some((sev, Context::Bare, why));
     }
     best
 }
@@ -346,6 +417,16 @@ mod tests {
             "foo' || (SELECT 3611 WHERE 9816=9816 WAITFOR DELAY '0:0:5'-- ) || '",
             "1) WHERE 1172=1172; IF(2514=9652) SELECT 2514 ELSE DROP FUNCTION DMUA;--",
             "1; exec master..xp_cmdshell 'dir'",
+            "SELECT * FROM information_schema.tables",
+            "SELECT pg_sleep(10)",
+            "SELECT CASE WHEN (1=1) THEN 1/0 ELSE NULL END",
+            "SELECT 'foo' WHERE 1 = (SELECT 'secret')",
+            "copy (SELECT '') to program 'nslookup x.example'",
+            "0' || 2=(select 1) /*!select*/ #",
+            "strStartsWith(name,'x'') = true and 1=(SELECT CAST ((SELECT version()) AS integer)) -- ') = true",
+            "<storeId>1 UNION SELECT username || '~' || password FROM users</storeId>",
+            "name[0 or updatexml(0,concat(0xa,user()),0)#]",
+            "1 and 1=2 select version() --",
         ] {
             assert_eq!(score(v), 5, "{v}");
         }
@@ -376,6 +457,9 @@ mod tests {
             "a=b",
             "x; y; z",
             "hello; select all",
+            "(select all that apply)",
+            "please select items from the menu (select one)",
+            "choose: select name, email from the list below",
             "if(_w.lb)lb();",
             "function(n){n.key===e&&t(n.value)}",
             "en=view_search_results&ep.search_term=union select 关键字",
@@ -417,7 +501,7 @@ mod tests {
         assert_eq!(score("7\" #2 CIRCULAR NEEDLE"), 4);
         assert_eq!(score("shabby \"and white"), 4);
         assert_eq!(score("1; exec will create the case 7"), 0);
-        assert_eq!(score("select load_file('/etc/passwd')"), 3);
+        assert_eq!(score("select load_file('/etc/passwd')"), 5);
         assert_eq!(score("this and that"), 0);
         assert_eq!(score("select 1 from a"), 0);
     }

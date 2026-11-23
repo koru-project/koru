@@ -118,6 +118,14 @@ pub fn lex(s: &[u8], ctx: Context) -> Option<Lexed> {
     Some(out)
 }
 
+/// Tokenise `s` from `from`, reading MySQL executable comments either as
+/// code (`unwrap`) or as ordinary comments.
+pub fn lex_from(s: &[u8], from: usize, unwrap: bool) -> Lexed {
+    let mut out = Lexed::default();
+    lex_into(s, from, s.len(), &mut out, u8::from(!unwrap));
+    out
+}
+
 /// Tokenise the part of `s` after a closing quote at `close`, as it reads
 /// once the string the value started in has ended there.
 pub fn lex_after(s: &[u8], close: usize, quote: u8) -> Lexed {

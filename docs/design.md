@@ -492,8 +492,14 @@ and for differential tests; the engine does not use it.
   SIGHUP.
 - CRS rule conversion and the bot challenge are not started.
 - mTLS: certificates are checked per host, never per path (TLS cannot ask
-  for one only under `/admin`); no OCSP, only CRL files; koru's authority
-  does not renew certificates automatically (issue a new one).
+  for one only under `/admin`); koru's authority does not renew
+  certificates automatically (issue a new one).
+- No OCSP: revocation is checked against CRL files only. Deferred
+  (2026-11-23): koru's own authority revokes through its CRL immediately,
+  and almost every external CA publishes CRLs; add OCSP only for an
+  external CA that offers it without a CRL. OCSP stapling for server
+  certificates is not planned (Let's Encrypt ended OCSP in 2025; browsers
+  use their own revocation lists).
 - Admin interface: users are managed only on the command line; there are
   no roles (every user may change everything) and no second factor. Live
   traffic counters reset on restart. Rules from a changed `[[site.rule.when]]`

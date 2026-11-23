@@ -1,0 +1,21 @@
+[package]
+name = "koru-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+koru-engine.workspace = true
+koru-proxy.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+env_logger.workspace = true
+log.workspace = true
+
+[[bin]]
+name = "koru"
+path = "src/main.rs"

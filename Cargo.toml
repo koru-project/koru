@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace.dependencies]
+koru-engine = { path = "crates/koru-engine" }
+koru-proxy = { path = "crates/koru-proxy" }
+aho-corasick = "1"
+anyhow = "1"
+arc-swap = "1"
+async-trait = "0.1"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+env_logger = "0.11"
+http = "1"
+log = "0.4"
+memchr = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = "0.9"
+uuid = { version = "1", features = ["v4"] }
+# Git pin: early_body_buffer (hold the body until the WAF decides) is on main but not in a crates.io release yet (0.9.1 lacks it).
+pingora = { git = "https://github.com/cloudflare/pingora", rev = "3f87e92c982ee27c714506e16ae362776faea4aa", default-features = false, features = ["proxy", "rustls", "early_body_buffer"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

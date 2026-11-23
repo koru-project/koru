@@ -1,0 +1,15 @@
+# Koru example configuration. Validate with: koru check -c koru.toml
+
+[server]
+listen_http = ["0.0.0.0:8080"]
+# threads = 4                     # default: one per CPU
+
+[[site]]
+hosts = ["example.com", "*.example.com"]   # "*" matches any other host
+upstreams = ["http://127.0.0.1:3000"]      # several entries are used round-robin
+mode = "detect"                            # off | detect (log only) | block
+threshold = 5                              # anomaly score at which a request is an attack
+on_error = "pass"                          # pass | block, when the engine itself fails
+body_inspect_limit = 1048576               # bytes of body held and inspected
+oversize_body = "pass"                     # pass (forward uninspected) | reject (413)
+body_timeout_secs = 10

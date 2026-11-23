@@ -300,9 +300,25 @@ fn sink_call(s: &[u8]) -> Option<&'static str> {
             s = &s[prefix.len()..];
         }
     }
+    // (alert)(1)
+    let parenthesised = s.first() == Some(&b'(');
+    if parenthesised {
+        s = s[1..].trim_ascii_start();
+    }
     let end = s.iter().position(|b| !b.is_ascii_alphanumeric() && *b != b'_').unwrap_or(s.len());
     let word = s[..end].to_ascii_lowercase();
-    let after = s[end..].trim_ascii_start();
+    let mut after = s[end..].trim_ascii_start();
+    if parenthesised {
+        let rest = after.strip_prefix(b")")?;
+        after = rest.trim_ascii_start();
+    }
+    // alert.call(null,1), alert?.(1)
+    for via in [&b".call"[..], b".apply", b".bind", b"?."] {
+        if after.len() > via.len() && after[..via.len()].eq_ignore_ascii_case(via) {
+            after = after[via.len()..].trim_ascii_start();
+            break;
+        }
+    }
     if matches!(after.first(), Some(b'(' | b'`')) {
         return SINKS.iter().find(|k| k.as_bytes() == &word[..]).copied();
     }
@@ -320,7 +336,7 @@ fn scan_script(v: &[u8], kind: Kind) -> Option<(Severity, String)> {
     let url = url_form(&t[..t.len().min(512)]);
     if let Some(scheme) = bad_scheme(&url)
         && url.len() > scheme.len() + 1
-        && (scheme == "data:" || url.iter().any(|b| matches!(b, b'(' | b'`' | b'=' | b'%' | b'/')))
+        && (scheme == "data:" || url.iter().any(|b| matches!(b, b'(' | b'`' | b'=')))
     {
         return Some((Severity::Critical, format!("value is a {scheme} URL")));
     }
@@ -328,7 +344,7 @@ fn scan_script(v: &[u8], kind: Kind) -> Option<(Severity, String)> {
         return None;
     }
     // The whole value is a call: alert(1), eval(atob('…')).
-    if t.len() <= 300 && t.ends_with(b")") | t.ends_with(b";") | t.ends_with(b"`") | t.ends_with(b"//")
+    if t.len() <= 300 && t.contains(&b')') | t.contains(&b'`')
         && let Some(sink) = sink_call(t)
         && sink != "open" && sink != "print" && sink != "write" && sink != "import" && sink != "function"
     {
@@ -349,6 +365,41 @@ fn scan_script(v: &[u8], kind: Kind) -> Option<(Severity, String)> {
         let after = rest[op.len()..].trim_ascii_start();
         if let Some(sink) = sink_call(after) {
             return Some((Severity::Critical, format!("breaks out of a JavaScript string and calls {sink}")));
+        }
+        // `"));if(!self.x)self.x=!alert(document.domain)}catch(e){}//`: the
+        // call comes a statement later.
+        let window = &after[..after.len().min(160)];
+        let tail_comment = t.ends_with(b"//") || t.ends_with(b"-->") || find(window, b"//").is_some();
+        if tail_comment || *op == b";" {
+            for (k, &c) in window.iter().enumerate() {
+                let boundary = k == 0 || !(window[k - 1].is_ascii_alphanumeric() || window[k - 1] == b'_' || window[k - 1] == b'.');
+                if boundary && c.is_ascii_alphabetic()
+                    && let Some(sink) = sink_call(&window[k..])
+                    && !matches!(sink, "open" | "print" | "write" | "import" | "function" | "writeln" | "indirect call")
+                {
+                    return Some((Severity::Critical, format!("breaks out of a JavaScript string and calls {sink}")));
+                }
+            }
+        }
+    }
+    // Reading the page's secrets through a call or an index.
+    let lower = head.to_ascii_lowercase();
+    if t.len() <= 300 {
+        let secret = has(&lower, "document.cookie") || has(&lower, "document.domain") || has(&lower, "document[\"cookie\"]") || has(&lower, "document['cookie']") || has(&lower, "document?.cookie");
+        if secret && (lower.contains(&b'(') || lower.contains(&b'[') || lower.contains(&b'=')) {
+            return Some((Severity::Critical, "script reading document.cookie or document.domain".into()));
+        }
+        // Function-constructor and prototype tricks used to reach eval.
+        if has(&lower, "constructor") && lower.contains(&b'(') && (has(&lower, "constructor.constructor") || has(&lower, "__proto__") || has(&lower, ".constructor(") || has(&lower, "constructor.prototype") || has(&lower, "constructor)") || has(&lower, "getownpropertydescriptor")) {
+            return Some((Severity::Critical, "script reaching the Function constructor".into()));
+        }
+    }
+    // JSFuck-style code: almost nothing but brackets and punctuation.
+    if t.len() >= 40 {
+        let sample = &t[..t.len().min(300)];
+        let symbols = sample.iter().filter(|b| matches!(b, b'[' | b']' | b'(' | b')' | b'!' | b'+' | b'{' | b'}')).count();
+        if symbols * 10 >= sample.len() * 8 {
+            return Some((Severity::Critical, "JavaScript written only in brackets and punctuation (JSFuck)".into()));
         }
     }
     // AngularJS / Vue sandbox escapes: {{constructor.constructor('…')()}}
@@ -382,6 +433,13 @@ pub fn analyze(v: &[u8], kind: Kind) -> Option<(Severity, String)> {
         if v.iter().any(u8::is_ascii_whitespace) || v.contains(&b'/') {
             keep(&mut best, scan_markup(v, Context::ValueNoQuote, 0).map(|(s, w)| (s, format!("{w} (added to an unquoted attribute)"))));
         }
+    }
+    // Nobody sends an <iframe> or a redirecting <meta> in a URL or cookie.
+    if matches!(kind, Kind::QueryValue | Kind::PathSegment | Kind::RefererQuery | Kind::Path | Kind::CookieValue | Kind::Header | Kind::QueryName)
+        && let Some(b) = best.as_mut()
+        && b.0 == Severity::High
+    {
+        b.0 = Severity::Critical;
     }
     if best.as_ref().is_none_or(|b| b.0 < Severity::Critical) && v.iter().any(|b| matches!(b, b'(' | b'`' | b':' | b'[')) {
         keep(&mut best, scan_script(v, kind));
@@ -457,12 +515,23 @@ mod tests {
             "alert(1)",
             "eval(atob('YWxlcnQoKQ=='))",
             "{{constructor.constructor('alert(1)')()}}",
+            "confirm.call(null,1)",
+            "alert.apply(null, [1])",
+            "(alert)(1)",
+            "alert?.(document?.cookie)",
+            "document[\"cookie\"]",
+            "\"));if(!self.x)self.x=!alert(document.domain)}catch(e){}//",
+            "__proto__[v-if]=_c.constructor('alert(1)')()",
+            "javascript:setInterval('ale'+'rt(document.domain)')",
+            "parent['eval']('parent[\"alert\"](1)');// note",
+            "<IMG SRC=j&#X41vascript:alert('test')>",
+            "<iframe src=https://example.com/>",
             "<style>@import 'http://evil.example/x.css';</style>",
         ] {
             assert_eq!(score(v), 5, "{v}");
         }
         for v in ["<iframe src=https://example.com/>", "<base href=//evil.example/>", "<object data=x.swf>"] {
-            assert_eq!(score(v), 4, "{v}");
+            assert_eq!(analyze(v.as_bytes(), Kind::JsonValue).map_or(0, |(s, _)| s.score()), 4, "{v}");
         }
     }
 
@@ -491,6 +560,9 @@ mod tests {
             "x=1 y=2",
             "he said \"hello\" and left='now'",
             "javascript: the good parts",
+            "JavaScript: Basics of JavaScript Language",
+            "JavaScript:%20Basics%20of/the Language",
+            "Foo.prototype.constructor = Foo;",
             "javascript",
             "function f(){ setTimeout(function(){ console.log('x'); }, 10); }",
             "var s = 'hi'; console.log(s);",

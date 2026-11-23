@@ -21,7 +21,7 @@ const SENSITIVE: &[&str] = &[
     "/windows/repair/", "/inetpub/", "web-inf/web.xml", "web-inf/classes", "meta-inf/manifest.mf",
     "/.ssh/", "/.aws/", "/.bash_history", "/.htpasswd", "/.docker/", "/.kube/",
     "/var/log/auth", "/var/log/apache", "/var/log/nginx", "/var/log/httpd", "/root/.",
-    "/var/run/secrets/",
+    "/var/run/secrets/", "ntuser.dat", "/windows/system32/config/", "/etc/php.ini", "/etc/php/",
 ];
 
 /// Paths that are sensitive when requested directly as the URL path.
@@ -148,6 +148,10 @@ impl ValueDetector for Traversal {
             return hit(cat, Severity::Critical, "value uses a php:// stream wrapper");
         }
 
+        // UNC path to an administrative share: \\host\c$\…
+        if (bytes.starts_with(b"\\\\") || bytes.starts_with(b"//")) && (has(&norm, "/c$/") || has(&norm, "/admin$/") || has(&norm, "/ipc$")) {
+            return hit(cat, Severity::Critical, "UNC path to an administrative share");
+        }
         let c = climb(&norm);
         // A leading slash keeps `/etc/passwd` matchable when the value is the
         // bare path without one.

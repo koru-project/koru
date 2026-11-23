@@ -10,6 +10,9 @@ use crate::decode::{self, Limits as DecodeLimits, Variant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Path,
+    /// One `/`-separated piece of the path that is not a plain word:
+    /// applications use these as parameters (`/user/<id>`).
+    PathSegment,
     QueryName,
     QueryValue,
     Header,
@@ -35,6 +38,7 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Path => "path",
+            Self::PathSegment => "path-segment",
             Self::QueryName => "query-name",
             Self::QueryValue => "query",
             Self::Header => "header",
@@ -58,6 +62,7 @@ impl Kind {
         matches!(
             self,
             Self::QueryValue
+                | Self::PathSegment
                 | Self::RefererQuery
                 | Self::CookieValue
                 | Self::FormValue
@@ -215,6 +220,17 @@ impl Collector<'_> {
                     self.push(name_kind, String::new(), whole.unwrap_or_else(|| pair.to_vec()), vec!["url"]);
                 }
             }
+        }
+    }
+
+    /// A query or form whose `&` pieces include free text was not built by
+    /// a form encoder: `cmd=127.0.0.1 && ls /etc`. Look at it unsplit too.
+    fn unsplit(&mut self, data: &[u8], kind: Kind) {
+        let odd = data.split(|&b| b == b'&').any(|p| !p.is_empty() && !p.contains(&b'=') && p.iter().any(|b| matches!(b, b' ' | b'+' | b'%')));
+        if odd && data.len() <= 8192 {
+            let whole = decode::url_decode(data, true).unwrap_or_else(|| data.to_vec());
+            let value = whole.iter().position(|&b| b == b'=').map_or(&whole[..], |i| &whole[i + 1..]).to_vec();
+            self.push(kind, String::new(), value, vec!["url"]);
         }
     }
 
@@ -407,7 +423,18 @@ pub fn extract(req: &Request<'_>, limits: &Limits) -> Extracted {
         Some(p) => c.push(Kind::Path, String::new(), p, vec!["url"]),
         None => c.push(Kind::Path, String::new(), path.to_vec(), vec![]),
     }
+    for seg in path.split(|&b| b == b'/') {
+        let plain = seg.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'~'));
+        // Plain short segments are route names; long ones may be encoded.
+        if seg.len() >= 4 && (!plain || seg.len() >= 16) {
+            match decode::url_decode(seg, false) {
+                Some(v) => c.push(Kind::PathSegment, String::new(), v, vec!["url"]),
+                None => c.push(Kind::PathSegment, String::new(), seg.to_vec(), vec![]),
+            }
+        }
+    }
     c.pairs(query, Kind::QueryName, Kind::QueryValue);
+    c.unsplit(query, Kind::QueryValue);
 
     for (name, value) in &req.headers {
         let lower = name.to_ascii_lowercase();
@@ -469,6 +496,7 @@ pub fn extract(req: &Request<'_>, limits: &Limits) -> Extracted {
             }
             if !structured && (has(b"x-www-form-urlencoded") || looks_like_form(trimmed)) {
                 c.pairs(trimmed, Kind::FormName, Kind::FormValue);
+                c.unsplit(trimmed, Kind::FormValue);
                 structured = true;
             }
         }

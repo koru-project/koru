@@ -49,6 +49,9 @@ pub enum Category {
     FileUpload,
     Protocol,
     LdapInjection,
+    NoSqlInjection,
+    HeaderInjection,
+    Scanner,
     Rule,
 }
 
@@ -67,6 +70,9 @@ impl Category {
             Self::FileUpload => "file_upload",
             Self::Protocol => "protocol",
             Self::LdapInjection => "ldap_injection",
+            Self::NoSqlInjection => "nosql_injection",
+            Self::HeaderInjection => "header_injection",
+            Self::Scanner => "scanner",
             Self::Rule => "rule",
         }
     }
@@ -295,8 +301,8 @@ mod tests {
     #[test]
     fn value_detectors_see_decoded_variants_and_report_the_chain() {
         let e = Engine::with_detectors(vec![], vec![Box::new(Quote)]);
-        // The path also contains a quote, but the detector does not apply there.
-        let r = Request { method: "GET", target: b"/it's?a=1&b=%2527", headers: vec![], body: b"" };
+        // The path is not a parameter, so the detector does not apply there.
+        let r = Request { method: "GET", target: b"/its?a=1&b=%2527", headers: vec![], body: b"" };
         let v = e.inspect(&r);
         assert_eq!(v.findings.len(), 1);
         assert_eq!(v.findings[0].location, "query:b");

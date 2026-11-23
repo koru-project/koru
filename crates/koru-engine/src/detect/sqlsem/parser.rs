@@ -483,6 +483,18 @@ impl<'a> Parser<'a> {
     }
 
     fn prefix(&mut self) -> R<Val> {
+        // An operator at the very end is completed by the application's own
+        // text, like a dangling quote: `… union select 1,2 +`.
+        if self.at_end() && self.pos > 2 {
+            let after_operator = match &self.toks[self.pos - 1].t {
+                T::Op(_) => true,
+                T::Word(w) => matches!(w.as_str(), "and" | "or" | "xor" | "like"),
+                _ => false,
+            };
+            if after_operator {
+                return Some(Val::dynamic(Kind::Name));
+            }
+        }
         let tok = self.peek()?;
         match tok {
             T::Num => {

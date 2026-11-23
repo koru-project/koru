@@ -16,11 +16,20 @@ impl ValueDetector for Xxe {
 
     fn detect(&self, bytes: &[u8], _kind: Kind) -> Option<Hit> {
         let head = &bytes[..bytes.len().min(64 * 1024)];
-        if find(head, b"<!").is_none() && find(head, b"include").is_none() {
+        if find(head, b"<!").is_none() && find(head, b"include").is_none() && find(head, b"import").is_none() {
             return None;
         }
         let lower = head.to_ascii_lowercase();
         let cat = Category::Xxe;
+        // XML Schema pulling in another schema from a URL.
+        for tag in [&b"<xs:include"[..], b"<xs:import", b"<xs:redefine", b"<xsd:include", b"<xsd:import", b"<xsl:include", b"<xsl:import"] {
+            if let Some(i) = find(&lower, tag) {
+                let decl = &lower[i..lower.len().min(i + 300)];
+                if has(decl, "schemalocation") || has(decl, "href") {
+                    return hit(cat, Severity::Critical, "XML schema or stylesheet including an external resource");
+                }
+            }
+        }
         let mut from = 0;
         let mut entities = 0;
         let mut nested = 0;

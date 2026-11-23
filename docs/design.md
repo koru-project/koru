@@ -186,25 +186,24 @@ corpus (575 / 33,094) and are not directly comparable.
 
 ## Results
 
-BlazeHTTP, current corpus (658 attack, 33,219 normal), 2026-11-23. Measured
-with the official tool against the live proxy in block mode
-(`scripts/blazehttp.sh`) and in-process (`koru bench`); the two agree.
+Measured 2026-11-23 against the live proxy in block mode.
 
-| | Attacks blocked | Normal blocked |
+| Suite | Attacks blocked | Benign blocked |
 |---|---|---|
-| koru | 603 of 658 (91.64%) | 7 of 33,219 (0.02%) |
-| SafeLine Balance, as published | 71.65% | 0.07% |
-| SafeLine Strict, as published | 76.17% | 0.22% |
+| BlazeHTTP (658 attack, 33,219 normal), official tool via `scripts/blazehttp.sh` at 603; current build in-process | 622 of 658 (94.5%) | 6 of 33,219 (0.02%) |
+| GoTestWAF (674 resolved attack tests, 141 benign) | 607 of 674 (90.1%) | 0 of 141 |
+| SafeLine Balance on BlazeHTTP, as published | 71.65% | 0.07% |
+| SafeLine Strict on BlazeHTTP, as published | 76.17% | 0.22% |
 
-SafeLine's figures are from its README, taken on an older corpus (575 /
-33,094); SafeLine has not been re-run by us on the current one, so this is
-not yet a like-for-like comparison. BlazeHTTP is also the corpus koru was
-tuned on. An independent check (GoTestWAF, CRS regression tests, real
-traffic) is still to do.
+Caveats. SafeLine's figures are from its README on an older corpus (575 /
+33,094) and SafeLine has not been re-run by us. Both suites have now been
+used for tuning: GoTestWAF's first run, before any tuning on it, was 356 of
+674 (52.8%) with 4 of 141 benign blocked, which is the honest measure of how
+the BlazeHTTP-tuned engine generalised. The CRS regression tests and real
+traffic are still untouched and are the next independent check.
 
-Other corpora, in-process: libinjection SQLi payloads 98.5% (84,548 of
-85,802), libinjection XSS payloads 94.2% (76,678 of 81,431), libinjection's
-benign list 10 of 423 flagged.
+Other corpora, in-process: libinjection SQLi payloads 98.5%, libinjection
+XSS payloads 94.2%, libinjection's benign list 10 of 423 flagged.
 
 ## Detectors
 
@@ -220,7 +219,10 @@ benign list 10 of 423 flagged.
 | XXE | `xxe` | External entities, external DTDs, XInclude. |
 | SSRF | `ssrf` | URL parsing with IPv4/IPv6 canonicalisation, metadata and internal targets. |
 | Upload | `upload` | Executable names and their evasions, code inside files. |
-| LDAP injection | `ldap` | Filter clause breakouts. |
+| LDAP injection | `ldap` | Filter clause breakouts, whole filters, matching-rule OIDs. |
+| NoSQL injection | `nosql` | MongoDB operators as JSON keys, in parameter names and inside values; server-side JavaScript probes. |
+| Line-break injection | `crlf` | A line break followed by an HTTP header, status line, or SMTP / IMAP command. |
+| Scanner | `scanner` | Attack tools named in request headers. |
 
 `detect/sqli` is the faithful libinjection SQLi port, kept as a reference
 and for differential tests; the engine does not use it.
@@ -237,11 +239,10 @@ and for differential tests; the engine does not use it.
 - No config reload trigger yet; restart to apply changes.
 - TLS, ACLs, rate limiting, CRS rule conversion and the bot challenge are
   not started.
-- 55 BlazeHTTP attacks are missed: mostly product-specific exploits that
+- 36 BlazeHTTP attacks are missed: mostly product-specific exploits that
   need signature rules (ThinkPHP, DedeCMS, PbootCMS, Drupal, Cisco, F5),
-  NoSQL operator injection, argument injection, and a few exotic XSS and
-  SQL forms.
-- 7 normal requests are blocked: real HTML or JavaScript posted to code
+  argument injection, and a few exotic XSS and SQL forms.
+- 6 normal requests are blocked: real HTML or JavaScript posted to code
   sharing and logging endpoints. These need per-site exclusions, which do
   not exist yet.
 

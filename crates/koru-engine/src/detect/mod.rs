@@ -3,11 +3,14 @@
 
 pub mod cmdi;
 pub mod code;
+pub mod crlf;
 pub mod deser;
 pub mod expr;
 pub mod htmlxss;
 pub mod ldap;
 pub mod markup;
+pub mod nosql;
+pub mod scanner;
 pub mod sqli;
 pub mod sqlsem;
 pub mod ssrf;
@@ -33,5 +36,8 @@ pub fn standard() -> Vec<Box<dyn ValueDetector>> {
         Box::new(ssrf::Ssrf),
         Box::new(upload::Upload),
         Box::new(ldap::Ldap),
+        Box::new(nosql::NoSql),
+        Box::new(crlf::Crlf),
+        Box::new(scanner::Scanner),
     ]
 }

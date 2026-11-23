@@ -22,7 +22,7 @@ use super::util::hit;
 use crate::{Category, Hit, Kind, Severity, ValueDetector};
 
 /// Values longer than this are not parsed (see `docs/design.md`, known gaps).
-const MAX_LEN: usize = 64 * 1024;
+const MAX_LEN: usize = 300 * 1024;
 
 /// A value that parsed as a query fragment in some context.
 #[derive(Debug, Clone)]
@@ -114,7 +114,9 @@ pub fn judge(a: &Analysis, len: usize) -> Option<(Severity, String)> {
                 // counts when it does what attack tooling does: probes the
                 // database, nests queries, or changes data.
                 let probing = e.danger_calls > 0 || e.into_file || e.meta_table || subquery || e.sql_calls > 0 || union;
-                let changing = e.stacked.is_some_and(|k| k != "select" && k != "statement" && k != "set" && k != "if");
+                // `exec noun` is two words; an EXEC that matters names a
+                // system procedure, which the parser counts as dangerous.
+                let changing = e.stacked.is_some_and(|k| !matches!(k, "select" | "statement" | "set" | "if" | "exec"));
                 (probing || changing).then(|| (Severity::Critical, "a complete SQL statement that probes or changes the database".to_string()))
             }
             Start::Literal | Start::Continuation => {

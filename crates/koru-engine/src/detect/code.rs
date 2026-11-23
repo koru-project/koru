@@ -93,6 +93,13 @@ impl ValueDetector for CodeInjection {
         if bytes.len() < 6 || !bytes.iter().any(|b| matches!(b, b'(' | b'<' | b'$')) {
             return None;
         }
+        // Server-side includes.
+        if let Some(i) = find(&t, b"<!--#") {
+            let directive = &t[i + 5..];
+            if [&b"exec"[..], b"include", b"echo", b"printenv", b"config", b"set", b"flastmod", b"fsize"].iter().any(|d| directive.trim_ascii_start().starts_with(d)) {
+                return hit(cat, Severity::Critical, "server-side include directive");
+            }
+        }
         let lower = bytes[..bytes.len().min(32 * 1024)].to_ascii_lowercase();
         let trimmed = lower.trim_ascii();
         // A long value is a document (a tutorial, a pasted file); a short
@@ -150,6 +157,8 @@ mod tests {
     fn attacks() {
         for v in [
             "<?php @eval($_POST['x']);?>",
+            "<!--#exec cmd=\"ls\" -->",
+            "<!--#include virtual=\"/etc/passwd\" -->",
             "<?php $_POST[cmd];",
             "<?php system($_GET[cmd]);",
             "<?=`$_GET[0]`?>",

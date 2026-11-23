@@ -230,7 +230,7 @@ fn command_at(s: &[u8], sep_end: usize, sep: Sep) -> Option<String> {
     let ok = match (cmd_strength(&cmd), sep) {
         _ if capitalised => args.shell_like,
         (true, Sep::Strong) => args.none || args.shell_like || obfuscated || (plain_args && word.len() >= 4),
-        (true, Sep::Weak) => args.shell_like || obfuscated || (args.none && (glued || word.len() >= 5)),
+        (true, Sep::Weak) => args.shell_like || obfuscated || (args.none && (glued || word.len() >= 5)) || (glued && plain_args && word.len() >= 5),
         (false, Sep::Strong) => args.shell_like || (glued && args.none && word.len() >= 3),
         (false, Sep::Weak) => args.shell_like && glued,
     };
@@ -273,7 +273,7 @@ impl ValueDetector for CommandInjection {
         if !is_texty(s) {
             return None;
         }
-        let full = kind.is_parameter() || kind.is_name() || kind == Kind::Filename;
+        let full = kind.is_parameter() || kind.is_name() || matches!(kind, Kind::Filename | Kind::Path);
         // Many line breaks mean a document (code, GraphQL, prose), where a
         // line starting with a command name proves nothing.
         let line_breaks = s.iter().filter(|&&b| b == b'\n').count();
@@ -317,7 +317,9 @@ impl ValueDetector for CommandInjection {
                 }
                 let run = &s[i..j];
                 let line_break = matches!(s[i], b'\n' | b'\r');
-                let sep = if run.contains(&b';') || run.len() >= 2 && !line_break { Sep::Strong } else { Sep::Weak };
+                // A value that begins with the separator has no other reading.
+                let leading = s[..i].iter().all(u8::is_ascii_whitespace);
+                let sep = if run.contains(&b';') || run.len() >= 2 && !line_break || leading { Sep::Strong } else { Sep::Weak };
                 if line_break && line_breaks > 2 {
                     i = j;
                     continue;
@@ -408,6 +410,10 @@ mod tests {
             "| powershell -enc aQBlAHgA",
             "a||sleep 5",
             "127.0.0.1 | whoami",
+            "|getent hosts somehost.example.net.&",
+            "| set /a 3482*7301",
+            "; cat /et'c/pa'ss'wd",
+            "127.0.0.1 && ls /etc",
             "127.0.0.1;wh``oami",
             "1;sleep${IFS}5",
         ] {

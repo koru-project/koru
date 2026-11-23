@@ -190,20 +190,40 @@ Measured 2026-11-23 against the live proxy in block mode.
 
 | Suite | Attacks blocked | Benign blocked |
 |---|---|---|
-| BlazeHTTP (658 attack, 33,219 normal), official tool via `scripts/blazehttp.sh` at 603; current build in-process | 622 of 658 (94.5%) | 6 of 33,219 (0.02%) |
-| GoTestWAF (674 resolved attack tests, 141 benign) | 607 of 674 (90.1%) | 0 of 141 |
+| BlazeHTTP (658 attack, 33,219 normal), official tool via `scripts/blazehttp.sh` | 625 of 658 (95.0%) | 7 of 33,219 (0.02%) |
+| GoTestWAF (674 resolved attack tests, 141 benign), `scripts/gotestwaf.sh` | 611 of 674 (90.7%) | 0 of 141 |
 | SafeLine Balance on BlazeHTTP, as published | 71.65% | 0.07% |
 | SafeLine Strict on BlazeHTTP, as published | 76.17% | 0.22% |
 
 Caveats. SafeLine's figures are from its README on an older corpus (575 /
-33,094) and SafeLine has not been re-run by us. Both suites have now been
-used for tuning: GoTestWAF's first run, before any tuning on it, was 356 of
-674 (52.8%) with 4 of 141 benign blocked, which is the honest measure of how
-the BlazeHTTP-tuned engine generalised. The CRS regression tests and real
-traffic are still untouched and are the next independent check.
+33,094) and SafeLine has not been re-run by us. Both suites have been used
+for tuning: GoTestWAF's first run, before any tuning on it, was 356 of 674
+(52.8%) with 4 of 141 benign blocked, which is the honest measure of how the
+BlazeHTTP-tuned engine generalised.
 
 Other corpora, in-process: libinjection SQLi payloads 98.5%, libinjection
 XSS payloads 94.2%, libinjection's benign list 10 of 423 flagged.
+
+### CRS regression tests
+
+`scripts/crs_corpus.py` turns the OWASP CRS regression tests into a
+`koru bench` corpus (5,076 request samples, grouped by paranoia level). Of
+the samples a CRS rule is expected to match, koru flags 839 of 2,313 at
+paranoia level 1 and 350 of 1,158 at level 2; the first run, before any work
+on it, was 447 and 293.
+
+These are not detection rates. Each CRS test exercises one regular
+expression, and most do it with a fragment that is not an attack: `SIN(`,
+`msdb`, `java.lang.Integer`, `4294967296`, `Xunionselectfrom`. Blocking
+those is what gives CRS its false positives, and koru deliberately does not.
+The suite was used as a source of leads instead: every miss that was a
+realistic attack shape was read and, where it showed a real gap, fixed. That
+produced the protocol detector, restricted-file and system-file lists,
+PowerShell and wrapper command forms, brace and glob command spellings,
+prototype pollution, PHP indirect calls, request-line smuggling, remote file
+inclusion URLs, and the SQL fragment fallback for truncated injections.
+The "must not match" samples are not benign traffic either (most are attacks
+aimed at a different rule), so they give no false-positive rate.
 
 ## Detectors
 
@@ -223,6 +243,12 @@ XSS payloads 94.2%, libinjection's benign list 10 of 423 flagged.
 | NoSQL injection | `nosql` | MongoDB operators as JSON keys, in parameter names and inside values; server-side JavaScript probes. |
 | Line-break injection | `crlf` | A line break followed by an HTTP header, status line, or SMTP / IMAP command. |
 | Scanner | `scanner` | Attack tools named in request headers. |
+| Protocol | `protocol` | Whole-request checks: null bytes and overlong UTF-8 in the target, requests for backups, dumps and key files, malformed or conflicting Content-Type. |
+
+Word lists taken from the OWASP CRS (Apache-2.0) live in
+`crates/koru-engine/data/crs/` with their licence and provenance: command
+names, restricted files, system files. They are used as plain lists inside
+the detectors above; no CRS rule is executed.
 
 `detect/sqli` is the faithful libinjection SQLi port, kept as a reference
 and for differential tests; the engine does not use it.
@@ -239,12 +265,17 @@ and for differential tests; the engine does not use it.
 - No config reload trigger yet; restart to apply changes.
 - TLS, ACLs, rate limiting, CRS rule conversion and the bot challenge are
   not started.
-- 36 BlazeHTTP attacks are missed: mostly product-specific exploits that
+- 33 BlazeHTTP attacks are missed: mostly product-specific exploits that
   need signature rules (ThinkPHP, DedeCMS, PbootCMS, Drupal, Cisco, F5),
   argument injection, and a few exotic XSS and SQL forms.
-- 6 normal requests are blocked: real HTML or JavaScript posted to code
+- 7 normal requests are blocked: real HTML or JavaScript posted to code
   sharing and logging endpoints. These need per-site exclusions, which do
   not exist yet.
+- Restricted-file rules block dotfiles and secrets in the path (`/.env`,
+  `/.git/`, `/.npmrc`). A site that legitimately serves such paths, a source
+  browser for example, also needs per-site exclusions.
+- A complete, harmless SQL statement (`select a from b where c = 1`) is not
+  flagged on its own, by design; CRS blocks it.
 
 ## Milestones
 

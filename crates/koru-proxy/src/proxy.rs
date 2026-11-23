@@ -1075,6 +1075,14 @@ impl ProxyHttp for KoruProxy {
         format!("{} {}, Host: {}", req.method, logged(site.as_deref(), req).target, request_host(session).unwrap_or_default())
     }
 
+    /// A client that goes away mid-request (a closed tab, a WebSocket that
+    /// ends without a goodbye) is not an error of ours. It still gets its
+    /// line in the access log.
+    fn suppress_error_log(&self, _session: &Session, _ctx: &Self::CTX, error: &pingora::Error) -> bool {
+        use pingora::{ErrorSource, ErrorType};
+        matches!(error.esource(), ErrorSource::Downstream) && matches!(error.etype(), ErrorType::ReadError | ErrorType::WriteError | ErrorType::ConnectionClosed)
+    }
+
     /// The access log: one line per request, whatever became of it.
     async fn logging(&self, session: &mut Session, error: Option<&pingora::Error>, ctx: &mut Self::CTX) {
         let rt = self.runtime.load();

@@ -68,6 +68,9 @@ enum Command {
         #[command(subcommand)]
         command: ca::CaCommand,
     },
+    /// Hash a password for a site's `[site.basic_auth]` users. The password
+    /// is read from the terminal, or from KORU_PASSWORD when set.
+    HashPassword,
     /// Manage the admin interface (needs an [admin] section in the configuration).
     #[cfg(feature = "admin")]
     Admin {
@@ -195,6 +198,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Bench(args) => bench::run(&args),
         Command::Ca { command } => ca::run(command),
+        Command::HashPassword => {
+            let password = match std::env::var("KORU_PASSWORD") {
+                Ok(p) => p,
+                Err(_) => {
+                    let first = rpassword::prompt_password("password: ")?;
+                    if rpassword::prompt_password("again: ")? != first {
+                        anyhow::bail!("the passwords differ");
+                    }
+                    first
+                }
+            };
+            if password.is_empty() {
+                anyhow::bail!("the password is empty");
+            }
+            println!("{}", koru_proxy::auth::hash_password(&password).map_err(anyhow::Error::msg)?);
+            Ok(ExitCode::SUCCESS)
+        }
         #[cfg(feature = "admin")]
         Command::Admin { config, command } => admin::run(&config, command),
         Command::Lines { files, threshold, show_missed, show_flagged } => {

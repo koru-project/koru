@@ -35,6 +35,10 @@ pub fn validate(text: &str) -> Result<Config> {
 const SITE_ORDER: &[&str] = &[
     "hosts",
     "upstreams",
+    "root",
+    "index",
+    "fallback",
+    "compress",
     "redirect",
     "redirect_status",
     "connect_timeout_secs",
@@ -58,6 +62,8 @@ const SITE_ORDER: &[&str] = &[
     "health_check",
     "request_headers",
     "response_headers",
+    "error_pages",
+    "basic_auth",
     "route",
     "exclude",
     "rule",
@@ -85,12 +91,13 @@ const SITE_ORDER: &[&str] = &[
 ];
 
 /// Objects written as `[section]` tables rather than inline `{ … }`.
-const TABLE_KEYS: &[&str] = &["rate_limit", "health_check", "request_headers", "response_headers"];
+const TABLE_KEYS: &[&str] = &["rate_limit", "health_check", "request_headers", "response_headers", "error_pages", "basic_auth"];
 
 /// Lists of tables that are left out when empty.
 const LIST_KEYS: &[&str] = &["exclude", "rule", "route"];
 
-const ROUTE_ORDER: &[&str] = &["path", "upstreams", "strip_prefix", "rewrite", "redirect", "redirect_status", "request_headers", "response_headers"];
+const ROUTE_ORDER: &[&str] = &["path", "upstreams", "root", "index", "fallback", "strip_prefix", "rewrite", "redirect", "redirect_status", "request_headers", "response_headers", "basic_auth"];
+const AUTH_ORDER: &[&str] = &["realm", "users"];
 const HEALTH_ORDER: &[&str] = &["path", "interval_secs", "timeout_secs", "unhealthy_after", "healthy_after"];
 
 /// The key order inside the table (or tables) under `key`.
@@ -98,6 +105,7 @@ fn order_in(key: &str) -> &'static [&'static str] {
     match key {
         "route" => ROUTE_ORDER,
         "health_check" => HEALTH_ORDER,
+        "basic_auth" => AUTH_ORDER,
         _ => SITE_ORDER,
     }
 }
@@ -356,6 +364,29 @@ upstreams = ["http://127.0.0.1:4000"]
         // Saving what was read changes nothing; emptying takes the sections out.
         let again = to_json(&out).unwrap()["site"][1].clone();
         assert_eq!(replace_site(&out, 1, &again).unwrap(), out);
+        // Files, pages and passwords.
+        let hash = koru_proxy::auth::hash_password("x").unwrap();
+        let page = std::env::temp_dir().join(format!("koru-edit-page-{}.html", std::process::id()));
+        std::fs::write(&page, "gone").unwrap();
+        let mut files = to_json(FILE).unwrap()["site"][1].clone();
+        files.as_object_mut().unwrap().remove("upstreams");
+        files["root"] = json!("/tmp");
+        files["fallback"] = json!("/index.html");
+        files["compress"] = json!(true);
+        files["error_pages"] = json!({"404": page.display().to_string()});
+        files["basic_auth"] = json!({"users": {"alice": hash}, "realm": "Staff"});
+        files["route"] = json!([{"path": "/api/*", "upstreams": ["http://127.0.0.1:4001"], "basic_auth": {"users": {"bob": hash}}}]);
+        let served = replace_site(FILE, 1, &files).unwrap();
+        assert!(served.contains("hosts = [\"b.example\"]\nroot = \"/tmp\"\nfallback = \"/index.html\"\ncompress = true"), "{served}");
+        assert!(served.contains("[site.error_pages]\n404 = "), "{served}");
+        assert!(served.contains(&format!("[site.basic_auth]\nrealm = \"Staff\"\nusers = {{ alice = \"{hash}\" }}")), "{served}");
+        assert!(served.contains("[site.route.basic_auth]\nusers = { bob = "), "{served}");
+        let c = validate(&served).unwrap();
+        let b = c.sites.lookup("b.example").unwrap();
+        assert!(b.files(None).is_some() && b.files(Some(0)).is_none() && b.compress && b.basic_auth(Some(0)).is_some());
+        assert_eq!(replace_site(&served, 1, &to_json(&served).unwrap()["site"][1]).unwrap(), served);
+        std::fs::remove_file(page).unwrap();
+
         let mut cleared = again;
         cleared["route"] = json!([]);
         cleared["health_check"] = Value::Null;

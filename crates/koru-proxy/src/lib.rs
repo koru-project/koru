@@ -1,8 +1,10 @@
 //! Koru reverse proxy: Pingora integration, configuration and logging.
 
 pub mod acme;
+pub mod auth;
 pub mod config;
 pub mod events;
+pub mod files;
 pub mod mtls;
 pub mod policy;
 pub mod proxy;

@@ -389,10 +389,38 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
 - **WebSocket** passes through Pingora's upgrade handling, also on sites
   in block mode (the handshake request is inspected like any other).
 
-Tested end to end by `scripts/proxy-test.sh`.
+- **Static files** (`root` on a site or a route, with `index` and
+  `fallback`): GET and HEAD, content type by extension, `ETag` and
+  `Last-Modified` with 304, single byte ranges with 206/416, a 308 to the
+  trailing slash for directories, no listings. The path is decoded and
+  cleared of `..` before it touches the disk; on top of that the resolved
+  file must lie inside the root after following symbolic links, and no
+  path segment may start with a dot (except `.well-known`). Requests for
+  files pass access policy, rules and the engine like any other.
+- **Compression** (`compress = true`): Pingora's response compression, for
+  upstream responses and files alike; it leaves images and other
+  compressed types alone. Pingora compresses with the first encoding the
+  client lists, and browsers list gzip first, so koru narrows
+  `Accept-Encoding` to the best of zstd, brotli, gzip that the client
+  accepts (the upstream sees the narrowed header and may compress itself).
+  Ranges of files are sent uncompressed. Off by default: compressing
+  pages that mix secrets with attacker-chosen text over TLS is what the
+  BREACH attack needs.
+- **Error pages** (`[site.error_pages]`): a file per status for the
+  answers koru writes itself, loaded into memory with the configuration;
+  `{status}` and `{event_id}` are filled in. Upstream responses are never
+  replaced.
+- **Basic authentication** (`[site.basic_auth]`, or on a route): Argon2id
+  hashes from `koru hash-password` or the admin interface. A check costs
+  tens of milliseconds by design and runs off the request threads; a
+  password that passed is remembered for five minutes (as a digest), so
+  only the first request pays. Unknown users cost the same as wrong
+  passwords. It runs after the rate limit, which is what bounds password
+  guessing; wrong passwords are events. The upstream gets `X-Remote-User`.
 
-Not yet: static files, response compression, custom error pages, basic
-auth (next step); other load-balancing policies, metrics, forward auth,
+Tested end to end by `scripts/proxy-test.sh` and `scripts/static-test.sh`.
+
+Not yet: other load-balancing policies, metrics, forward auth,
 on-demand TLS, FastCGI (as needed). Caching, TCP/UDP proxying and HTTP/3
 are out of scope for now.
 
@@ -549,7 +577,10 @@ and for differential tests; the engine does not use it.
   on another upstream only when the connection fails, not on a 5xx answer
   or a timeout after the request was sent; health checks and timeouts are
   per site, not per route; the response headers settings do not apply to
-  answers koru writes itself (blocks, redirects, errors); route paths have
+  answers koru writes itself (blocks, redirects, errors); static files
+  have no directory listings, no pre-compressed (`.gz`/`.br`) variants and
+  are compressed again on every request; basic authentication has no
+  lockout of its own (set a rate limit); route paths have
   no regular expressions. Throughput and latency under load have not been
   measured.
 - CRS rule conversion and the bot challenge are not started.

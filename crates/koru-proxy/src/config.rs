@@ -10,6 +10,8 @@ use serde::Deserialize;
 use crate::policy::{Exclusion, IpSet, PathPattern, RateLimit};
 use crate::rules::{RawRule, Rule};
 use crate::acme::{AcmeSettings, LETS_ENCRYPT};
+use crate::auth::{BasicAuth, RawBasicAuth};
+use crate::files::{ErrorPages, Files};
 use crate::mtls::ClientCa;
 use crate::route::{HeaderOps, RawRoute, RawSize, Redirect, Route, canonical_path};
 use crate::tls::TlsFiles;
@@ -200,6 +202,14 @@ struct RawSite {
     response_headers: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     route: Vec<RawRoute>,
+    root: Option<String>,
+    index: Option<Vec<String>>,
+    fallback: Option<String>,
+    #[serde(default)]
+    compress: bool,
+    #[serde(default)]
+    error_pages: std::collections::BTreeMap<String, String>,
+    basic_auth: Option<RawBasicAuth>,
     #[serde(default)]
     mode: Mode,
     #[serde(default)]
@@ -283,6 +293,14 @@ pub struct Site {
     /// Headers set on what goes to the upstream, and on what comes back.
     pub request_headers: HeaderOps,
     pub response_headers: HeaderOps,
+    /// A directory to serve instead of forwarding.
+    pub files: Option<Files>,
+    /// Compress responses for clients that accept it.
+    pub compress: bool,
+    /// The site's own pages for answers koru writes (blocks, 404, 502, …).
+    pub error_pages: ErrorPages,
+    /// User names and passwords asked for before anything is served.
+    pub basic_auth: Option<Arc<BasicAuth>>,
     pub mode: Mode,
     pub on_error: OnError,
     pub body_inspect_limit: usize,
@@ -322,6 +340,20 @@ impl Site {
     /// The upstreams of route `route`, or the site's own.
     pub fn pool(&self, route: Option<usize>) -> Option<&Pool> {
         route.and_then(|i| self.routes.get(i)).and_then(|r| r.pool.as_ref()).or(self.pool.as_ref())
+    }
+
+    /// The directory route `route` serves, or the site's own; none when
+    /// the request is forwarded.
+    pub fn files(&self, route: Option<usize>) -> Option<&Files> {
+        match route.and_then(|i| self.routes.get(i)) {
+            Some(r) if r.files.is_some() => r.files.as_ref(),
+            Some(r) if r.pool.is_some() => None,
+            _ => self.files.as_ref(),
+        }
+    }
+
+    pub fn basic_auth(&self, route: Option<usize>) -> Option<&Arc<BasicAuth>> {
+        route.and_then(|i| self.routes.get(i)).and_then(|r| r.basic_auth.as_ref()).or(self.basic_auth.as_ref())
     }
 
     /// What to pass to [`Self::pool`] to visit every pool once.
@@ -536,12 +568,21 @@ impl Config {
             if redirect.is_none() && rs.redirect_status.is_some() {
                 return invalid(format!("site {label}: redirect_status needs redirect"));
             }
-            if redirect.is_some() && (!rs.upstreams.is_empty() || !rs.route.is_empty() || rs.health_check.is_some()) {
-                return invalid(format!("site {label}: a site with `redirect` answers by itself; upstreams, routes and health checks do not apply"));
+            if redirect.is_some() && (!rs.upstreams.is_empty() || rs.root.is_some() || !rs.route.is_empty() || rs.health_check.is_some()) {
+                return invalid(format!("site {label}: a site with `redirect` answers by itself; upstreams, root, routes and health checks do not apply"));
             }
-            if redirect.is_none() && rs.upstreams.is_empty() {
-                return invalid(format!("site {label}: upstreams must not be empty (or give the site a `redirect`)"));
+            if rs.root.is_some() && !rs.upstreams.is_empty() {
+                return invalid(format!("site {label}: give the site upstreams or a root, not both; a [[site.route]] can send some paths elsewhere"));
             }
+            if redirect.is_none() && rs.root.is_none() && rs.upstreams.is_empty() {
+                return invalid(format!("site {label}: upstreams must not be empty (or give the site a `root` or a `redirect`)"));
+            }
+            if rs.root.is_none() && (rs.index.is_some() || rs.fallback.is_some()) {
+                return invalid(format!("site {label}: index and fallback need root"));
+            }
+            let files = rs.root.as_deref().map(|root| Files::parse(root, rs.index.as_deref(), rs.fallback.as_deref())).transpose().map_err(at)?;
+            let error_pages = ErrorPages::load(&rs.error_pages).map_err(|e| at(format!("error_pages: {e}")))?;
+            let basic_auth = rs.basic_auth.map(BasicAuth::parse).transpose().map_err(|e| at(format!("basic_auth: {e}")))?.map(Arc::new);
             if rs.connect_timeout_secs == 0 {
                 return invalid(format!("site {label}: connect_timeout_secs must be at least 1"));
             }
@@ -660,6 +701,10 @@ impl Config {
                 health_check,
                 request_headers,
                 response_headers,
+                files,
+                compress: rs.compress,
+                error_pages,
+                basic_auth,
                 mode: rs.mode,
                 on_error: rs.on_error,
                 body_inspect_limit: rs.body_inspect_limit,

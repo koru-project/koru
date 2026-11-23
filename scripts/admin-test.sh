@@ -80,6 +80,8 @@ check  "route written as a section"      '[[site.route]]' "$(cat "$work/koru.tom
 expect "route in force"                  301 -H 'Host: app.test' "http://127.0.0.1:18181/old/page"
 check  "header in force"                 'x-frame-options: DENY' "$(curl -s -D - -o /dev/null -H 'Host: app.test' "http://127.0.0.1:18181/" | tr 'XFO' 'xfo')"
 check  "status: upstream health"         '"upstream_health":[{"upstream":"http://127.0.0.1:19102","state":"up"}]' "$(curl -s -b "$jar" "$api/status")"
+check  "password hash for basic auth"    '"hash":"$argon2id$' "$(post POST /config/hash-password '{"password":"correct-horse"}')"
+check  "empty password refused"          'must be 1 to 1024' "$(post POST /config/hash-password '{"password":""}')"
 version=$(curl -s -b "$jar" "$api/config" | json '["version"]')
 before=$(cat "$work/koru.toml")
 body=$(python3 -c 'import json,sys; t=open(sys.argv[1]).read().replace("[server]\n","[server]\nevent_log = \"/nonexistent/e.jsonl\"\n"); print(json.dumps({"version":sys.argv[2],"text":t}))' "$work/koru.toml" "$version")

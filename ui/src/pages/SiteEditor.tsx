@@ -2,8 +2,8 @@ import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
-import { ApiError, api, type Condition, type Exclusion, type Headers, type HealthCheck, type Route, type Rule, type SiteConfig, type Test } from '../api'
+import { ArrowDown, ArrowUp, Plus, Trash2, UserRound } from 'lucide-react'
+import { ApiError, api, type BasicAuth, type Condition, type Exclusion, type Headers, type HealthCheck, type Route, type Rule, type SiteConfig, type Test } from '../api'
 import { Dialog, Field, HeadersInput, LinesInput, Notice, clean, errorText } from '../components/ui'
 
 const TESTS: Test[] = ['contains', 'equals', 'prefix', 'suffix', 'regex', 'exists']
@@ -50,9 +50,22 @@ function tidyHeaders(headers: Headers | undefined): Headers | undefined {
   return entries.length ? Object.fromEntries(entries) : undefined
 }
 
+function tidyAuth(auth: BasicAuth | undefined): BasicAuth | undefined {
+  if (!auth || Object.keys(auth.users ?? {}).length === 0) return undefined
+  const realm = auth.realm?.trim()
+  return realm ? { realm, users: auth.users } : { users: auth.users }
+}
+
 function tidyRoute(r: Route): Route {
   const route: Route = { path: r.path.trim() }
   if (clean(r.upstreams).length) route.upstreams = clean(r.upstreams)
+  if (r.root?.trim()) {
+    route.root = r.root.trim()
+    if (clean(r.index).length) route.index = clean(r.index)
+    if (r.fallback?.trim()) route.fallback = r.fallback.trim()
+  }
+  const auth = tidyAuth(r.basic_auth)
+  if (auth) route.basic_auth = auth
   if (r.strip_prefix?.trim()) route.strip_prefix = r.strip_prefix.trim()
   if (r.rewrite?.trim()) route.rewrite = r.rewrite.trim()
   if (r.redirect?.trim()) {
@@ -66,10 +79,86 @@ function tidyRoute(r: Route): Route {
   return route
 }
 
+/** Who may sign in: a list of users, and a form that adds one. */
+function AuthEditor({ id, value, onChange }: { id: string; value: BasicAuth | undefined; onChange: (v: BasicAuth | undefined) => void }) {
+  const { t } = useTranslation()
+  const [name, setName] = useState('')
+  const [password, setPassword] = useState('')
+  const users = value?.users ?? {}
+  const add = useMutation({
+    mutationFn: () => api.hashPassword(password),
+    onSuccess: ({ hash }) => {
+      onChange({ ...value, users: { ...users, [name.trim()]: hash } })
+      setName('')
+      setPassword('')
+    },
+  })
+  return (
+    <>
+      <label className="check" style={{ marginTop: 12 }}>
+        <input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked ? { users: {} } : undefined)} />
+        {t('site.basicAuth')}
+      </label>
+      {value && (
+        <div className="stack" style={{ marginTop: 8 }}>
+          {Object.keys(users).length === 0 ? (
+            <p className="small muted">{t('site.authNoUsers')}</p>
+          ) : (
+            <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+              {Object.keys(users).map((user) => (
+                <li key={user} className="row" style={{ alignItems: 'center' }}>
+                  <UserRound size={15} aria-hidden />
+                  <span className="mono">{user}</span>
+                  <button
+                    type="button"
+                    className="btn ghost icon-btn"
+                    aria-label={t('site.authRemove', { user })}
+                    onClick={() => onChange({ ...value, users: Object.fromEntries(Object.entries(users).filter(([u]) => u !== user)) })}
+                  >
+                    <Trash2 size={15} aria-hidden />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {add.isError && <Notice kind="error">{errorText(add.error)}</Notice>}
+          <div className="row" style={{ alignItems: 'end' }}>
+            <Field label={t('site.authUser')} htmlFor={`${id}-au`}>
+              <input id={`${id}-au`} type="text" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
+            </Field>
+            <Field label={t('site.authPassword')} htmlFor={`${id}-ap`}>
+              <input id={`${id}-ap`} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+            <button type="button" className="btn" disabled={add.isPending || !name.trim() || name.includes(':') || !password} onClick={() => add.mutate()}>
+              <Plus size={16} aria-hidden />
+              {t('site.authAdd')}
+            </button>
+          </div>
+          <Field label={t('site.authRealm')} htmlFor={`${id}-ar`} hint={t('site.authRealmHint')}>
+            <input id={`${id}-ar`} type="text" placeholder="Restricted" value={value.realm ?? ''} onChange={(e) => onChange({ ...value, realm: e.target.value })} />
+          </Field>
+        </div>
+      )}
+    </>
+  )
+}
+
 /** Remove empty values so the file only gets the keys that mean something. */
 export function tidy(site: SiteConfig): SiteConfig {
   const out: SiteConfig = { ...site, hosts: clean(site.hosts), upstreams: clean(site.upstreams) }
   if (!out.upstreams?.length) delete out.upstreams
+  if (typeof out.root === 'string') out.root = out.root.trim()
+  if (typeof out.fallback === 'string') out.fallback = out.fallback.trim()
+  if (clean(out.index).length && out.root) out.index = clean(out.index)
+  else delete out.index
+  if (!out.root) delete out.fallback
+  if (!out.compress) delete out.compress
+  const pages = Object.entries(tidyHeaders(out.error_pages) ?? {}).filter(([, file]) => file)
+  if (pages.length) out.error_pages = Object.fromEntries(pages)
+  else delete out.error_pages
+  const auth = tidyAuth(out.basic_auth)
+  if (auth) out.basic_auth = auth
+  else delete out.basic_auth
   if (typeof out.redirect === 'string') out.redirect = out.redirect.trim()
   if (!out.redirect) delete out.redirect_status
   if (typeof out.max_body_size === 'string') {
@@ -220,6 +309,14 @@ export default function SiteEditor() {
             <Field label={t('sites.upstreams')} htmlFor={`${id}-up`} hint={t('site.upstreamsHint')}>
               <LinesInput id={`${id}-up`} value={draft.upstreams ?? []} onChange={(v) => set({ upstreams: v })} placeholder="http://127.0.0.1:3000" />
             </Field>
+            <Field label={t('site.root')} htmlFor={`${id}-root`} hint={t('site.rootHint')}>
+              <input id={`${id}-root`} type="text" className="mono" placeholder="/var/www/site" value={draft.root ?? ''} onChange={(e) => set({ root: e.target.value })} />
+            </Field>
+            {draft.root && (
+              <Field label={t('site.fallback')} htmlFor={`${id}-fb`} hint={t('site.fallbackHint')}>
+                <input id={`${id}-fb`} type="text" className="mono" placeholder="/index.html" value={draft.fallback ?? ''} onChange={(e) => set({ fallback: e.target.value })} />
+              </Field>
+            )}
             <Field label={t('sites.mode')} htmlFor={`${id}-mode`} hint={t(`site.modeHint_${draft.mode ?? 'detect'}`)}>
               <select id={`${id}-mode`} value={draft.mode ?? 'detect'} onChange={(e) => set({ mode: e.target.value as SiteConfig['mode'] })}>
                 {(['off', 'detect', 'block'] as const).map((m) => (
@@ -279,6 +376,16 @@ export default function SiteEditor() {
               </Field>
             )}
           </div>
+          <div className="grid-2" style={{ marginTop: 12 }}>
+            <Field label={t('site.errorPages')} htmlFor={`${id}-ep`} hint={t('site.errorPagesHint')}>
+              <HeadersInput id={`${id}-ep`} value={draft.error_pages} onChange={(v) => set({ error_pages: v })} placeholder={'403: /etc/koru/pages/blocked.html\n502: /etc/koru/pages/down.html'} />
+            </Field>
+          </div>
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={draft.compress ?? false} onChange={(e) => set({ compress: e.target.checked || undefined })} />
+            {t('site.compress')}
+          </label>
+          <AuthEditor id={`${id}-auth`} value={draft.basic_auth} onChange={(v) => set({ basic_auth: v })} />
           <label className="check" style={{ marginTop: 12 }}>
             <input type="checkbox" checked={!!check} onChange={(e) => set({ health_check: e.target.checked ? { path: '/' } : undefined })} />
             {t('site.healthCheck')}
@@ -356,6 +463,14 @@ export default function SiteEditor() {
                         <Field label={t('sites.upstreams')} htmlFor={`${rid}-u`} hint={t('site.routeUpstreamsHint')}>
                           <LinesInput id={`${rid}-u`} rows={2} value={r.upstreams ?? []} onChange={(v) => upd({ upstreams: v })} placeholder="http://127.0.0.1:4000" />
                         </Field>
+                        <Field label={t('site.root')} htmlFor={`${rid}-root`} hint={t('site.routeRootHint')}>
+                          <input id={`${rid}-root`} type="text" className="mono" placeholder="/var/www/assets" value={r.root ?? ''} onChange={(e) => upd({ root: e.target.value })} />
+                        </Field>
+                        {r.root && (
+                          <Field label={t('site.fallback')} htmlFor={`${rid}-fb`} hint={t('site.fallbackHint')}>
+                            <input id={`${rid}-fb`} type="text" className="mono" placeholder="/index.html" value={r.fallback ?? ''} onChange={(e) => upd({ fallback: e.target.value })} />
+                          </Field>
+                        )}
                         <Field label={t('site.stripPrefix')} htmlFor={`${rid}-sp`} hint={t('site.stripPrefixHint')}>
                           <input id={`${rid}-sp`} type="text" className="mono" placeholder="/api" value={r.strip_prefix ?? ''} onChange={(e) => upd({ strip_prefix: e.target.value })} />
                         </Field>
@@ -371,6 +486,7 @@ export default function SiteEditor() {
                       </>
                     )}
                   </div>
+                  {!r.redirect && <AuthEditor id={`${rid}-auth`} value={r.basic_auth} onChange={(v) => upd({ basic_auth: v })} />}
                 </div>
               )
             })}

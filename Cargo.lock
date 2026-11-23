@@ -1844,8 +1844,11 @@ name = "koru-proxy"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "argon2",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
+ "getrandom 0.3.4",
  "hickory-resolver",
  "http",
  "instant-acme",

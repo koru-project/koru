@@ -6,6 +6,10 @@ use std::collections::BTreeMap;
 use http::{HeaderName, HeaderValue};
 use serde::Deserialize;
 
+use std::sync::Arc;
+
+use crate::auth::{BasicAuth, RawBasicAuth};
+use crate::files::Files;
 use crate::upstream::Pool;
 
 /// `[[site.route]]` as written in the file.
@@ -19,6 +23,10 @@ pub struct RawRoute {
     pub rewrite: Option<String>,
     pub redirect: Option<String>,
     pub redirect_status: Option<u16>,
+    pub root: Option<String>,
+    pub index: Option<Vec<String>>,
+    pub fallback: Option<String>,
+    pub basic_auth: Option<RawBasicAuth>,
     #[serde(default)]
     pub request_headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -319,6 +327,10 @@ pub struct Route {
     pub path: RoutePath,
     /// Its own upstreams; the site's when absent.
     pub pool: Option<Pool>,
+    /// A directory to serve instead of forwarding.
+    pub files: Option<Files>,
+    /// Its own user names and passwords; the site's when absent.
+    pub basic_auth: Option<Arc<BasicAuth>>,
     pub rewrite: Rewrite,
     pub redirect: Option<Redirect>,
     pub request_headers: HeaderOps,
@@ -334,9 +346,20 @@ impl Route {
             return Err(at("redirect_status needs redirect".into()));
         }
         let rewrite = Rewrite::parse(raw.strip_prefix.as_deref(), raw.rewrite.as_deref()).map_err(at)?;
-        if redirect.is_some() && (pool.is_some() || !rewrite.is_noop() || !raw.request_headers.is_empty() || !raw.response_headers.is_empty()) {
-            return Err(at("a redirect answers by itself; upstreams, rewrites and headers do not apply".into()));
+        if redirect.is_some() && (pool.is_some() || raw.root.is_some() || !rewrite.is_noop() || !raw.request_headers.is_empty() || !raw.response_headers.is_empty()) {
+            return Err(at("a redirect answers by itself; upstreams, root, rewrites and headers do not apply".into()));
         }
+        if raw.root.is_some() && pool.is_some() {
+            return Err(at("give the route upstreams or a root, not both".into()));
+        }
+        if raw.root.is_none() && (raw.index.is_some() || raw.fallback.is_some()) {
+            return Err(at("index and fallback need root".into()));
+        }
+        if raw.root.is_some() && !raw.request_headers.is_empty() {
+            return Err(at("request_headers do not apply to files".into()));
+        }
+        let files = raw.root.as_deref().map(|root| Files::parse(root, raw.index.as_deref(), raw.fallback.as_deref())).transpose().map_err(at)?;
+        let basic_auth = raw.basic_auth.map(BasicAuth::parse).transpose().map_err(|e| at(format!("basic_auth: {e}")))?.map(Arc::new);
         if let Some(prefix) = &rewrite.strip_prefix
             && !path.covers_prefix(prefix)
         {
@@ -345,6 +368,8 @@ impl Route {
         Ok(Self {
             path,
             pool,
+            files,
+            basic_auth,
             rewrite,
             redirect,
             request_headers: HeaderOps::parse(&raw.request_headers).map_err(|e| at(format!("request_headers: {e}")))?,
@@ -456,6 +481,12 @@ mod tests {
         assert!(e("path='/api/*'\nstrip_prefix='/other'").contains("not the start"));
         assert!(e("path='/a'\nredirect='/b'\nrewrite='/c'").contains("answers by itself"));
         assert!(e("path='/a'\nredirect_status=301").contains("needs redirect"));
+        assert!(e("path='/a'\nfallback='/index.html'").contains("need root"));
+        assert!(e("path='/a'\nroot='/nonexistent-koru'").contains("root"));
+        assert!(e("path='/a'\nroot='/tmp'\nredirect='/b'").contains("answers by itself"));
+        assert!(e("path='/a'\n[basic_auth]\nusers={}").contains("basic_auth"));
+        assert!(Route::parse(raw("path='/a/*'\nroot='/tmp'\nstrip_prefix='/a'"), None).unwrap().files.is_some());
+        assert!(Route::parse(raw("path='/a/*'\nroot='/tmp'\nupstreams=['http://x']"), Some(Pool::new(Vec::new()))).unwrap_err().contains("not both"));
         assert!(e("path='/a'\n[request_headers]\nConnection='close'").contains("belongs to the connection"));
         assert!(e("path='/a'\n[request_headers]\n'bad name'='x'").contains("not a header name"));
     }

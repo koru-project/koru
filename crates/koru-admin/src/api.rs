@@ -744,6 +744,27 @@ async fn audit(State(s): State<S>, _: Authed, Query(q): Query<AuditQuery>) -> Ap
     db(&s, move |c| db::list_audit(c, q.limit.unwrap_or(100))).await.map(Json)
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct HashRequest {
+    pub password: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Hashed {
+    /// What to store under the user's name in a site's `basic_auth.users`.
+    pub hash: String,
+}
+
+/// Hash a password for a site's basic authentication (as `koru hash-password` does).
+#[utoipa::path(post, path = "/api/v1/config/hash-password", tag = "config", request_body = HashRequest, responses((status = 200, body = Hashed), (status = 422, body = ErrorBody)))]
+async fn hash_password(_: Authed, Json(body): Json<HashRequest>) -> ApiResult<Hashed> {
+    if body.password.is_empty() || body.password.len() > 1024 {
+        return Err(invalid("the password must be 1 to 1024 characters"));
+    }
+    let hash = tokio::task::spawn_blocking(move || koru_proxy::auth::hash_password(&body.password)).await.map_err(|e| internal(e.to_string()))?.map_err(internal)?;
+    Ok(Json(Hashed { hash }))
+}
+
 // ---------------------------------------------------------------- spec, interface and routing
 
 #[derive(OpenApi)]
@@ -751,7 +772,7 @@ async fn audit(State(s): State<S>, _: Authed, Query(q): Query<AuditQuery>) -> Ap
     info(title = "koru admin API", description = "Manage a running koru: status, events and the configuration file."),
     paths(
         auth_state, login, logout, change_password, status, traffic, events, event, event_stats, detectors,
-        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, history, history_entry, users, audit,
+        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, hash_password, history, history_entry, users, audit,
         crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke
     ),
     tags(
@@ -825,6 +846,7 @@ pub fn router(state: S) -> Router {
         .route("/events/stats", get(event_stats))
         .route("/events/{id}", get(event))
         .route("/detectors", get(detectors))
+        .route("/config/hash-password", post(hash_password))
         .route("/config", get(config_get).put(config_put))
         .route("/config/validate", post(config_validate))
         .route("/config/reload", post(config_reload))

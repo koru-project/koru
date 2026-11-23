@@ -63,6 +63,15 @@ body_timeout_secs = 10
 # write_timeout_secs = 60                  # default: no limit
 # max_body_size = "100MB"                  # larger requests get 413; bytes or KB/MB/GB. Default: no limit
 #
+# compress = true                          # zstd, brotli or gzip for clients that accept it (text, JSON, SVG…; not images)
+#
+# Instead of upstreams, serve files from a directory. GET and HEAD only;
+# dotfiles and links that lead out of the directory are never served; no
+# directory listings. Conditional and range requests are supported.
+# root = "/var/www/example"
+# index = ["index.html"]                   # tried when a directory is asked for (default)
+# fallback = "/index.html"                 # sent instead of 404: for single-page applications
+#
 # Instead of upstreams, answer everything with a redirect. Placeholders:
 # {scheme} {host} {path} {query} {uri} (path and query).
 # redirect = "https://example.com{uri}"
@@ -102,6 +111,21 @@ body_timeout_secs = 10
 # Strict-Transport-Security = "max-age=31536000"
 # Server = ""
 #
+# Your own pages for the answers koru writes itself (blocks, refusals, 404
+# for files, 502/504 when the upstream fails), by status. Read at start and
+# on reload. `{status}` and `{event_id}` in a page are filled in. Without a
+# page the answer is a short JSON body.
+# [site.error_pages]
+# 403 = "/etc/koru/pages/blocked.html"
+# 502 = "/etc/koru/pages/down.html"
+#
+# Ask for a user name and password (HTTP basic authentication; use it over
+# HTTPS). Hashes come from `koru hash-password`. The application receives
+# the name as X-Remote-User. A route can have its own [site.route.basic_auth].
+# [site.basic_auth]
+# realm = "Staff"
+# users = { alice = "$argon2id$v=19$m=19456,t=2,p=1$…" }
+#
 # Ask every upstream for this path now and then. One that answers with a
 # status of 400 or more, or not in time, gets no requests until it passes.
 # [site.health_check]
@@ -129,6 +153,11 @@ body_timeout_secs = 10
 # rewrite = "/v2{path}"                    # placeholders: {path} {query}
 # [site.route.response_headers]
 # Cache-Control = "no-store"
+#
+# [[site.route]]
+# path = "/assets/*"
+# root = "/var/www/assets"                 # files instead of upstreams; also takes index and fallback
+# strip_prefix = "/assets"                 # /assets/app.js is /var/www/assets/app.js
 #
 # [[site.route]]
 # path = "/old/*"

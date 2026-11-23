@@ -165,6 +165,14 @@ export interface EventStats {
 export interface SiteConfig {
   hosts: string[]
   upstreams?: string[]
+  /** A directory to serve instead of forwarding. */
+  root?: string
+  index?: string[]
+  fallback?: string
+  compress?: boolean
+  /** Status to file, for the answers koru writes itself. */
+  error_pages?: Record<string, string>
+  basic_auth?: BasicAuth
   redirect?: string
   redirect_status?: number
   connect_timeout_secs?: number
@@ -200,6 +208,12 @@ export interface SiteConfig {
 /** Header name to value; an empty value removes the header. */
 export type Headers = Record<string, string>
 
+export interface BasicAuth {
+  realm?: string
+  /** User name to password hash. */
+  users: Record<string, string>
+}
+
 export interface HealthCheck {
   path: string
   interval_secs?: number
@@ -212,6 +226,10 @@ export interface HealthCheck {
 export interface Route {
   path: string
   upstreams?: string[]
+  root?: string
+  index?: string[]
+  fallback?: string
+  basic_auth?: BasicAuth
   strip_prefix?: string
   rewrite?: string
   redirect?: string
@@ -321,6 +339,7 @@ export const api = {
   event: (id: string) => call<KoruEvent>('GET', `/events/${encodeURIComponent(id)}`),
   eventStats: (hours: number) => call<EventStats>('GET', `/events/stats${query({ hours })}`),
   detectors: () => call<string[]>('GET', '/detectors'),
+  hashPassword: (password: string) => call<{ hash: string }>('POST', '/config/hash-password', { password }),
   config: () => call<ConfigView>('GET', '/config'),
   validate: (text: string) => call<{ ok: boolean; error: string | null }>('POST', '/config/validate', { text }),
   saveConfig: (text: string, version: string, note?: string) => call<Saved>('PUT', '/config', { text, version, note }),

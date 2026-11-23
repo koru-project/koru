@@ -79,6 +79,39 @@ describe('tidy', () => {
   })
 })
 
+describe('tidy: files and passwords', () => {
+  it('keeps file settings only with a root, and users only when there are some', () => {
+    const out = tidy({
+      hosts: ['a'],
+      root: ' /var/www ',
+      index: ['index.html', ''],
+      fallback: ' /index.html ',
+      compress: true,
+      error_pages: { '404': ' /pages/404.html ', '502': '' },
+      basic_auth: { realm: ' Staff ', users: { alice: '$argon2id$x' } },
+      route: [{ path: '/api/*', upstreams: ['http://api'], fallback: '/x', basic_auth: { users: {} } }],
+    })
+    expect(out).toEqual({
+      hosts: ['a'],
+      root: '/var/www',
+      index: ['index.html'],
+      fallback: '/index.html',
+      compress: true,
+      error_pages: { '404': '/pages/404.html' },
+      basic_auth: { realm: 'Staff', users: { alice: '$argon2id$x' } },
+      route: [{ path: '/api/*', upstreams: ['http://api'] }],
+      rule: [],
+      exclude: [],
+    })
+    expect(tidy({ hosts: ['a'], upstreams: ['http://x'], root: '', fallback: '/index.html', index: ['i.html'], compress: false, basic_auth: { users: {} } })).toEqual({
+      hosts: ['a'],
+      upstreams: ['http://x'],
+      rule: [],
+      exclude: [],
+    })
+  })
+})
+
 describe('header lines', () => {
   it('reads Name: value lines; a name alone removes the header', () => {
     const headers = parseHeaders('X-Env: prod\nServer:\n\nX-Frame-Options:DENY\nVia')

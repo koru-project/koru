@@ -11,12 +11,14 @@ use bytes::{Bytes, BytesMut};
 use koru_engine::{Engine, Request, Verdict};
 use pingora::Result;
 use pingora::http::ResponseHeader;
+use pingora::modules::http::compression::ResponseCompression;
 use pingora::proxy::{ProxyHttp, Session};
 use pingora::upstreams::peer::HttpPeer;
 
 use crate::config::{Config, Mode, OnError, OversizeBody, Site, SiteTable};
 use crate::acme::{CHALLENGE_PATH, Challenges};
 use crate::events::EventSink;
+use crate::files::Files;
 use crate::policy::{self, IpSet};
 use crate::rules;
 use crate::telemetry::{SiteCounters, Telemetry};
@@ -99,6 +101,8 @@ pub struct Ctx {
     upstream: Option<String>,
     /// Request body bytes so far, for `max_body_size`.
     body_seen: u64,
+    /// Who signed in with basic authentication.
+    user: Option<String>,
     started: Option<Instant>,
 }
 
@@ -194,13 +198,29 @@ fn declared_length(session: &Session) -> Option<usize> {
         .and_then(|v| v.trim().parse().ok())
 }
 
-async fn respond_json(session: &mut Session, status: u16, body: String) -> Result<()> {
-    let mut resp = ResponseHeader::build(status, Some(3))?;
-    resp.insert_header(http::header::CONTENT_TYPE, "application/json")?;
+/// An answer koru writes itself: the site's own page for the status when
+/// it has one, a short JSON body otherwise.
+async fn answer(session: &mut Session, site: Option<&Site>, status: u16, error: &str, event_id: Option<&str>, extra: &[(http::HeaderName, String)]) -> Result<()> {
+    let (content_type, body) = match site.and_then(|s| s.error_pages.render(status, event_id.unwrap_or_default())) {
+        Some(page) => page,
+        None => {
+            let mut json = serde_json::Map::new();
+            json.insert("error".into(), error.into());
+            if let Some(id) = event_id {
+                json.insert("event_id".into(), id.into());
+            }
+            ("application/json", Bytes::from(serde_json::Value::Object(json).to_string()))
+        }
+    };
+    let mut resp = ResponseHeader::build(status, Some(4 + extra.len()))?;
+    resp.insert_header(http::header::CONTENT_TYPE, content_type)?;
     resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
     resp.insert_header(http::header::CACHE_CONTROL, "no-store")?;
+    for (name, value) in extra {
+        resp.insert_header(name.clone(), value.as_str())?;
+    }
     session.write_response_header(Box::new(resp), false).await?;
-    session.write_response_body(Some(Bytes::from(body)), true).await
+    session.write_response_body(Some(body), true).await
 }
 
 /// One line per noteworthy request, as JSON, under the `koru::event` target.
@@ -261,16 +281,8 @@ fn new_event_id() -> String {
 async fn refuse(session: &mut Session, rt: &Runtime, site: &Site, client: Option<IpAddr>, status: u16, reason: &str, retry_after: Option<u64>) -> Result<bool> {
     let event_id = new_event_id();
     log_event(rt, site, session, client, Outcome { event_id: &event_id, action: "block", reason, verdict: None });
-    let body = serde_json::json!({"error": reason, "event_id": event_id}).to_string();
-    let mut resp = ResponseHeader::build(status, Some(4))?;
-    resp.insert_header(http::header::CONTENT_TYPE, "application/json")?;
-    resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
-    resp.insert_header(http::header::CACHE_CONTROL, "no-store")?;
-    if let Some(secs) = retry_after {
-        resp.insert_header(http::header::RETRY_AFTER, secs.to_string())?;
-    }
-    session.write_response_header(Box::new(resp), false).await?;
-    session.write_response_body(Some(Bytes::from(body)), true).await?;
+    let extra: Vec<_> = retry_after.map(|secs| (http::header::RETRY_AFTER, secs.to_string())).into_iter().collect();
+    answer(session, Some(site), status, reason, Some(&event_id), &extra).await?;
     Ok(true)
 }
 
@@ -294,38 +306,11 @@ fn client_ip(session: &Session, trusted: &IpSet) -> Option<IpAddr> {
     policy::client_ip(peer_ip(session), forwarded, trusted)
 }
 
-#[async_trait]
-impl ProxyHttp for KoruProxy {
-    type CTX = Ctx;
-
-    fn new_ctx(&self) -> Self::CTX {
-        Ctx { started: Some(Instant::now()), ..Ctx::default() }
-    }
-
-    /// Hold the body until `request_filter` has inspected it.
-    fn early_request_body_buffer_limit(&self, session: &Session, _ctx: &Self::CTX) -> Option<usize> {
-        let rt = self.runtime.load();
-        let site = rt.sites.lookup(request_host(session)?)?;
-        if site.mode == Mode::Off || client_ip(session, &rt.trusted_proxies).is_some_and(|ip| site.ip_trust.contains(ip)) {
-            return None;
-        }
-        let oversize = declared_length(session).is_some_and(|n| n > site.body_inspect_limit);
-        if oversize && site.oversize_body == OversizeBody::Pass {
-            // Forwarded unbuffered: only the URL and headers get inspected.
-            return None;
-        }
-        Some(site.body_inspect_limit)
-    }
-
-    fn early_request_body_buffer_timeout(&self, session: &Session, _ctx: &Self::CTX) -> Option<Duration> {
-        let rt = self.runtime.load();
-        let secs = request_host(session)
-            .and_then(|h| rt.sites.lookup(h))
-            .map_or(10, |s| s.body_timeout_secs);
-        Some(Duration::from_secs(secs))
-    }
-
-    async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
+impl KoruProxy {
+    /// Everything that can refuse or answer a request before it is
+    /// forwarded: access policy, redirects, rules and the engine.
+    /// True when the request has been answered.
+    async fn admit(&self, session: &mut Session, ctx: &mut Ctx) -> Result<bool> {
         // The certificate authority checking that we control a host name.
         // Answered before anything else: the request comes over plain HTTP
         // from an address we cannot know in advance.
@@ -342,7 +327,7 @@ impl ProxyHttp for KoruProxy {
         }
         let rt = self.runtime.load_full();
         let Some(site) = request_host(session).and_then(|h| rt.sites.lookup(h)).cloned() else {
-            respond_json(session, 404, r#"{"error":"unknown host"}"#.to_string()).await?;
+            answer(session, None, 404, "unknown host", None, &[]).await?;
             return Ok(true);
         };
         ctx.site = Some(site.clone());
@@ -425,6 +410,27 @@ impl ProxyHttp for KoruProxy {
             let rewritten = route.filter(|r| !r.rewrite.is_noop()).map(|r| r.rewrite.apply(path, query));
             (redirect, rewritten)
         };
+        if let Some(auth) = site.basic_auth(ctx.route).cloned() {
+            let header = session.req_header().headers.get(http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).map(str::to_string);
+            match auth.check(header.as_deref()).await {
+                crate::auth::Outcome::Allowed(user) => ctx.user = Some(user),
+                outcome => {
+                    // A browser's first request carries no password and is
+                    // not worth an event; a wrong one is.
+                    let event_id = match outcome {
+                        crate::auth::Outcome::Refused(user) => {
+                            let id = new_event_id();
+                            let reason = format!("wrong user name or password (user {:?})", user.chars().take(64).collect::<String>());
+                            log_event(&rt, &site, session, client, Outcome { event_id: &id, action: "block", reason: &reason, verdict: None });
+                            Some(id)
+                        }
+                        _ => None,
+                    };
+                    answer(session, Some(&site), 401, "user name and password required", event_id.as_deref(), &[(http::header::WWW_AUTHENTICATE, auth.challenge.clone())]).await?;
+                    return Ok(true);
+                }
+            }
+        }
         match redirect {
             Some((status, Some(location))) => {
                 let mut resp = ResponseHeader::build(status, Some(2))?;
@@ -434,7 +440,7 @@ impl ProxyHttp for KoruProxy {
                 return Ok(true);
             }
             Some((_, None)) => {
-                respond_json(session, 400, r#"{"error":"bad request path"}"#.to_string()).await?;
+                answer(session, Some(&site), 400, "bad request path", None, &[]).await?;
                 return Ok(true);
             }
             None => {}
@@ -444,7 +450,7 @@ impl ProxyHttp for KoruProxy {
             // The path reaches the route only in an encoded form; what the
             // upstream would make of it after rewriting is anyone's guess.
             Some(None) => {
-                respond_json(session, 400, r#"{"error":"bad request path"}"#.to_string()).await?;
+                answer(session, Some(&site), 400, "bad request path", None, &[]).await?;
                 return Ok(true);
             }
             None => {}
@@ -499,11 +505,204 @@ impl ProxyHttp for KoruProxy {
             Decision::Forward => Ok(false),
             Decision::Block { status, event_id, error } => {
                 ctx.prefix = None;
-                let body = serde_json::json!({"error": error, "event_id": event_id});
-                respond_json(session, status, body.to_string()).await?;
+                answer(session, Some(&site), status, error, Some(&event_id), &[]).await?;
                 Ok(true)
             }
         }
+    }
+}
+
+/// Send a file from the site's (or route's) directory.
+async fn serve_files(session: &mut Session, site: &Site, files: &Files, ctx: &Ctx) -> Result<()> {
+    use crate::files::{Found, Range};
+    let (head, path, original, query, conditions) = {
+        let req = session.req_header();
+        let head = match req.method {
+            http::Method::GET => false,
+            http::Method::HEAD => true,
+            _ => {
+                answer(session, Some(site), 405, "method not allowed", None, &[(http::header::ALLOW, "GET, HEAD".to_string())]).await?;
+                return Ok(());
+            }
+        };
+        let (original, query) = path_and_query(req);
+        // A route may have rewritten the path (strip_prefix).
+        let path = match &ctx.rewritten {
+            Some(target) => target.split(|&b| b == b'?').next().unwrap_or_default().to_vec(),
+            None => original.to_vec(),
+        };
+        let header = |name: http::HeaderName| req.headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let conditions = (header(http::header::IF_NONE_MATCH), header(http::header::IF_MODIFIED_SINCE), header(http::header::RANGE), header(http::header::IF_RANGE));
+        (head, path, original.to_vec(), query.map(<[u8]>::to_vec), conditions)
+    };
+    let entry = match files.find(&crate::route::canonical_path(&path)).await {
+        Found::File(entry) => entry,
+        Found::AddSlash => {
+            // Relative links in a directory's page need the final slash.
+            let mut location = crate::files::encode_path(&crate::route::canonical_path(&original));
+            location.push('/');
+            if let Some(q) = query.as_deref().and_then(|q| std::str::from_utf8(q).ok()) {
+                location.push('?');
+                location.push_str(q);
+            }
+            let Ok(location) = http::HeaderValue::from_str(&location) else {
+                return answer(session, Some(site), 400, "bad request path", None, &[]).await;
+            };
+            let mut resp = ResponseHeader::build(308, Some(2))?;
+            resp.insert_header(http::header::LOCATION, location)?;
+            resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
+            return session.write_response_header(Box::new(resp), true).await;
+        }
+        Found::Nothing => return answer(session, Some(site), 404, "not found", None, &[]).await,
+    };
+    let Ok(mut file) = tokio::fs::File::open(&entry.path).await else {
+        return answer(session, Some(site), 404, "not found", None, &[]).await;
+    };
+
+    let etag = crate::files::etag(&entry);
+    let modified = crate::files::http_date(entry.modified);
+    let (if_none_match, if_modified_since, range, if_range) = conditions;
+    let unchanged = crate::files::not_modified(if_none_match.as_deref(), if_modified_since.as_deref(), &etag, &modified);
+    // A range is for the version the client already has part of.
+    let range = match range {
+        Some(r) if !unchanged && if_range.as_deref().is_none_or(|v| v == etag || v == modified) => crate::files::parse_range(&r, entry.len),
+        _ => Range::Whole,
+    };
+    let (status, first, len) = match range {
+        _ if unchanged => (304, 0, 0),
+        Range::Whole => (200, 0, entry.len),
+        Range::Part(first, last) => (206, first, last - first + 1),
+        Range::Unsatisfiable => (416, 0, 0),
+    };
+    let mut resp = ResponseHeader::build(status, Some(8))?;
+    resp.insert_header(http::header::ETAG, etag.as_str())?;
+    resp.insert_header(http::header::LAST_MODIFIED, modified.as_str())?;
+    match status {
+        304 => {}
+        416 => {
+            resp.insert_header(http::header::CONTENT_RANGE, format!("bytes */{}", entry.len))?;
+            resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
+        }
+        _ => {
+            resp.insert_header(http::header::CONTENT_TYPE, crate::files::content_type(&entry.path))?;
+            resp.insert_header(http::header::CONTENT_LENGTH, len.to_string())?;
+            resp.insert_header(http::header::ACCEPT_RANGES, "bytes")?;
+            if status == 206 {
+                resp.insert_header(http::header::CONTENT_RANGE, format!("bytes {first}-{}/{}", first + len - 1, entry.len))?;
+            }
+        }
+    }
+    site.response_headers.apply_response(&mut resp)?;
+    if let Some(route) = ctx.route.and_then(|i| site.routes.get(i)) {
+        route.response_headers.apply_response(&mut resp)?;
+    }
+    // Part of a file is sent as it is on disk: its offsets are meaningless
+    // once compressed.
+    if status != 200
+        && let Some(compression) = session.downstream_modules_ctx.get_mut::<ResponseCompression>()
+    {
+        compression.adjust_level(0);
+    }
+    if head || len == 0 {
+        return session.write_response_header(Box::new(resp), true).await;
+    }
+    session.write_response_header(Box::new(resp), false).await?;
+
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let failed = |e: std::io::Error| pingora::Error::because(pingora::ErrorType::InternalError, "reading a file to serve", e);
+    if first > 0 {
+        file.seek(std::io::SeekFrom::Start(first)).await.map_err(failed)?;
+    }
+    let mut left = len;
+    while left > 0 {
+        let mut chunk = BytesMut::zeroed(left.min(64 * 1024) as usize);
+        let n = file.read(&mut chunk).await.map_err(failed)?;
+        if n == 0 {
+            // The file shrank after its length was announced.
+            return pingora::Error::e_explain(pingora::ErrorType::InternalError, "file changed while it was being sent");
+        }
+        chunk.truncate(n);
+        left -= n as u64;
+        session.write_response_body(Some(chunk.freeze()), left == 0).await?;
+    }
+    Ok(())
+}
+
+#[async_trait]
+impl ProxyHttp for KoruProxy {
+    type CTX = Ctx;
+
+    fn new_ctx(&self) -> Self::CTX {
+        Ctx { started: Some(Instant::now()), ..Ctx::default() }
+    }
+
+    /// Hold the body until `request_filter` has inspected it.
+    fn early_request_body_buffer_limit(&self, session: &Session, _ctx: &Self::CTX) -> Option<usize> {
+        let rt = self.runtime.load();
+        let site = rt.sites.lookup(request_host(session)?)?;
+        if site.mode == Mode::Off || client_ip(session, &rt.trusted_proxies).is_some_and(|ip| site.ip_trust.contains(ip)) {
+            return None;
+        }
+        let oversize = declared_length(session).is_some_and(|n| n > site.body_inspect_limit);
+        if oversize && site.oversize_body == OversizeBody::Pass {
+            // Forwarded unbuffered: only the URL and headers get inspected.
+            return None;
+        }
+        Some(site.body_inspect_limit)
+    }
+
+    fn early_request_body_buffer_timeout(&self, session: &Session, _ctx: &Self::CTX) -> Option<Duration> {
+        let rt = self.runtime.load();
+        let secs = request_host(session)
+            .and_then(|h| rt.sites.lookup(h))
+            .map_or(10, |s| s.body_timeout_secs);
+        Some(Duration::from_secs(secs))
+    }
+
+    /// Switch compression on for sites that ask for it. Decided here
+    /// because Pingora reads `Accept-Encoding` right after this hook.
+    async fn early_request_filter(&self, session: &mut Session, _ctx: &mut Self::CTX) -> Result<()> {
+        use pingora::protocols::http::compression::Algorithm;
+        let rt = self.runtime.load();
+        if !request_host(session).and_then(|h| rt.sites.lookup(h)).is_some_and(|s| s.compress) {
+            return Ok(());
+        }
+        // Pingora takes the first encoding the client lists, and browsers
+        // list gzip first. Narrow the list to the best one it accepts.
+        let accepted = session.req_header().headers.get(http::header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
+        let accepts = |name: &str| {
+            accepted.split(',').any(|e| {
+                let mut parts = e.split(';').map(str::trim);
+                parts.next() == Some(name) && !parts.any(|p| p.strip_prefix("q=").is_some_and(|q| q.parse::<f32>().is_ok_and(|q| q == 0.0)))
+            })
+        };
+        let (algorithm, level) = if accepts("zstd") {
+            (Algorithm::Zstd, 3)
+        } else if accepts("br") {
+            (Algorithm::Brotli, 4)
+        } else if accepts("gzip") {
+            (Algorithm::Gzip, 6)
+        } else {
+            return Ok(());
+        };
+        // Said through the header Pingora reads; the upstream sees it too,
+        // and may do the compressing itself.
+        session.req_header_mut().insert_header(http::header::ACCEPT_ENCODING, algorithm.as_str())?;
+        if let Some(compression) = session.downstream_modules_ctx.get_mut::<ResponseCompression>() {
+            compression.adjust_algorithm_level(algorithm, level);
+        }
+        Ok(())
+    }
+
+    async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
+        if self.admit(session, ctx).await? {
+            return Ok(true);
+        }
+        // Admitted. Files are served here; anything else goes upstream.
+        let Some(site) = ctx.site.clone() else { return Ok(false) };
+        let Some(files) = site.files(ctx.route) else { return Ok(false) };
+        serve_files(session, &site, files, ctx).await?;
+        Ok(true)
     }
 
     /// Inspect the first `body_inspect_limit` bytes of a streamed body before
@@ -564,6 +763,16 @@ impl ProxyHttp for KoruProxy {
         if let Some(host) = inherited("x-forwarded-host").or_else(|| request_host(session).map(str::to_string)) {
             upstream.insert_header("x-forwarded-host", host)?;
         }
+        // Who signed in, when the site asks for a password; never what the
+        // client sent under this name.
+        if let Some(site) = &ctx.site
+            && site.basic_auth(ctx.route).is_some()
+        {
+            upstream.remove_header("x-remote-user");
+            if let Some(user) = &ctx.user {
+                upstream.insert_header("x-remote-user", crate::mtls::header_safe(user))?;
+            }
+        }
         if let Some(target) = &ctx.rewritten {
             upstream.set_raw_path(target)?;
         }
@@ -612,7 +821,7 @@ impl ProxyHttp for KoruProxy {
 
     /// The answer when proxying fails. As Pingora's own, except that an
     /// upstream that is too slow gets 504 rather than 502.
-    async fn fail_to_proxy(&self, session: &mut Session, e: &pingora::Error, _ctx: &mut Self::CTX) -> pingora::proxy::FailToProxy {
+    async fn fail_to_proxy(&self, session: &mut Session, e: &pingora::Error, ctx: &mut Self::CTX) -> pingora::proxy::FailToProxy {
         use pingora::{ErrorSource, ErrorType};
         let code = match (e.etype(), e.esource()) {
             (ErrorType::HTTPStatus(code), _) => *code,
@@ -623,9 +832,23 @@ impl ProxyHttp for KoruProxy {
             (_, ErrorSource::Downstream) => 400,
             (_, ErrorSource::Internal | ErrorSource::Unset) => 500,
         };
-        if code > 0
-            && let Err(e) = session.respond_error(code).await
-        {
+        let page = ctx.site.as_ref().and_then(|s| s.error_pages.render(code, ""));
+        let sent = match page {
+            _ if code == 0 => Ok(()),
+            Some((content_type, body)) => {
+                let written = async {
+                    let mut resp = ResponseHeader::build(code, Some(3))?;
+                    resp.insert_header(http::header::CONTENT_TYPE, content_type)?;
+                    resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
+                    resp.insert_header(http::header::CACHE_CONTROL, "no-store")?;
+                    session.write_response_header(Box::new(resp), false).await?;
+                    session.write_response_body(Some(body), true).await
+                };
+                written.await
+            }
+            None => session.respond_error(code).await,
+        };
+        if let Err(e) = sent {
             log::error!("failed to send error response to downstream: {e}");
         }
         pingora::proxy::FailToProxy { error_code: code, can_reuse_downstream: false }

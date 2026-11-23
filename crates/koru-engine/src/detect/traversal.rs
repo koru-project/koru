@@ -70,25 +70,16 @@ const ORDINARY: &[&str] = &[
     "sys/dev", "sys/fs", "sys/bus", "/sys/", "wp-cli.", "www/", "home/",
 ];
 
-/// The best listed file in `norm`: the name, and whether it is serious.
-/// A name only counts where a path component starts.
-fn listed(set: &PhraseSet, norm: &[u8]) -> Option<(&'static str, bool)> {
-    let mut ordinary = None;
-    for (at, name) in set.all(norm) {
+/// A listed, non-ordinary file named in `norm`. A name only counts where a
+/// path component starts.
+fn listed(set: &PhraseSet, norm: &[u8]) -> Option<&'static str> {
+    set.all(norm).find_map(|(at, name)| {
         // `.sql.gz` style entries are suffixes; everything else must start a component.
         let aligned = name.starts_with(".sql.") || name.starts_with('/') || at == 0 || matches!(norm[at - 1], b'/' | b'=' | b' ' | b':');
-        if !aligned {
-            continue;
-        }
         let lower = name.to_ascii_lowercase();
         let bare = lower.trim_start_matches('/');
-        if ORDINARY.iter().any(|o| bare.starts_with(o.trim_start_matches('/'))) {
-            ordinary = Some((name, false));
-        } else {
-            return Some((name, true));
-        }
-    }
-    ordinary
+        (aligned && !ORDINARY.iter().any(|o| bare.starts_with(o.trim_start_matches('/')))).then_some(name)
+    })
 }
 
 /// Lowercase, unify separators, drop `.` segments and repeated slashes.
@@ -178,9 +169,8 @@ impl ValueDetector for Traversal {
             if c.dotdots > 0 && norm.contains(&0) {
                 return hit(cat, Severity::High, "request path has parent segments and a null byte");
             }
-            if let Some((f, serious)) = listed(&LISTED_AI, &norm).or_else(|| listed(&LISTED_PATHS, &norm)) {
-                let sev = if serious { Severity::Critical } else { Severity::Medium };
-                return hit(cat, sev, format!("request path names the restricted file `{f}`"));
+            if let Some(f) = listed(&LISTED_AI, &norm).or_else(|| listed(&LISTED_PATHS, &norm)) {
+                return hit(cat, Severity::Critical, format!("request path names the restricted file `{f}`"));
             }
             return None;
         }
@@ -227,15 +217,11 @@ impl ValueDetector for Traversal {
             return hit(cat, Severity::High, "null byte cuts off a file extension");
         }
         if norm.len() <= 2048
-            && let Some((f, serious)) = listed(&LISTED_VALUES, &norm)
+            && let Some(f) = listed(&LISTED_VALUES, &norm)
         {
             // A bare path is a request for the file; inside a sentence it may be talk about it.
             let bare = !norm.iter().any(u8::is_ascii_whitespace) && norm.len() <= 256;
-            let sev = match (serious, bare) {
-                (true, true) => Severity::Critical,
-                (true, false) => Severity::High,
-                (false, _) => Severity::Low,
-            };
+            let sev = if bare { Severity::Critical } else { Severity::High };
             return hit(cat, sev, format!("value names the system file `{f}`"));
         }
         None

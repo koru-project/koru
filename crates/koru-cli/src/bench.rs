@@ -189,7 +189,7 @@ pub fn run(args: &Args) -> Result<ExitCode> {
             println!("  {name:<12} {a:>5} / {n}");
         }
     }
-    total.slow.sort_by(|a, b| b.0.cmp(&a.0));
+    total.slow.sort_by_key(|s| std::cmp::Reverse(s.0));
     for (dt, p) in total.slow.iter().take(5) {
         println!("slow    {:.0} ms  {}", dt.as_secs_f64() * 1e3, p.strip_prefix(&args.dir).unwrap_or(p).display());
     }

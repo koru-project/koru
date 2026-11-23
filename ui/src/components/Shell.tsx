@@ -9,14 +9,29 @@ import { useThemePreference, type ThemePreference } from '../theme'
 import { Notice } from './ui'
 
 const NAV = [
-  { to: '/', key: 'nav.overview', icon: Gauge, end: true },
-  { to: '/events', key: 'nav.events', icon: ListTree, end: false },
-  { to: '/requests', key: 'nav.requests', icon: ScrollText, end: false },
-  { to: '/sites', key: 'nav.sites', icon: Globe, end: false },
-  { to: '/config', key: 'nav.config', icon: FileCog, end: false },
-  { to: '/certificates', key: 'nav.certificates', icon: KeyRound, end: false },
-  { to: '/activity', key: 'nav.activity', icon: Activity, end: false },
-  { to: '/account', key: 'nav.account', icon: UserRound, end: false },
+  {
+    key: 'nav.groupWatch',
+    items: [
+      { to: '/', key: 'nav.overview', icon: Gauge, end: true },
+      { to: '/events', key: 'nav.events', icon: ListTree, end: false },
+      { to: '/requests', key: 'nav.requests', icon: ScrollText, end: false },
+    ],
+  },
+  {
+    key: 'nav.groupConfigure',
+    items: [
+      { to: '/sites', key: 'nav.sites', icon: Globe, end: false },
+      { to: '/config', key: 'nav.config', icon: FileCog, end: false },
+      { to: '/certificates', key: 'nav.certificates', icon: KeyRound, end: false },
+    ],
+  },
+  {
+    key: 'nav.groupAdmin',
+    items: [
+      { to: '/activity', key: 'nav.activity', icon: Activity, end: false },
+      { to: '/account', key: 'nav.account', icon: UserRound, end: false },
+    ],
+  },
 ]
 
 export default function Shell({ user, children }: { user: User; children: ReactNode }) {
@@ -39,11 +54,18 @@ export default function Shell({ user, children }: { user: User; children: ReactN
           <Shield size={22} aria-hidden />
           koru
         </div>
-        {NAV.map(({ to, key, icon: Icon, end }) => (
-          <NavLink key={to} to={to} end={end} className="nav-link">
-            <Icon size={18} aria-hidden />
-            {t(key)}
-          </NavLink>
+        {NAV.map((group) => (
+          <div key={group.key} className="nav-group" role="group" aria-label={t(group.key)}>
+            <div className="nav-heading" aria-hidden>
+              {t(group.key)}
+            </div>
+            {group.items.map(({ to, key, icon: Icon, end }) => (
+              <NavLink key={to} to={to} end={end} className="nav-link">
+                <Icon size={18} aria-hidden />
+                {t(key)}
+              </NavLink>
+            ))}
+          </div>
         ))}
         {status.data && <div className="sidebar-foot">koru {status.data.version}</div>}
       </nav>

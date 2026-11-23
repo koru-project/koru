@@ -67,10 +67,15 @@ which detector. "Ignore here…" turns a false positive into a narrow exclusion.
 
 ![Requests page: recent requests with status, client, country, time taken and size](docs/images/requests.png)
 
-**Site editor**: the same settings as the configuration file, which stays
-the source of truth.
+**Sites**: what each one does, at a glance.
 
-![Site editor: host names, upstream servers, mode, timeouts, headers and other forwarding settings](docs/images/site.png)
+![Sites page: each site's host names, where it goes, its mode, HTTPS and counts of routes and rules, with an Edit button](docs/images/sites.png)
+
+**Site editor**: the same settings as the configuration file, which stays
+the source of truth. A site forwards, serves files or redirects; the rest
+is on tabs.
+
+![Site editor: tabs for General, Inspection, Access, HTTPS, Forwarding and Routes; the General tab with host names, mode and a choice of what the site does](docs/images/site.png)
 
 ## Quick start
 

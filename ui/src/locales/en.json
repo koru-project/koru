@@ -9,7 +9,13 @@
     "saving": "Saving…",
     "remove": "Remove",
     "moveUp": "Move up",
-    "moveDown": "Move down"
+    "moveDown": "Move down",
+    "pages": "Pages",
+    "pageRange": "{{from}}–{{to}} of {{total}}",
+    "pageNone": "Nothing to show",
+    "perPage": "Per page",
+    "newer": "Newer",
+    "older": "Older"
   },
   "nav": {
     "label": "Main",
@@ -20,7 +26,10 @@
     "activity": "Activity",
     "account": "Account",
     "certificates": "Client certificates",
-    "requests": "Requests"
+    "requests": "Requests",
+    "groupWatch": "Watch",
+    "groupConfigure": "Configure",
+    "groupAdmin": "Administer"
   },
   "shell": {
     "signedInAs": "Signed in as {{name}}",
@@ -168,12 +177,18 @@
     "tlsAcme": "Automatic (ACME)",
     "tlsFiles": "Certificate files",
     "rules": "Rules",
-    "exclusions": "Exclusions"
+    "exclusions": "Exclusions",
+    "filter": "Find a site",
+    "filterHint": "Host name or upstream",
+    "noneFiltered": "No site matches.",
+    "target": "Goes to",
+    "edit": "Edit",
+    "view": "View"
   },
   "site": {
     "newTitle": "New site",
     "missing": "This site is no longer in the configuration file.",
-    "basics": "Basics",
+    "basics": "General",
     "hostsHint": "One per line. *.example.com covers subdomains; * alone catches every other host.",
     "upstreamsHint": "One per line, http:// or https:// with an optional port. Several are used in turn.",
     "modeHint_off": "Requests are forwarded without inspection.",
@@ -335,7 +350,20 @@
     "gateOwn": "This route has its own authentication service (edit it in the configuration file)",
     "routeMode": "Inspection",
     "routeModeHint": "The firewall's mode for this path only.",
-    "routeModeSite": "As the site ({{mode}})"
+    "routeModeSite": "As the site ({{mode}})",
+    "sections": "Site settings",
+    "basicsSub": "Which requests this site is for, and what happens to them.",
+    "kind": "What this site does",
+    "kind_proxy": "Forward to servers",
+    "kind_proxy_hint": "A reverse proxy in front of your application.",
+    "kind_files": "Serve files",
+    "kind_files_hint": "A directory of static files, such as a built front end.",
+    "kind_redirect": "Redirect",
+    "kind_redirect_hint": "Send every request to another address.",
+    "inspection": "Inspection",
+    "inspectionSub": "How the firewall judges requests. The mode itself is on the General tab.",
+    "signIn": "Sign-in",
+    "signInSub": "Ask who someone is before anything is served."
   },
   "config": {
     "title": "Configuration file",
@@ -367,7 +395,8 @@
     "what": "Action",
     "detail": "Detail",
     "from": "From",
-    "cli": "command line"
+    "cli": "command line",
+    "more": "Load older entries"
   },
   "audit": {
     "login": "Signed in",
@@ -465,6 +494,7 @@
     "protocol": "Protocol",
     "userAgent": "User agent",
     "referer": "Referer",
-    "error": "Error"
+    "error": "Error",
+    "live": "Live"
   }
 }

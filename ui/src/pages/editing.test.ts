@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ambiguousPath, buildExclusion } from './ExcludeDialog'
-import { tidy } from './SiteEditor'
+import { forKind, kindOf, tidy } from './SiteEditor'
 import { formatHeaders, parseHeaders } from '../components/ui'
 import type { Finding } from '../api'
 import { bytes, countryName, flag } from '../format'
@@ -151,6 +151,22 @@ describe('tidy: forward authentication', () => {
       exclude: [],
     })
     expect(tidy({ hosts: ['a'], upstreams: ['http://x'], upstream_tls_verify: true, forward_auth: { url: ' ' } })).toEqual({ hosts: ['a'], upstreams: ['http://x'], rule: [], exclude: [] })
+  })
+})
+
+describe('what a site does', () => {
+  it('is read from the settings it has', () => {
+    expect(kindOf({ hosts: ['a'], upstreams: ['http://x'] })).toBe('proxy')
+    expect(kindOf({ hosts: ['a'], root: '/var/www' })).toBe('files')
+    expect(kindOf({ hosts: ['a'], redirect: 'https://b{uri}' })).toBe('redirect')
+    expect(kindOf({ hosts: [] })).toBe('proxy')
+  })
+
+  it('keeps only the settings of the kind that was chosen', () => {
+    const filled = { hosts: ['a'], upstreams: ['http://x'], read_timeout_secs: 30, root: '/var/www', fallback: '/index.html', redirect: 'https://b{uri}', redirect_status: 301, compress: true, route: [{ path: '/api/*' }] }
+    expect(tidy(forKind(filled, 'proxy'))).toEqual({ hosts: ['a'], upstreams: ['http://x'], read_timeout_secs: 30, compress: true, route: [{ path: '/api/*' }], rule: [], exclude: [] })
+    expect(tidy(forKind(filled, 'files'))).toEqual({ hosts: ['a'], root: '/var/www', fallback: '/index.html', compress: true, route: [{ path: '/api/*' }], rule: [], exclude: [] })
+    expect(tidy(forKind(filled, 'redirect'))).toEqual({ hosts: ['a'], redirect: 'https://b{uri}', redirect_status: 301, compress: true, rule: [], exclude: [] })
   })
 })
 

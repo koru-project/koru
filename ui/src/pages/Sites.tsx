@@ -1,7 +1,8 @@
-import { Link } from 'react-router-dom'
+import { useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Lock, Plus } from 'lucide-react'
+import { CornerUpRight, Folder, Lock, Pencil, Plus } from 'lucide-react'
 import { api } from '../api'
 import { Empty, ModeBadge, Notice, errorText } from '../components/ui'
 
@@ -9,6 +10,10 @@ export default function Sites() {
   const { t } = useTranslation()
   const config = useQuery({ queryKey: ['config'], queryFn: api.config })
   const sites = config.data?.parsed?.site ?? []
+  const navigate = useNavigate()
+  const [filter, setFilter] = useState('')
+  const needle = filter.trim().toLowerCase()
+  const shown = sites.map((s, i) => ({ s, i })).filter(({ s }) => !needle || [...(s.hosts ?? []), ...(s.upstreams ?? []), s.root ?? '', s.redirect ?? ''].some((v) => v.toLowerCase().includes(needle)))
 
   return (
     <>
@@ -26,31 +31,56 @@ export default function Sites() {
       </div>
       {config.isError && <Notice kind="error">{errorText(config.error)}</Notice>}
       {config.data && !config.data.writable && <Notice kind="warning">{t('config.readOnly')}</Notice>}
+      {sites.length > 6 && (
+        <div className="filters" role="search">
+          <div className="field">
+            <label htmlFor="sites-filter">{t('sites.filter')}</label>
+            <input id="sites-filter" type="search" spellCheck={false} placeholder={t('sites.filterHint')} value={filter} onChange={(e) => setFilter(e.target.value)} />
+          </div>
+        </div>
+      )}
       <section className="card">
         {config.isPending ? (
           <Empty>{t('common.loading')}</Empty>
         ) : sites.length === 0 ? (
           <Empty>{t('sites.none')}</Empty>
+        ) : shown.length === 0 ? (
+          <Empty>{t('sites.noneFiltered')}</Empty>
         ) : (
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
                   <th>{t('sites.hosts')}</th>
-                  <th>{t('sites.upstreams')}</th>
+                  <th>{t('sites.target')}</th>
                   <th>{t('sites.mode')}</th>
                   <th>{t('sites.tls')}</th>
+                  <th className="num">{t('site.routes')}</th>
                   <th className="num">{t('sites.rules')}</th>
-                  <th className="num">{t('sites.exclusions')}</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
-                {sites.map((s, i) => (
-                  <tr key={i}>
+                {shown.map(({ s, i }) => (
+                  <tr key={i} className="clickable" onClick={() => navigate(`/sites/${i}`)}>
                     <td>
-                      <Link to={`/sites/${i}`}>{(s.hosts ?? []).join(', ')}</Link>
+                      <Link to={`/sites/${i}`} onClick={(e) => e.stopPropagation()}>
+                        {(s.hosts ?? []).join(', ')}
+                      </Link>
                     </td>
-                    <td className="mono small">{(s.upstreams ?? []).join(', ')}</td>
+                    <td className="mono small">
+                      {s.redirect ? (
+                        <>
+                          <CornerUpRight size={13} aria-hidden /> {s.redirect}
+                        </>
+                      ) : s.root ? (
+                        <>
+                          <Folder size={13} aria-hidden /> {s.root}
+                        </>
+                      ) : (
+                        (s.upstreams ?? []).join(', ')
+                      )}
+                    </td>
                     <td>
                       <ModeBadge mode={s.mode ?? 'detect'} />
                     </td>
@@ -64,8 +94,14 @@ export default function Sites() {
                         <span className="muted small">{t('sites.tlsNone')}</span>
                       )}
                     </td>
-                    <td className="num">{s.rule?.length ?? 0}</td>
-                    <td className="num">{s.exclude?.length ?? 0}</td>
+                    <td className="num">{s.route?.length ?? 0}</td>
+                    <td className="num">{(s.rule?.length ?? 0) + (s.exclude?.length ?? 0)}</td>
+                    <td className="num">
+                      <Link className="btn small" to={`/sites/${i}`} onClick={(e) => e.stopPropagation()}>
+                        <Pencil size={14} aria-hidden />
+                        {config.data?.writable ? t('sites.edit') : t('sites.view')}
+                      </Link>
+                    </td>
                   </tr>
                 ))}
               </tbody>

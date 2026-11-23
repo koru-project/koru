@@ -83,23 +83,23 @@ export default function Overview() {
       )}
 
       <div className="tiles">
-        <div className="tile">
+        <Link className="tile" to="/requests">
           <div className="tile-label">{t('overview.requestsHour')}</div>
           <div className="tile-value">{number(requests)}</div>
-        </div>
-        <div className="tile">
+        </Link>
+        <Link className="tile" to="/events?action=block">
           <div className="tile-label">{t('overview.blockedHour')}</div>
           <div className="tile-value">{number(blocked)}</div>
           <div className="tile-sub">{requests > 0 ? t('overview.share', { pct: ((blocked * 100) / requests).toFixed(1) }) : ' '}</div>
-        </div>
-        <div className="tile">
+        </Link>
+        <Link className="tile" to="/events">
           <div className="tile-label">{t('overview.attacksDay')}</div>
           <div className="tile-value">{stats.data ? number(stats.data.total) : '…'}</div>
-        </div>
-        <div className="tile">
+        </Link>
+        <Link className="tile" to="/sites">
           <div className="tile-label">{t('overview.sites')}</div>
           <div className="tile-value">{s ? number(s.sites.length) : '…'}</div>
-        </div>
+        </Link>
       </div>
 
       <div className="cards">

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -37,6 +37,19 @@ export default function Events() {
     setParams(next)
   }
   const anyFilter = FILTER_KEYS.some((k) => params.get(k))
+  const search = params.toString()
+  const close = () => navigate({ pathname: '/events', search })
+  // The drawer takes the focus when it opens, and Escape closes it.
+  const closeRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!id) return
+    closeRef.current?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) navigate({ pathname: '/events', search })
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [id, navigate, search])
   const open = (e: KoruEvent) => navigate({ pathname: `/events/${e.id}`, search: params.toString() })
 
   return (
@@ -136,7 +149,7 @@ export default function Events() {
 
       {events.isError && <Notice kind="error">{errorText(events.error)}</Notice>}
 
-      <div className={id ? 'split' : undefined}>
+      <div>
         <section className="card" aria-label={t('events.list')}>
           {events.isPending ? (
             <Empty>{t('common.loading')}</Empty>
@@ -189,10 +202,10 @@ export default function Events() {
         </section>
 
         {id && (
-          <aside className="card detail" aria-label={t('events.detail')}>
+          <aside className="drawer detail" aria-label={t('events.detail')}>
             <div className="card-head">
               <h2>{t('events.detail')}</h2>
-              <button className="btn ghost icon-btn" aria-label={t('common.close')} onClick={() => navigate({ pathname: '/events', search: params.toString() })}>
+              <button ref={closeRef} className="btn ghost icon-btn" aria-label={t('common.close')} onClick={close}>
                 <X size={18} aria-hidden />
               </button>
             </div>

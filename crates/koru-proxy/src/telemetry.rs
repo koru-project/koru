@@ -189,6 +189,28 @@ impl Telemetry {
         recent.push_back(request);
     }
 
+    /// One page of the remembered requests that `keep` accepts, newest
+    /// first: up to `limit` of those older than `before`, how many match in
+    /// all, and where the next page starts (when there is one).
+    pub fn recent_page(&self, limit: usize, before: Option<u64>, keep: impl Fn(&serde_json::Value) -> bool) -> (Vec<serde_json::Value>, usize, Option<u64>) {
+        let recent = self.recent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seq = |r: &serde_json::Value| r.get("seq").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        let (mut page, mut total, mut more) = (Vec::new(), 0, false);
+        for r in recent.iter().rev().filter(|r| keep(r)) {
+            total += 1;
+            if before.is_some_and(|b| seq(r) >= b) {
+                continue;
+            }
+            if page.len() < limit {
+                page.push(r.clone());
+            } else {
+                more = true;
+            }
+        }
+        let next = if more { page.last().map(seq) } else { None };
+        (page, total, next)
+    }
+
     /// Up to `limit` of the remembered requests that `keep` accepts, newest first.
     pub fn recent(&self, limit: usize, keep: impl Fn(&serde_json::Value) -> bool) -> Vec<serde_json::Value> {
         let recent = self.recent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -238,6 +260,12 @@ mod tests {
         assert_eq!(got, [(5, 5), (4, 4), (3, 3)]);
         assert_eq!(t.recent(10, |r| r["n"] == 4).len(), 1);
         assert_eq!(t.recent(1, |_| true)[0]["n"], 5);
+        // Pages: two at a time, then what is left.
+        let (first, total, next) = t.recent_page(2, None, |_| true);
+        assert_eq!((first.iter().map(|r| r["n"].as_u64().unwrap()).collect::<Vec<_>>(), total, next), (vec![5, 4], 3, Some(4)));
+        let (second, total, next) = t.recent_page(2, next, |_| true);
+        assert_eq!((second.iter().map(|r| r["n"].as_u64().unwrap()).collect::<Vec<_>>(), total, next), (vec![3], 3, None));
+        assert_eq!(t.recent_page(2, None, |r| r["n"] == 3).1, 1);
     }
 
     #[test]

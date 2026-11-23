@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Filter, Pause, Play, X } from 'lucide-react'
 import { api, type RequestFilter, type RequestRecord } from '../api'
-import { Country, Empty, Notice, errorText } from '../components/ui'
+import { Country, Empty, Notice, Pager, errorText } from '../components/ui'
 import { bytes, dateTime, number } from '../format'
 
 const FILTER_KEYS = ['site', 'status', 'country', 'q'] as const
@@ -26,8 +26,21 @@ export default function Requests() {
   const [live, setLive] = useState(true)
   const [open, setOpen] = useState<number | null>(null)
   const status = useQuery({ queryKey: ['status'], queryFn: api.status })
-  const requests = useQuery({ queryKey: ['requests', filter], queryFn: () => api.requests(filter), refetchInterval: live ? 3_000 : false })
+  // Where each older page starts; empty on the newest page.
+  const [cursors, setCursors] = useState<number[]>([])
+  const [size, setSize] = useState(100)
+  const before = cursors.at(-1)
+  const newest = cursors.length === 0
+  const requests = useQuery({
+    queryKey: ['requests', filter, size, before ?? null],
+    queryFn: () => api.requests(filter, size, before),
+    // New requests would push an older page's rows around under the reader.
+    refetchInterval: live && newest ? 3_000 : false,
+    placeholderData: (previous) => previous,
+  })
   const rows = requests.data?.requests ?? []
+  const search = params.toString()
+  useEffect(() => setCursors([]), [search, size])
   const geoip = status.data?.geoip ?? false
 
   const set = (k: (typeof FILTER_KEYS)[number], v: string) => {
@@ -37,6 +50,18 @@ export default function Requests() {
     setParams(next)
   }
   const anyFilter = FILTER_KEYS.some((k) => params.get(k))
+  const pagerProps = requests.data && {
+    from: cursors.length * size + 1,
+    to: cursors.length * size + rows.length,
+    total: requests.data.total,
+    size,
+    sizes: [50, 100, 200, 500],
+    onSize: setSize,
+    onNewer: newest ? undefined : () => setCursors(cursors.slice(0, -1)),
+    onOlder: requests.data.next === null ? undefined : () => setCursors([...cursors, requests.data.next as number]),
+  }
+  const pager = pagerProps && <Pager {...pagerProps} />
+  const pagerTop = pagerProps && rows.length > 15 && <Pager {...pagerProps} top />
 
   return (
     <>
@@ -45,10 +70,18 @@ export default function Requests() {
           <h1>{t('requests.title')}</h1>
           <p>{t('requests.sub', { count: requests.data?.kept ?? 0 })}</p>
         </div>
-        <button className="btn" onClick={() => setLive(!live)} aria-pressed={live}>
-          {live ? <Pause size={16} aria-hidden /> : <Play size={16} aria-hidden />}
-          {live ? t('requests.pause') : t('requests.resume')}
-        </button>
+        <div className="row">
+          {newest && live && (
+            <span className="live small">
+              <span className="live-dot" aria-hidden />
+              {t('requests.live')}
+            </span>
+          )}
+          <button className="btn" onClick={() => setLive(!live)} aria-pressed={live} disabled={!newest}>
+            {live && newest ? <Pause size={16} aria-hidden /> : <Play size={16} aria-hidden />}
+            {live && newest ? t('requests.pause') : t('requests.resume')}
+          </button>
+        </div>
       </div>
 
       <form
@@ -121,6 +154,7 @@ export default function Requests() {
       {requests.isError && <Notice kind="error">{errorText(requests.error)}</Notice>}
 
       <section className="card" aria-label={t('requests.list')}>
+        {pagerTop}
         {requests.isPending ? (
           <Empty>{t('common.loading')}</Empty>
         ) : rows.length === 0 ? (
@@ -146,6 +180,7 @@ export default function Requests() {
             </table>
           </div>
         )}
+        {pager}
       </section>
     </>
   )

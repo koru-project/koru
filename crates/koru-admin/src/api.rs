@@ -531,6 +531,8 @@ pub struct RequestQuery {
     pub q: Option<String>,
     /// Only requests after this sequence number (`seq` of the newest one seen).
     pub after: Option<u64>,
+    /// Only requests before this sequence number: `next` of the previous page.
+    pub before: Option<u64>,
     /// 1 to 1000 (default 200).
     pub limit: Option<usize>,
 }
@@ -542,6 +544,10 @@ pub struct Requests {
     pub requests: Vec<Value>,
     /// How many requests are kept in memory.
     pub kept: usize,
+    /// How many of them match the filters.
+    pub total: usize,
+    /// Pass as `before` for the next (older) page; absent on the last page.
+    pub next: Option<u64>,
 }
 
 /// The latest requests koru handled, from memory: all of them, not only
@@ -554,7 +560,7 @@ async fn requests(State(s): State<S>, _: Authed, Query(q): Query<RequestQuery>) 
     let country = q.country.filter(|v| !v.is_empty()).map(|c| c.to_ascii_lowercase());
     let needle = q.q.filter(|v| !v.is_empty()).map(|v| v.to_ascii_lowercase());
     let status = q.status.filter(|v| !v.is_empty()).map(|v| v.to_ascii_lowercase());
-    let requests = s.handles.telemetry.recent(q.limit.unwrap_or(200).clamp(1, 1000), |r| {
+    let (requests, total, next) = s.handles.telemetry.recent_page(q.limit.unwrap_or(200).clamp(1, 1000), q.before, |r| {
         let code = r.get("status").and_then(Value::as_u64).unwrap_or(0);
         q.after.is_none_or(|after| r.get("seq").and_then(Value::as_u64).is_some_and(|seq| seq > after))
             && site.as_deref().is_none_or(|v| r.get("site").and_then(Value::as_str) == Some(v))
@@ -565,7 +571,7 @@ async fn requests(State(s): State<S>, _: Authed, Query(q): Query<RequestQuery>) 
             })
             && needle.as_deref().is_none_or(|v| ["target", "client", "host", "user_agent"].iter().any(|k| text(r, k).contains(v)))
     });
-    Ok(Json(Requests { requests, kept: crate::RECENT_REQUESTS }))
+    Ok(Json(Requests { requests, kept: crate::RECENT_REQUESTS, total, next }))
 }
 
 // ---------------------------------------------------------------- events
@@ -621,7 +627,12 @@ fn config_path(s: &S) -> Result<std::path::PathBuf, ApiError> {
 async fn config_get(State(s): State<S>, _: Authed) -> ApiResult<ConfigView> {
     let path = config_path(&s)?;
     let text = tokio::fs::read_to_string(&path).await.map_err(|e| internal(format!("cannot read {}: {e}", path.display())))?;
-    let writable = std::fs::OpenOptions::new().append(true).open(&path).is_ok();
+    // Saving replaces the file through a temporary one beside it, so the
+    // folder must be writable too.
+    let probe = path.with_file_name(format!(".{}.koru-probe", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    let folder = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    let writable = folder && std::fs::OpenOptions::new().append(true).open(&path).is_ok();
     Ok(Json(ConfigView { path: path.display().to_string(), version: configedit::version(&text), parsed: configedit::to_json(&text).unwrap_or(Value::Null), text, writable }))
 }
 
@@ -794,11 +805,13 @@ async fn users(State(s): State<S>, _: Authed) -> ApiResult<Vec<User>> {
 pub struct AuditQuery {
     /// 1 to 500 (default 100).
     pub limit: Option<u32>,
+    /// Only entries older than this one (the `id` of the last entry seen).
+    pub before: Option<i64>,
 }
 
 #[utoipa::path(get, path = "/api/v1/audit", tag = "users", params(AuditQuery), responses((status = 200, body = Vec<db::AuditEntry>)))]
 async fn audit(State(s): State<S>, _: Authed, Query(q): Query<AuditQuery>) -> ApiResult<Vec<db::AuditEntry>> {
-    db(&s, move |c| db::list_audit(c, q.limit.unwrap_or(100))).await.map(Json)
+    db(&s, move |c| db::list_audit(c, q.limit.unwrap_or(100), q.before)).await.map(Json)
 }
 
 #[derive(Deserialize, ToSchema)]

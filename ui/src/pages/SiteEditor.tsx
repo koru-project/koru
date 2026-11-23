@@ -43,6 +43,34 @@ function testOf(c: Condition): Test {
 
 const REDIRECT_STATUSES = [301, 302, 303, 307, 308]
 
+/** What a site does with a request: the three are alternatives. */
+export type Kind = 'proxy' | 'files' | 'redirect'
+const KINDS: Kind[] = ['proxy', 'files', 'redirect']
+type Tab = 'general' | 'inspection' | 'access' | 'https' | 'forwarding' | 'routes'
+
+export function kindOf(site: SiteConfig): Kind {
+  return site.redirect ? 'redirect' : site.root ? 'files' : 'proxy'
+}
+
+/** Drop what belongs to the kinds the site is not, so a field filled in
+ *  before changing one's mind does not end up in the file. */
+export function forKind(site: SiteConfig, kind: Kind): SiteConfig {
+  const out = { ...site }
+  if (kind !== 'proxy') {
+    for (const k of ['upstreams', 'health_check', 'upstream_tls_verify', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'request_headers'] as const) delete out[k]
+  }
+  if (kind !== 'files') {
+    for (const k of ['root', 'index', 'fallback'] as const) delete out[k]
+  }
+  if (kind !== 'redirect') {
+    delete out.redirect
+    delete out.redirect_status
+  } else {
+    delete out.route
+  }
+  return out
+}
+
 function tidyHeaders(headers: Headers | undefined): Headers | undefined {
   const entries = Object.entries(headers ?? {})
     .map(([name, value]) => [name.trim(), value.trim()])
@@ -237,6 +265,8 @@ export default function SiteEditor() {
   const [confirmDelete, setConfirmDelete] = useState(false)
   // Bumped when routes are moved or removed, so their inputs are rebuilt in place.
   const [routesEpoch, setRoutesEpoch] = useState(0)
+  const [tab, setTab] = useState<Tab>('general')
+  const [chosenKind, setKind] = useState<Kind | null>(null)
 
   useEffect(() => {
     if (original && draft === null) setDraft(structuredClone(original))
@@ -249,7 +279,7 @@ export default function SiteEditor() {
   const save = useMutation({
     mutationFn: () => {
       if (!draft || !config.data) throw new Error('not loaded')
-      const site = tidy(draft)
+      const site = tidy(forKind(draft, chosenKind ?? kindOf(draft)))
       return isNew ? api.addSite(site, config.data.version, note || undefined) : api.saveSite(index, site, config.data.version, note || undefined)
     },
     onSuccess: (saved) => {
@@ -281,6 +311,14 @@ export default function SiteEditor() {
 
   const ro = !config.data.writable
   const geoip = status.data?.geoip ?? false
+  const kind = chosenKind ?? kindOf(draft)
+  const tabs: { key: Tab; label: string; count: number }[] = [
+    { key: 'general', label: t('site.basics'), count: 0 },
+    { key: 'inspection', label: t('site.inspection'), count: (draft.rule?.length ?? 0) + (draft.exclude?.length ?? 0) },
+    { key: 'access', label: t('site.access'), count: 0 },
+    { key: 'https', label: t('site.tls'), count: 0 },
+    ...(kind === 'redirect' ? [] : [{ key: 'forwarding' as Tab, label: t('site.forwarding'), count: 0 }, { key: 'routes' as Tab, label: t('site.routes'), count: draft.route?.length ?? 0 }]),
+  ]
   const set = (patch: Partial<SiteConfig>) => setDraft({ ...draft, ...patch })
   const rules = draft.rule ?? []
   const setRules = (r: Rule[]) => set({ rule: r })
@@ -315,23 +353,22 @@ export default function SiteEditor() {
       </div>
       {ro && <Notice kind="warning">{t('config.readOnly')}</Notice>}
 
-      <fieldset disabled={ro} style={{ border: 0, padding: 0, margin: 0 }} className="stack">
-        <Section title={t('site.basics')}>
+      <fieldset disabled={ro} style={{ border: 0, padding: 0, margin: 0 }}>
+        <div className="tabs" role="tablist" aria-label={t('site.sections')}>
+          {tabs.map((x) => (
+            <button key={x.key} type="button" role="tab" id={`${id}-tab-${x.key}`} aria-selected={tab === x.key} aria-controls={`${id}-panel-${x.key}`} className="tab" onClick={() => setTab(x.key)}>
+              {x.label}
+              {x.count > 0 && <span className="tab-count">{x.count}</span>}
+            </button>
+          ))}
+        </div>
+
+        <div role="tabpanel" id={`${id}-panel-general`} aria-labelledby={`${id}-tab-general`} hidden={tab !== 'general'} className="stack">
+        <Section title={t('site.basics')} sub={t('site.basicsSub')}>
           <div className="grid-2">
             <Field label={t('sites.hosts')} htmlFor={`${id}-hosts`} hint={t('site.hostsHint')}>
               <LinesInput id={`${id}-hosts`} value={draft.hosts ?? []} onChange={(v) => set({ hosts: v })} placeholder="example.com" />
             </Field>
-            <Field label={t('sites.upstreams')} htmlFor={`${id}-up`} hint={t('site.upstreamsHint')}>
-              <LinesInput id={`${id}-up`} value={draft.upstreams ?? []} onChange={(v) => set({ upstreams: v })} placeholder="http://127.0.0.1:3000" />
-            </Field>
-            <Field label={t('site.root')} htmlFor={`${id}-root`} hint={t('site.rootHint')}>
-              <input id={`${id}-root`} type="text" className="mono" placeholder="/var/www/site" value={draft.root ?? ''} onChange={(e) => set({ root: e.target.value })} />
-            </Field>
-            {draft.root && (
-              <Field label={t('site.fallback')} htmlFor={`${id}-fb`} hint={t('site.fallbackHint')}>
-                <input id={`${id}-fb`} type="text" className="mono" placeholder="/index.html" value={draft.fallback ?? ''} onChange={(e) => set({ fallback: e.target.value })} />
-              </Field>
-            )}
             <Field label={t('sites.mode')} htmlFor={`${id}-mode`} hint={t(`site.modeHint_${draft.mode ?? 'detect'}`)}>
               <select id={`${id}-mode`} value={draft.mode ?? 'detect'} onChange={(e) => set({ mode: e.target.value as SiteConfig['mode'] })}>
                 {(['off', 'detect', 'block'] as const).map((m) => (
@@ -341,6 +378,58 @@ export default function SiteEditor() {
                 ))}
               </select>
             </Field>
+          </div>
+          <fieldset className="choice" disabled={ro}>
+            <legend>{t('site.kind')}</legend>
+            {KINDS.map((k) => (
+              <label key={k} className={`choice-card${kind === k ? ' selected' : ''}`}>
+                <input type="radio" name={`${id}-kind`} checked={kind === k} onChange={() => setKind(k)} />
+                <span>
+                  <strong>{t(`site.kind_${k}`)}</strong>
+                  <span className="small muted">{t(`site.kind_${k}_hint`)}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <div className="grid-2">
+            {kind === 'proxy' && (
+            <Field label={t('sites.upstreams')} htmlFor={`${id}-up`} hint={t('site.upstreamsHint')}>
+              <LinesInput id={`${id}-up`} value={draft.upstreams ?? []} onChange={(v) => set({ upstreams: v })} placeholder="http://127.0.0.1:3000" />
+            </Field>
+            )}
+            {kind === 'files' && (
+              <>
+            <Field label={t('site.root')} htmlFor={`${id}-root`} hint={t('site.rootHint')}>
+              <input id={`${id}-root`} type="text" className="mono" placeholder="/var/www/site" value={draft.root ?? ''} onChange={(e) => set({ root: e.target.value })} />
+            </Field>
+              <Field label={t('site.fallback')} htmlFor={`${id}-fb`} hint={t('site.fallbackHint')}>
+                <input id={`${id}-fb`} type="text" className="mono" placeholder="/index.html" value={draft.fallback ?? ''} onChange={(e) => set({ fallback: e.target.value })} />
+              </Field>
+              </>
+            )}
+            {kind === 'redirect' && (
+              <>
+            <Field label={t('site.redirect')} htmlFor={`${id}-rd`} hint={t('site.redirectHint')}>
+              <input id={`${id}-rd`} type="text" className="mono" placeholder="https://example.com{uri}" value={draft.redirect ?? ''} onChange={(e) => set({ redirect: e.target.value })} />
+            </Field>
+              <Field label={t('site.redirectStatus')} htmlFor={`${id}-rs`}>
+                <select id={`${id}-rs`} value={draft.redirect_status ?? 302} onChange={(e) => set({ redirect_status: Number(e.target.value) })}>
+                  {REDIRECT_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {t(`site.status_${s}`)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              </>
+            )}
+          </div>
+        </Section>
+        </div>
+
+        <div role="tabpanel" id={`${id}-panel-inspection`} aria-labelledby={`${id}-tab-inspection`} hidden={tab !== 'inspection'} className="stack">
+        <Section title={t('site.inspection')} sub={t('site.inspectionSub')}>
+          <div className="grid-2">
             <Field label={t('site.threshold')} htmlFor={`${id}-th`} hint={t('site.thresholdHint')}>
               <NumberInput id={`${id}-th`} min={1} placeholder="5" value={draft.threshold} onChange={(v) => set({ threshold: v })} />
             </Field>
@@ -354,309 +443,6 @@ export default function SiteEditor() {
               </select>
             </Field>
           </div>
-        </Section>
-
-        <Section title={t('site.forwarding')} sub={t('site.forwardingSub')}>
-          <div className="grid-2">
-            <Field label={t('site.connectTimeout')} htmlFor={`${id}-ct`}>
-              <NumberInput id={`${id}-ct`} min={1} placeholder="5" value={draft.connect_timeout_secs} onChange={(v) => set({ connect_timeout_secs: v })} />
-            </Field>
-            <Field label={t('site.readTimeout')} htmlFor={`${id}-rt`} hint={t('site.readTimeoutHint')}>
-              <NumberInput id={`${id}-rt`} min={0} value={draft.read_timeout_secs} onChange={(v) => set({ read_timeout_secs: v })} />
-            </Field>
-            <Field label={t('site.writeTimeout')} htmlFor={`${id}-wt`}>
-              <NumberInput id={`${id}-wt`} min={0} value={draft.write_timeout_secs} onChange={(v) => set({ write_timeout_secs: v })} />
-            </Field>
-            <Field label={t('site.maxBody')} htmlFor={`${id}-mb`} hint={t('site.maxBodyHint')}>
-              <input id={`${id}-mb`} type="text" placeholder="10MB" value={draft.max_body_size ?? ''} onChange={(e) => set({ max_body_size: e.target.value })} />
-            </Field>
-            <Field label={t('site.requestHeaders')} htmlFor={`${id}-qh`} hint={t('site.headersHint')}>
-              <HeadersInput id={`${id}-qh`} value={draft.request_headers} onChange={(v) => set({ request_headers: v })} placeholder="X-Env: production" />
-            </Field>
-            <Field label={t('site.responseHeaders')} htmlFor={`${id}-sh`} hint={t('site.headersHint')}>
-              <HeadersInput id={`${id}-sh`} value={draft.response_headers} onChange={(v) => set({ response_headers: v })} placeholder={'Strict-Transport-Security: max-age=31536000\nServer:'} />
-            </Field>
-            <Field label={t('site.redirect')} htmlFor={`${id}-rd`} hint={t('site.redirectHint')}>
-              <input id={`${id}-rd`} type="text" className="mono" placeholder="https://example.com{uri}" value={draft.redirect ?? ''} onChange={(e) => set({ redirect: e.target.value })} />
-            </Field>
-            {draft.redirect && (
-              <Field label={t('site.redirectStatus')} htmlFor={`${id}-rs`}>
-                <select id={`${id}-rs`} value={draft.redirect_status ?? 302} onChange={(e) => set({ redirect_status: Number(e.target.value) })}>
-                  {REDIRECT_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {t(`site.status_${s}`)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
-          </div>
-          <div className="grid-2" style={{ marginTop: 12 }}>
-            <Field label={t('site.errorPages')} htmlFor={`${id}-ep`} hint={t('site.errorPagesHint')}>
-              <HeadersInput id={`${id}-ep`} value={draft.error_pages} onChange={(v) => set({ error_pages: v })} placeholder={'403: /etc/koru/pages/blocked.html\n502: /etc/koru/pages/down.html'} />
-            </Field>
-          </div>
-          <label className="check" style={{ marginTop: 12 }}>
-            <input type="checkbox" checked={draft.compress ?? false} onChange={(e) => set({ compress: e.target.checked || undefined })} />
-            {t('site.compress')}
-          </label>
-          <label className="check" style={{ marginTop: 12 }}>
-            <input type="checkbox" checked={draft.upstream_tls_verify === false} onChange={(e) => set({ upstream_tls_verify: e.target.checked ? false : undefined })} />
-            {t('site.upstreamNoVerify')}
-          </label>
-          <AuthEditor id={`${id}-auth`} value={draft.basic_auth} onChange={(v) => set({ basic_auth: v })} />
-          <label className="check" style={{ marginTop: 12 }}>
-            <input type="checkbox" checked={!!draft.forward_auth} onChange={(e) => set({ forward_auth: e.target.checked ? { url: '' } : undefined })} />
-            {t('site.forwardAuth')}
-          </label>
-          {draft.forward_auth && (
-            <div className="grid-2">
-              <Field label={t('site.gateUrl')} htmlFor={`${id}-gu`} hint={t('site.gateUrlHint')}>
-                <input id={`${id}-gu`} type="text" className="mono" placeholder="http://auth:9091/check" value={draft.forward_auth.url} onChange={(e) => set({ forward_auth: { ...draft.forward_auth!, url: e.target.value } })} />
-              </Field>
-              <Field label={t('site.gateHeaders')} htmlFor={`${id}-gh`} hint={t('site.gateHeadersHint')}>
-                <LinesInput id={`${id}-gh`} value={draft.forward_auth.copy_headers ?? []} onChange={(v) => set({ forward_auth: { ...draft.forward_auth!, copy_headers: v } })} placeholder={'Remote-User\nRemote-Groups'} />
-              </Field>
-              <Field label={t('site.gateTimeout')} htmlFor={`${id}-gt`}>
-                <NumberInput id={`${id}-gt`} min={1} placeholder="5" value={draft.forward_auth.timeout_secs} onChange={(v) => set({ forward_auth: { ...draft.forward_auth!, timeout_secs: v } })} />
-              </Field>
-            </div>
-          )}
-          <label className="check" style={{ marginTop: 12 }}>
-            <input type="checkbox" checked={!!check} onChange={(e) => set({ health_check: e.target.checked ? { path: '/' } : undefined })} />
-            {t('site.healthCheck')}
-          </label>
-          {check && (
-            <div className="grid-2">
-              <Field label={t('site.hcPath')} htmlFor={`${id}-hp`} hint={t('site.hcPathHint')}>
-                <input id={`${id}-hp`} type="text" className="mono" placeholder="/healthz" value={check.path} onChange={(e) => set({ health_check: { ...check, path: e.target.value } })} />
-              </Field>
-              <Field label={t('site.hcInterval')} htmlFor={`${id}-hi`}>
-                <NumberInput id={`${id}-hi`} min={1} placeholder="10" value={check.interval_secs} onChange={(v) => set({ health_check: { ...check, interval_secs: v } })} />
-              </Field>
-              <Field label={t('site.hcTimeout')} htmlFor={`${id}-ht`}>
-                <NumberInput id={`${id}-ht`} min={1} placeholder="3" value={check.timeout_secs} onChange={(v) => set({ health_check: { ...check, timeout_secs: v } })} />
-              </Field>
-              <Field label={t('site.hcUnhealthyAfter')} htmlFor={`${id}-hu`}>
-                <NumberInput id={`${id}-hu`} min={1} placeholder="2" value={check.unhealthy_after} onChange={(v) => set({ health_check: { ...check, unhealthy_after: v } })} />
-              </Field>
-              <Field label={t('site.hcHealthyAfter')} htmlFor={`${id}-hh`}>
-                <NumberInput id={`${id}-hh`} min={1} placeholder="1" value={check.healthy_after} onChange={(v) => set({ health_check: { ...check, healthy_after: v } })} />
-              </Field>
-            </div>
-          )}
-        </Section>
-
-        <Section title={t('site.routes')} sub={t('site.routesSub')}>
-          <div className="list-editor">
-            {routes.map((r, i) => {
-              const upd = (patch: Partial<Route>) => setRoutes(routes.map((x, j) => (j === i ? { ...x, ...patch } : x)))
-              const rid = `${id}-rt${i}`
-              return (
-                <div className="list-item" key={`${routesEpoch}-${i}`}>
-                  <div className="list-item-head">
-                    <strong>{t('site.routeN', { n: i + 1 })}</strong>
-                    <span className="spacer" />
-                    <button type="button" className="btn ghost icon-btn" aria-label={t('common.moveUp')} disabled={i === 0} onClick={() => setRoutes(move(routes, i, -1), true)}>
-                      <ArrowUp size={16} aria-hidden />
-                    </button>
-                    <button type="button" className="btn ghost icon-btn" aria-label={t('common.moveDown')} disabled={i === routes.length - 1} onClick={() => setRoutes(move(routes, i, 1), true)}>
-                      <ArrowDown size={16} aria-hidden />
-                    </button>
-                    <button
-                      type="button"
-                      className="btn ghost icon-btn"
-                      aria-label={t('common.remove')}
-                      onClick={() =>
-                        setRoutes(
-                          routes.filter((_, j) => j !== i),
-                          true,
-                        )
-                      }
-                    >
-                      <Trash2 size={16} aria-hidden />
-                    </button>
-                  </div>
-                  <div className="grid-2">
-                    <Field label={t('site.routePath')} htmlFor={`${rid}-p`} hint={t('site.routePathHint')}>
-                      <input id={`${rid}-p`} type="text" className="mono" placeholder="/api/*" value={r.path} onChange={(e) => upd({ path: e.target.value })} />
-                    </Field>
-                    <Field label={t('site.routeMode')} htmlFor={`${rid}-mo`} hint={t('site.routeModeHint')}>
-                      <select id={`${rid}-mo`} value={r.mode ?? ''} onChange={(e) => upd({ mode: (e.target.value || undefined) as Route['mode'] })}>
-                        <option value="">{t('site.routeModeSite', { mode: t(`mode.${draft.mode ?? 'detect'}`) })}</option>
-                        {(['off', 'detect', 'block'] as const).map((m) => (
-                          <option key={m} value={m}>
-                            {t(`mode.${m}`)}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                    <Field label={t('site.routeRedirect')} htmlFor={`${rid}-rd`} hint={t('site.routeRedirectHint')}>
-                      <input id={`${rid}-rd`} type="text" className="mono" placeholder="/new{path}" value={r.redirect ?? ''} onChange={(e) => upd({ redirect: e.target.value })} />
-                    </Field>
-                    {r.redirect ? (
-                      <Field label={t('site.redirectStatus')} htmlFor={`${rid}-rs`}>
-                        <select id={`${rid}-rs`} value={r.redirect_status ?? 302} onChange={(e) => upd({ redirect_status: Number(e.target.value) })}>
-                          {REDIRECT_STATUSES.map((s) => (
-                            <option key={s} value={s}>
-                              {t(`site.status_${s}`)}
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
-                    ) : (
-                      <>
-                        <Field label={t('sites.upstreams')} htmlFor={`${rid}-u`} hint={t('site.routeUpstreamsHint')}>
-                          <LinesInput id={`${rid}-u`} rows={2} value={r.upstreams ?? []} onChange={(v) => upd({ upstreams: v })} placeholder="http://127.0.0.1:4000" />
-                        </Field>
-                        <Field label={t('site.root')} htmlFor={`${rid}-root`} hint={t('site.routeRootHint')}>
-                          <input id={`${rid}-root`} type="text" className="mono" placeholder="/var/www/assets" value={r.root ?? ''} onChange={(e) => upd({ root: e.target.value })} />
-                        </Field>
-                        {r.root && (
-                          <Field label={t('site.fallback')} htmlFor={`${rid}-fb`} hint={t('site.fallbackHint')}>
-                            <input id={`${rid}-fb`} type="text" className="mono" placeholder="/index.html" value={r.fallback ?? ''} onChange={(e) => upd({ fallback: e.target.value })} />
-                          </Field>
-                        )}
-                        <Field label={t('site.stripPrefix')} htmlFor={`${rid}-sp`} hint={t('site.stripPrefixHint')}>
-                          <input id={`${rid}-sp`} type="text" className="mono" placeholder="/api" value={r.strip_prefix ?? ''} onChange={(e) => upd({ strip_prefix: e.target.value })} />
-                        </Field>
-                        <Field label={t('site.rewrite')} htmlFor={`${rid}-rw`} hint={t('site.rewriteHint')}>
-                          <input id={`${rid}-rw`} type="text" className="mono" placeholder="/v2{path}" value={r.rewrite ?? ''} onChange={(e) => upd({ rewrite: e.target.value })} />
-                        </Field>
-                        <Field label={t('site.requestHeaders')} htmlFor={`${rid}-qh`} hint={t('site.headersHint')}>
-                          <HeadersInput id={`${rid}-qh`} value={r.request_headers} onChange={(v) => upd({ request_headers: v })} />
-                        </Field>
-                        <Field label={t('site.responseHeaders')} htmlFor={`${rid}-sh`} hint={t('site.headersHint')}>
-                          <HeadersInput id={`${rid}-sh`} value={r.response_headers} onChange={(v) => upd({ response_headers: v })} />
-                        </Field>
-                      </>
-                    )}
-                  </div>
-                  {!r.redirect && <AuthEditor id={`${rid}-auth`} value={r.basic_auth} onChange={(v) => upd({ basic_auth: v })} />}
-                  {!r.redirect && (draft.forward_auth || r.forward_auth !== undefined) && (
-                    <label className="check" style={{ marginTop: 12 }}>
-                      <input type="checkbox" disabled={typeof r.forward_auth === 'object'} checked={r.forward_auth === false} onChange={(e) => upd({ forward_auth: e.target.checked ? false : undefined })} />
-                      {typeof r.forward_auth === 'object' ? t('site.gateOwn') : t('site.gateSkip')}
-                    </label>
-                  )}
-                </div>
-              )
-            })}
-            <div>
-              <button type="button" className="btn" onClick={() => setRoutes([...routes, { path: '' }])}>
-                <Plus size={16} aria-hidden />
-                {t('site.addRoute')}
-              </button>
-            </div>
-          </div>
-        </Section>
-
-        <Section title={t('site.tls')} sub={t('site.tlsSub')}>
-          <div className="grid-2">
-            <Field label={t('site.certificate')} htmlFor={`${id}-tls`}>
-              <select
-                id={`${id}-tls`}
-                value={tlsKind}
-                onChange={(e) => {
-                  const v = e.target.value
-                  set({ tls: v === 'none' ? undefined : v === 'acme' ? 'acme' : { cert: '', key: '' } })
-                }}
-              >
-                <option value="none">{t('sites.tlsNone')}</option>
-                <option value="acme">{t('sites.tlsAcme')}</option>
-                <option value="files">{t('sites.tlsFiles')}</option>
-              </select>
-            </Field>
-            {typeof draft.tls === 'object' && (
-              <>
-                <Field label={t('site.certFile')} htmlFor={`${id}-cert`}>
-                  <input id={`${id}-cert`} type="text" className="mono" value={draft.tls.cert} onChange={(e) => set({ tls: { cert: e.target.value, key: (draft.tls as { key: string }).key } })} />
-                </Field>
-                <Field label={t('site.keyFile')} htmlFor={`${id}-key`}>
-                  <input id={`${id}-key`} type="text" className="mono" value={draft.tls.key} onChange={(e) => set({ tls: { cert: (draft.tls as { cert: string }).cert, key: e.target.value } })} />
-                </Field>
-              </>
-            )}
-          </div>
-          {tlsKind === 'acme' && <p className="small muted">{t('site.acmeHint')}</p>}
-          {tlsKind !== 'none' && (
-            <div className="grid-2" style={{ marginTop: 12 }}>
-              <Field label={t('site.clientCa')} htmlFor={`${id}-cca`} hint={t('site.clientCaHint')}>
-                <input
-                  id={`${id}-cca`}
-                  type="text"
-                  className="mono"
-                  list={`${id}-cas`}
-                  placeholder="/etc/koru/staff-ca.pem"
-                  value={draft.client_ca ?? ''}
-                  onChange={(e) => {
-                    // A koru authority brings its revocation list along.
-                    const managed = authorities.data?.find((a) => a.ca_file === e.target.value)
-                    const crl = managed && !(draft.client_crl ?? []).includes(managed.crl_file) ? [...clean(draft.client_crl), managed.crl_file] : draft.client_crl
-                    set({ client_ca: e.target.value, client_crl: crl })
-                  }}
-                />
-                <datalist id={`${id}-cas`}>
-                  {authorities.data?.map((a) => (
-                    <option key={a.dir} value={a.ca_file}>
-                      {a.name}
-                    </option>
-                  ))}
-                </datalist>
-              </Field>
-              {draft.client_ca && (
-                <Field label={t('site.clientCrl')} htmlFor={`${id}-crl`} hint={t('site.clientCrlHint')}>
-                  <LinesInput id={`${id}-crl`} rows={2} value={draft.client_crl ?? []} onChange={(v) => set({ client_crl: v })} />
-                </Field>
-              )}
-            </div>
-          )}
-          <label className="check">
-            <input type="checkbox" checked={draft.https_redirect ?? false} onChange={(e) => set({ https_redirect: e.target.checked || undefined })} />
-            {t('site.httpsRedirect')}
-          </label>
-        </Section>
-
-        <Section title={t('site.access')} sub={t('site.accessSub')}>
-          <div className="grid-2">
-            <Field label={t('site.methods')} htmlFor={`${id}-m`} hint={t('site.methodsHint')}>
-              <LinesInput id={`${id}-m`} value={draft.allowed_methods ?? []} onChange={(v) => set({ allowed_methods: v })} placeholder={'GET\nPOST'} />
-            </Field>
-            <Field label={t('site.ipDeny')} htmlFor={`${id}-deny`} hint={t('site.ipHint')}>
-              <LinesInput id={`${id}-deny`} value={draft.ip_deny ?? []} onChange={(v) => set({ ip_deny: v })} placeholder="203.0.113.0/24" />
-            </Field>
-            <Field label={t('site.ipAllow')} htmlFor={`${id}-allow`} hint={t('site.ipAllowHint')}>
-              <LinesInput id={`${id}-allow`} value={draft.ip_allow ?? []} onChange={(v) => set({ ip_allow: v })} />
-            </Field>
-            <Field label={t('site.ipTrust')} htmlFor={`${id}-trust`} hint={t('site.ipTrustHint')}>
-              <LinesInput id={`${id}-trust`} value={draft.ip_trust ?? []} onChange={(v) => set({ ip_trust: v })} />
-            </Field>
-            {(geoip || draft.country_deny?.length || draft.country_allow?.length) && (
-              <>
-                <Field label={t('site.countryDeny')} htmlFor={`${id}-cd`} hint={t('site.countryHint')}>
-                  <LinesInput id={`${id}-cd`} value={draft.country_deny ?? []} onChange={(v) => set({ country_deny: v })} placeholder="RU" />
-                </Field>
-                <Field label={t('site.countryAllow')} htmlFor={`${id}-ca`} hint={t('site.countryAllowHint')}>
-                  <LinesInput id={`${id}-ca`} value={draft.country_allow ?? []} onChange={(v) => set({ country_allow: v })} />
-                </Field>
-              </>
-            )}
-          </div>
-          {!geoip && <p className="small muted">{t('site.countryNeedsDb')}</p>}
-          <label className="check" style={{ marginTop: 12 }}>
-            <input type="checkbox" checked={!!draft.rate_limit} onChange={(e) => set({ rate_limit: e.target.checked ? { requests: 300, window_secs: 60 } : undefined })} />
-            {t('site.rateLimit')}
-          </label>
-          {draft.rate_limit && (
-            <div className="grid-2">
-              <Field label={t('site.rlRequests')} htmlFor={`${id}-rlr`}>
-                <NumberInput id={`${id}-rlr`} min={1} value={draft.rate_limit.requests} onChange={(v) => set({ rate_limit: { ...draft.rate_limit!, requests: v ?? 0 } })} />
-              </Field>
-              <Field label={t('site.rlWindow')} htmlFor={`${id}-rlw`}>
-                <NumberInput id={`${id}-rlw`} min={1} value={draft.rate_limit.window_secs} onChange={(v) => set({ rate_limit: { ...draft.rate_limit!, window_secs: v ?? 0 } })} />
-              </Field>
-            </div>
-          )}
         </Section>
 
         <Section title={t('site.body')} sub={t('site.bodySub')}>
@@ -834,6 +620,313 @@ export default function SiteEditor() {
             </div>
           </div>
         </Section>
+        </div>
+
+        <div role="tabpanel" id={`${id}-panel-access`} aria-labelledby={`${id}-tab-access`} hidden={tab !== 'access'} className="stack">
+        <Section title={t('site.access')} sub={t('site.accessSub')}>
+          <div className="grid-2">
+            <Field label={t('site.methods')} htmlFor={`${id}-m`} hint={t('site.methodsHint')}>
+              <LinesInput id={`${id}-m`} value={draft.allowed_methods ?? []} onChange={(v) => set({ allowed_methods: v })} placeholder={'GET\nPOST'} />
+            </Field>
+            <Field label={t('site.ipDeny')} htmlFor={`${id}-deny`} hint={t('site.ipHint')}>
+              <LinesInput id={`${id}-deny`} value={draft.ip_deny ?? []} onChange={(v) => set({ ip_deny: v })} placeholder="203.0.113.0/24" />
+            </Field>
+            <Field label={t('site.ipAllow')} htmlFor={`${id}-allow`} hint={t('site.ipAllowHint')}>
+              <LinesInput id={`${id}-allow`} value={draft.ip_allow ?? []} onChange={(v) => set({ ip_allow: v })} />
+            </Field>
+            <Field label={t('site.ipTrust')} htmlFor={`${id}-trust`} hint={t('site.ipTrustHint')}>
+              <LinesInput id={`${id}-trust`} value={draft.ip_trust ?? []} onChange={(v) => set({ ip_trust: v })} />
+            </Field>
+            {(geoip || draft.country_deny?.length || draft.country_allow?.length) && (
+              <>
+                <Field label={t('site.countryDeny')} htmlFor={`${id}-cd`} hint={t('site.countryHint')}>
+                  <LinesInput id={`${id}-cd`} value={draft.country_deny ?? []} onChange={(v) => set({ country_deny: v })} placeholder="RU" />
+                </Field>
+                <Field label={t('site.countryAllow')} htmlFor={`${id}-ca`} hint={t('site.countryAllowHint')}>
+                  <LinesInput id={`${id}-ca`} value={draft.country_allow ?? []} onChange={(v) => set({ country_allow: v })} />
+                </Field>
+              </>
+            )}
+          </div>
+          {!geoip && <p className="small muted">{t('site.countryNeedsDb')}</p>}
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={!!draft.rate_limit} onChange={(e) => set({ rate_limit: e.target.checked ? { requests: 300, window_secs: 60 } : undefined })} />
+            {t('site.rateLimit')}
+          </label>
+          {draft.rate_limit && (
+            <div className="grid-2">
+              <Field label={t('site.rlRequests')} htmlFor={`${id}-rlr`}>
+                <NumberInput id={`${id}-rlr`} min={1} value={draft.rate_limit.requests} onChange={(v) => set({ rate_limit: { ...draft.rate_limit!, requests: v ?? 0 } })} />
+              </Field>
+              <Field label={t('site.rlWindow')} htmlFor={`${id}-rlw`}>
+                <NumberInput id={`${id}-rlw`} min={1} value={draft.rate_limit.window_secs} onChange={(v) => set({ rate_limit: { ...draft.rate_limit!, window_secs: v ?? 0 } })} />
+              </Field>
+            </div>
+          )}
+        </Section>
+
+        <Section title={t('site.signIn')} sub={t('site.signInSub')}>
+          <AuthEditor id={`${id}-auth`} value={draft.basic_auth} onChange={(v) => set({ basic_auth: v })} />
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={!!draft.forward_auth} onChange={(e) => set({ forward_auth: e.target.checked ? { url: '' } : undefined })} />
+            {t('site.forwardAuth')}
+          </label>
+          {draft.forward_auth && (
+            <div className="grid-2">
+              <Field label={t('site.gateUrl')} htmlFor={`${id}-gu`} hint={t('site.gateUrlHint')}>
+                <input id={`${id}-gu`} type="text" className="mono" placeholder="http://auth:9091/check" value={draft.forward_auth.url} onChange={(e) => set({ forward_auth: { ...draft.forward_auth!, url: e.target.value } })} />
+              </Field>
+              <Field label={t('site.gateHeaders')} htmlFor={`${id}-gh`} hint={t('site.gateHeadersHint')}>
+                <LinesInput id={`${id}-gh`} value={draft.forward_auth.copy_headers ?? []} onChange={(v) => set({ forward_auth: { ...draft.forward_auth!, copy_headers: v } })} placeholder={'Remote-User\nRemote-Groups'} />
+              </Field>
+              <Field label={t('site.gateTimeout')} htmlFor={`${id}-gt`}>
+                <NumberInput id={`${id}-gt`} min={1} placeholder="5" value={draft.forward_auth.timeout_secs} onChange={(v) => set({ forward_auth: { ...draft.forward_auth!, timeout_secs: v } })} />
+              </Field>
+            </div>
+          )}
+        </Section>
+        </div>
+
+        <div role="tabpanel" id={`${id}-panel-https`} aria-labelledby={`${id}-tab-https`} hidden={tab !== 'https'} className="stack">
+        <Section title={t('site.tls')} sub={t('site.tlsSub')}>
+          <div className="grid-2">
+            <Field label={t('site.certificate')} htmlFor={`${id}-tls`}>
+              <select
+                id={`${id}-tls`}
+                value={tlsKind}
+                onChange={(e) => {
+                  const v = e.target.value
+                  set({ tls: v === 'none' ? undefined : v === 'acme' ? 'acme' : { cert: '', key: '' } })
+                }}
+              >
+                <option value="none">{t('sites.tlsNone')}</option>
+                <option value="acme">{t('sites.tlsAcme')}</option>
+                <option value="files">{t('sites.tlsFiles')}</option>
+              </select>
+            </Field>
+            {typeof draft.tls === 'object' && (
+              <>
+                <Field label={t('site.certFile')} htmlFor={`${id}-cert`}>
+                  <input id={`${id}-cert`} type="text" className="mono" value={draft.tls.cert} onChange={(e) => set({ tls: { cert: e.target.value, key: (draft.tls as { key: string }).key } })} />
+                </Field>
+                <Field label={t('site.keyFile')} htmlFor={`${id}-key`}>
+                  <input id={`${id}-key`} type="text" className="mono" value={draft.tls.key} onChange={(e) => set({ tls: { cert: (draft.tls as { cert: string }).cert, key: e.target.value } })} />
+                </Field>
+              </>
+            )}
+          </div>
+          {tlsKind === 'acme' && <p className="small muted">{t('site.acmeHint')}</p>}
+          {tlsKind !== 'none' && (
+            <div className="grid-2" style={{ marginTop: 12 }}>
+              <Field label={t('site.clientCa')} htmlFor={`${id}-cca`} hint={t('site.clientCaHint')}>
+                <input
+                  id={`${id}-cca`}
+                  type="text"
+                  className="mono"
+                  list={`${id}-cas`}
+                  placeholder="/etc/koru/staff-ca.pem"
+                  value={draft.client_ca ?? ''}
+                  onChange={(e) => {
+                    // A koru authority brings its revocation list along.
+                    const managed = authorities.data?.find((a) => a.ca_file === e.target.value)
+                    const crl = managed && !(draft.client_crl ?? []).includes(managed.crl_file) ? [...clean(draft.client_crl), managed.crl_file] : draft.client_crl
+                    set({ client_ca: e.target.value, client_crl: crl })
+                  }}
+                />
+                <datalist id={`${id}-cas`}>
+                  {authorities.data?.map((a) => (
+                    <option key={a.dir} value={a.ca_file}>
+                      {a.name}
+                    </option>
+                  ))}
+                </datalist>
+              </Field>
+              {draft.client_ca && (
+                <Field label={t('site.clientCrl')} htmlFor={`${id}-crl`} hint={t('site.clientCrlHint')}>
+                  <LinesInput id={`${id}-crl`} rows={2} value={draft.client_crl ?? []} onChange={(v) => set({ client_crl: v })} />
+                </Field>
+              )}
+            </div>
+          )}
+          <label className="check">
+            <input type="checkbox" checked={draft.https_redirect ?? false} onChange={(e) => set({ https_redirect: e.target.checked || undefined })} />
+            {t('site.httpsRedirect')}
+          </label>
+        </Section>
+        </div>
+
+        <div role="tabpanel" id={`${id}-panel-forwarding`} aria-labelledby={`${id}-tab-forwarding`} hidden={tab !== 'forwarding'} className="stack">
+        <Section title={t('site.forwarding')} sub={t('site.forwardingSub')}>
+          <div className="grid-2">
+            {kind === 'proxy' && (
+              <>
+            <Field label={t('site.connectTimeout')} htmlFor={`${id}-ct`}>
+              <NumberInput id={`${id}-ct`} min={1} placeholder="5" value={draft.connect_timeout_secs} onChange={(v) => set({ connect_timeout_secs: v })} />
+            </Field>
+            <Field label={t('site.readTimeout')} htmlFor={`${id}-rt`} hint={t('site.readTimeoutHint')}>
+              <NumberInput id={`${id}-rt`} min={0} value={draft.read_timeout_secs} onChange={(v) => set({ read_timeout_secs: v })} />
+            </Field>
+            <Field label={t('site.writeTimeout')} htmlFor={`${id}-wt`}>
+              <NumberInput id={`${id}-wt`} min={0} value={draft.write_timeout_secs} onChange={(v) => set({ write_timeout_secs: v })} />
+            </Field>
+            <Field label={t('site.maxBody')} htmlFor={`${id}-mb`} hint={t('site.maxBodyHint')}>
+              <input id={`${id}-mb`} type="text" placeholder="10MB" value={draft.max_body_size ?? ''} onChange={(e) => set({ max_body_size: e.target.value })} />
+            </Field>
+            <Field label={t('site.requestHeaders')} htmlFor={`${id}-qh`} hint={t('site.headersHint')}>
+              <HeadersInput id={`${id}-qh`} value={draft.request_headers} onChange={(v) => set({ request_headers: v })} placeholder="X-Env: production" />
+            </Field>
+              </>
+            )}
+            <Field label={t('site.responseHeaders')} htmlFor={`${id}-sh`} hint={t('site.headersHint')}>
+              <HeadersInput id={`${id}-sh`} value={draft.response_headers} onChange={(v) => set({ response_headers: v })} placeholder={'Strict-Transport-Security: max-age=31536000\nServer:'} />
+            </Field>
+            <Field label={t('site.errorPages')} htmlFor={`${id}-ep`} hint={t('site.errorPagesHint')}>
+              <HeadersInput id={`${id}-ep`} value={draft.error_pages} onChange={(v) => set({ error_pages: v })} placeholder={'403: /etc/koru/pages/blocked.html\n502: /etc/koru/pages/down.html'} />
+            </Field>
+          </div>
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={draft.compress ?? false} onChange={(e) => set({ compress: e.target.checked || undefined })} />
+            {t('site.compress')}
+          </label>
+          {kind === 'proxy' && (
+            <>
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={draft.upstream_tls_verify === false} onChange={(e) => set({ upstream_tls_verify: e.target.checked ? false : undefined })} />
+            {t('site.upstreamNoVerify')}
+          </label>
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={!!check} onChange={(e) => set({ health_check: e.target.checked ? { path: '/' } : undefined })} />
+            {t('site.healthCheck')}
+          </label>
+          {check && (
+            <div className="grid-2">
+              <Field label={t('site.hcPath')} htmlFor={`${id}-hp`} hint={t('site.hcPathHint')}>
+                <input id={`${id}-hp`} type="text" className="mono" placeholder="/healthz" value={check.path} onChange={(e) => set({ health_check: { ...check, path: e.target.value } })} />
+              </Field>
+              <Field label={t('site.hcInterval')} htmlFor={`${id}-hi`}>
+                <NumberInput id={`${id}-hi`} min={1} placeholder="10" value={check.interval_secs} onChange={(v) => set({ health_check: { ...check, interval_secs: v } })} />
+              </Field>
+              <Field label={t('site.hcTimeout')} htmlFor={`${id}-ht`}>
+                <NumberInput id={`${id}-ht`} min={1} placeholder="3" value={check.timeout_secs} onChange={(v) => set({ health_check: { ...check, timeout_secs: v } })} />
+              </Field>
+              <Field label={t('site.hcUnhealthyAfter')} htmlFor={`${id}-hu`}>
+                <NumberInput id={`${id}-hu`} min={1} placeholder="2" value={check.unhealthy_after} onChange={(v) => set({ health_check: { ...check, unhealthy_after: v } })} />
+              </Field>
+              <Field label={t('site.hcHealthyAfter')} htmlFor={`${id}-hh`}>
+                <NumberInput id={`${id}-hh`} min={1} placeholder="1" value={check.healthy_after} onChange={(v) => set({ health_check: { ...check, healthy_after: v } })} />
+              </Field>
+            </div>
+          )}
+            </>
+          )}
+        </Section>
+        </div>
+
+        <div role="tabpanel" id={`${id}-panel-routes`} aria-labelledby={`${id}-tab-routes`} hidden={tab !== 'routes'} className="stack">
+        <Section title={t('site.routes')} sub={t('site.routesSub')}>
+          <div className="list-editor">
+            {routes.map((r, i) => {
+              const upd = (patch: Partial<Route>) => setRoutes(routes.map((x, j) => (j === i ? { ...x, ...patch } : x)))
+              const rid = `${id}-rt${i}`
+              return (
+                <div className="list-item" key={`${routesEpoch}-${i}`}>
+                  <div className="list-item-head">
+                    <strong>{t('site.routeN', { n: i + 1 })}</strong>
+                    <span className="spacer" />
+                    <button type="button" className="btn ghost icon-btn" aria-label={t('common.moveUp')} disabled={i === 0} onClick={() => setRoutes(move(routes, i, -1), true)}>
+                      <ArrowUp size={16} aria-hidden />
+                    </button>
+                    <button type="button" className="btn ghost icon-btn" aria-label={t('common.moveDown')} disabled={i === routes.length - 1} onClick={() => setRoutes(move(routes, i, 1), true)}>
+                      <ArrowDown size={16} aria-hidden />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost icon-btn"
+                      aria-label={t('common.remove')}
+                      onClick={() =>
+                        setRoutes(
+                          routes.filter((_, j) => j !== i),
+                          true,
+                        )
+                      }
+                    >
+                      <Trash2 size={16} aria-hidden />
+                    </button>
+                  </div>
+                  <div className="grid-2">
+                    <Field label={t('site.routePath')} htmlFor={`${rid}-p`} hint={t('site.routePathHint')}>
+                      <input id={`${rid}-p`} type="text" className="mono" placeholder="/api/*" value={r.path} onChange={(e) => upd({ path: e.target.value })} />
+                    </Field>
+                    <Field label={t('site.routeMode')} htmlFor={`${rid}-mo`} hint={t('site.routeModeHint')}>
+                      <select id={`${rid}-mo`} value={r.mode ?? ''} onChange={(e) => upd({ mode: (e.target.value || undefined) as Route['mode'] })}>
+                        <option value="">{t('site.routeModeSite', { mode: t(`mode.${draft.mode ?? 'detect'}`) })}</option>
+                        {(['off', 'detect', 'block'] as const).map((m) => (
+                          <option key={m} value={m}>
+                            {t(`mode.${m}`)}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                    <Field label={t('site.routeRedirect')} htmlFor={`${rid}-rd`} hint={t('site.routeRedirectHint')}>
+                      <input id={`${rid}-rd`} type="text" className="mono" placeholder="/new{path}" value={r.redirect ?? ''} onChange={(e) => upd({ redirect: e.target.value })} />
+                    </Field>
+                    {r.redirect ? (
+                      <Field label={t('site.redirectStatus')} htmlFor={`${rid}-rs`}>
+                        <select id={`${rid}-rs`} value={r.redirect_status ?? 302} onChange={(e) => upd({ redirect_status: Number(e.target.value) })}>
+                          {REDIRECT_STATUSES.map((s) => (
+                            <option key={s} value={s}>
+                              {t(`site.status_${s}`)}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                    ) : (
+                      <>
+                        <Field label={t('sites.upstreams')} htmlFor={`${rid}-u`} hint={t('site.routeUpstreamsHint')}>
+                          <LinesInput id={`${rid}-u`} rows={2} value={r.upstreams ?? []} onChange={(v) => upd({ upstreams: v })} placeholder="http://127.0.0.1:4000" />
+                        </Field>
+                        <Field label={t('site.root')} htmlFor={`${rid}-root`} hint={t('site.routeRootHint')}>
+                          <input id={`${rid}-root`} type="text" className="mono" placeholder="/var/www/assets" value={r.root ?? ''} onChange={(e) => upd({ root: e.target.value })} />
+                        </Field>
+                        {r.root && (
+                          <Field label={t('site.fallback')} htmlFor={`${rid}-fb`} hint={t('site.fallbackHint')}>
+                            <input id={`${rid}-fb`} type="text" className="mono" placeholder="/index.html" value={r.fallback ?? ''} onChange={(e) => upd({ fallback: e.target.value })} />
+                          </Field>
+                        )}
+                        <Field label={t('site.stripPrefix')} htmlFor={`${rid}-sp`} hint={t('site.stripPrefixHint')}>
+                          <input id={`${rid}-sp`} type="text" className="mono" placeholder="/api" value={r.strip_prefix ?? ''} onChange={(e) => upd({ strip_prefix: e.target.value })} />
+                        </Field>
+                        <Field label={t('site.rewrite')} htmlFor={`${rid}-rw`} hint={t('site.rewriteHint')}>
+                          <input id={`${rid}-rw`} type="text" className="mono" placeholder="/v2{path}" value={r.rewrite ?? ''} onChange={(e) => upd({ rewrite: e.target.value })} />
+                        </Field>
+                        <Field label={t('site.requestHeaders')} htmlFor={`${rid}-qh`} hint={t('site.headersHint')}>
+                          <HeadersInput id={`${rid}-qh`} value={r.request_headers} onChange={(v) => upd({ request_headers: v })} />
+                        </Field>
+                        <Field label={t('site.responseHeaders')} htmlFor={`${rid}-sh`} hint={t('site.headersHint')}>
+                          <HeadersInput id={`${rid}-sh`} value={r.response_headers} onChange={(v) => upd({ response_headers: v })} />
+                        </Field>
+                      </>
+                    )}
+                  </div>
+                  {!r.redirect && <AuthEditor id={`${rid}-auth`} value={r.basic_auth} onChange={(v) => upd({ basic_auth: v })} />}
+                  {!r.redirect && (draft.forward_auth || r.forward_auth !== undefined) && (
+                    <label className="check" style={{ marginTop: 12 }}>
+                      <input type="checkbox" disabled={typeof r.forward_auth === 'object'} checked={r.forward_auth === false} onChange={(e) => upd({ forward_auth: e.target.checked ? false : undefined })} />
+                      {typeof r.forward_auth === 'object' ? t('site.gateOwn') : t('site.gateSkip')}
+                    </label>
+                  )}
+                </div>
+              )
+            })}
+            <div>
+              <button type="button" className="btn" onClick={() => setRoutes([...routes, { path: '' }])}>
+                <Plus size={16} aria-hidden />
+                {t('site.addRoute')}
+              </button>
+            </div>
+          </div>
+        </Section>
+        </div>
       </fieldset>
 
       {!ro && (

@@ -563,9 +563,10 @@ pub fn audit(conn: &Connection, user: &str, client: Option<&str>, action: &str, 
     Ok(())
 }
 
-pub fn list_audit(conn: &Connection, limit: u32) -> Result<Vec<AuditEntry>> {
-    let mut st = conn.prepare("SELECT id, time, user, client, action, detail FROM audit ORDER BY id DESC LIMIT ?1").map_err(db_err)?;
-    st.query_map(params![limit.clamp(1, 500)], |r| Ok(AuditEntry { id: r.get(0)?, time: r.get(1)?, user: r.get(2)?, client: r.get(3)?, action: r.get(4)?, detail: r.get(5)? }))
+/// The newest entries, or with `before` those older than that entry.
+pub fn list_audit(conn: &Connection, limit: u32, before: Option<i64>) -> Result<Vec<AuditEntry>> {
+    let mut st = conn.prepare("SELECT id, time, user, client, action, detail FROM audit WHERE id < ?2 ORDER BY id DESC LIMIT ?1").map_err(db_err)?;
+    st.query_map(params![limit.clamp(1, 500), before.unwrap_or(i64::MAX)], |r| Ok(AuditEntry { id: r.get(0)?, time: r.get(1)?, user: r.get(2)?, client: r.get(3)?, action: r.get(4)?, detail: r.get(5)? }))
         .map_err(db_err)?
         .collect::<std::result::Result<_, _>>()
         .map_err(db_err)
@@ -674,6 +675,9 @@ mod tests {
         assert_eq!(h[0].note, "edit site");
         assert_eq!(history_text(&conn, h[0].id).unwrap().unwrap(), "old text");
         audit(&conn, "admin", Some("127.0.0.1"), "login", "").unwrap();
-        assert_eq!(list_audit(&conn, 10).unwrap()[0].action, "login");
+        let all = list_audit(&conn, 10, None).unwrap();
+        assert_eq!(all[0].action, "login");
+        assert!(list_audit(&conn, 10, Some(all[all.len() - 1].id)).unwrap().is_empty());
+        assert_eq!(list_audit(&conn, 10, Some(all[0].id)).unwrap().len(), all.len() - 1);
     }
 }

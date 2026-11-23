@@ -1,8 +1,8 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, CheckCircle2, Info, OctagonAlert, ShieldAlert, ShieldCheck, ShieldOff, Eye, NotebookPen } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Info, OctagonAlert, ShieldAlert, ShieldCheck, ShieldOff, Eye, NotebookPen } from 'lucide-react'
 import type { Action } from '../api'
-import { countryName, flag } from '../format'
+import { countryName, flag, number } from '../format'
 
 export function Notice({ kind = 'info', children, role }: { kind?: 'info' | 'error' | 'warning' | 'success'; children: ReactNode; role?: 'alert' | 'status' }) {
   const Icon = { info: Info, error: OctagonAlert, warning: AlertTriangle, success: CheckCircle2 }[kind]
@@ -80,6 +80,38 @@ export function HeadersInput({ id, value, onChange, placeholder }: { id?: string
 /** Drop the blank lines a LinesInput leaves behind. */
 export function clean(lines: string[] | undefined): string[] {
   return (lines ?? []).map((l) => l.trim()).filter(Boolean)
+}
+
+/** "1–50 of 1,234", with buttons to the newer and the older page. */
+export function Pager({ from, to, total, onNewer, onOlder, size, sizes, onSize, top = false }: { from: number; to: number; total: number; onNewer?: () => void; onOlder?: () => void; size: number; sizes: number[]; onSize: (n: number) => void; top?: boolean }) {
+  const { t } = useTranslation()
+  const id = useId()
+  return (
+    <nav className={top ? 'pager top' : 'pager'} aria-label={t('common.pages')}>
+      <span className="muted small" aria-live="polite">
+        {total === 0 ? t('common.pageNone') : t('common.pageRange', { from: number(from), to: number(to), total: number(total) })}
+      </span>
+      <span className="spacer" />
+      <label className="small muted" htmlFor={id}>
+        {t('common.perPage')}
+      </label>
+      <select id={id} value={size} onChange={(e) => onSize(Number(e.target.value))} style={{ width: 'auto' }}>
+        {sizes.map((n) => (
+          <option key={n} value={n}>
+            {n}
+          </option>
+        ))}
+      </select>
+      <button type="button" className="btn small" disabled={!onNewer} onClick={onNewer}>
+        <ChevronLeft size={15} aria-hidden />
+        {t('common.newer')}
+      </button>
+      <button type="button" className="btn small" disabled={!onOlder} onClick={onOlder}>
+        {t('common.older')}
+        <ChevronRight size={15} aria-hidden />
+      </button>
+    </nav>
+  )
 }
 
 /** A country as its flag and code; the name is the tooltip and what a screen reader says. */

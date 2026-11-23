@@ -59,7 +59,7 @@ export default function Login({ setupNeeded, oidc }: { setupNeeded: boolean; oid
               <label htmlFor="password">{t('login.password')}</label>
               <input id="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
             </div>
-            <button className="btn primary" type="submit" disabled={login.isPending}>
+            <button className={oidc ? 'btn' : 'btn primary'} type="submit" disabled={login.isPending}>
               {login.isPending ? t('login.signingIn') : t('login.signIn')}
             </button>
           </form>

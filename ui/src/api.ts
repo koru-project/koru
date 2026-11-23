@@ -396,7 +396,7 @@ export const api = {
   event: (id: string) => call<KoruEvent>('GET', `/events/${encodeURIComponent(id)}`),
   eventStats: (hours: number) => call<EventStats>('GET', `/events/stats${query({ hours })}`),
   detectors: () => call<string[]>('GET', '/detectors'),
-  requests: (f: RequestFilter, limit = 300) => call<{ requests: RequestRecord[]; kept: number }>('GET', `/requests${query({ ...f, limit })}`),
+  requests: (f: RequestFilter, limit = 100, before?: number) => call<{ requests: RequestRecord[]; kept: number; total: number; next: number | null }>('GET', `/requests${query({ ...f, limit, before })}`),
   hashPassword: (password: string) => call<{ hash: string }>('POST', '/config/hash-password', { password }),
   config: () => call<ConfigView>('GET', '/config'),
   validate: (text: string) => call<{ ok: boolean; error: string | null }>('POST', '/config/validate', { text }),
@@ -412,5 +412,5 @@ export const api = {
   createAuthority: (name: string, years?: number) => call<Authority>('POST', '/ca', { name, years }),
   issueCert: (r: { dir: string; name: string; email?: string; days?: number; legacy?: boolean; password?: string }) => call<IssuedCert>('POST', '/ca/issue', r),
   revokeCert: (dir: string, serial: string) => call<{ record: CertRecord; reload: Reload | null }>('POST', '/ca/revoke', { dir, serial }),
-  audit: (limit = 100) => call<AuditEntry[]>('GET', `/audit${query({ limit })}`),
+  audit: (limit = 100, before?: number | null) => call<AuditEntry[]>('GET', `/audit${query({ limit, before })}`),
 }

@@ -9,7 +9,13 @@
     "saving": "Kaydediliyor…",
     "remove": "Kaldır",
     "moveUp": "Yukarı taşı",
-    "moveDown": "Aşağı taşı"
+    "moveDown": "Aşağı taşı",
+    "pages": "Sayfalar",
+    "pageRange": "{{total}} kayıttan {{from}}–{{to}}",
+    "pageNone": "Gösterilecek bir şey yok",
+    "perPage": "Sayfa başına",
+    "newer": "Daha yeni",
+    "older": "Daha eski"
   },
   "nav": {
     "label": "Ana menü",
@@ -20,7 +26,10 @@
     "activity": "Etkinlik",
     "account": "Hesap",
     "certificates": "İstemci sertifikaları",
-    "requests": "İstekler"
+    "requests": "İstekler",
+    "groupWatch": "İzle",
+    "groupConfigure": "Yapılandır",
+    "groupAdmin": "Yönet"
   },
   "shell": {
     "signedInAs": "{{name}} olarak oturum açıldı",
@@ -168,12 +177,18 @@
     "tlsAcme": "Otomatik (ACME)",
     "tlsFiles": "Sertifika dosyaları",
     "rules": "Kurallar",
-    "exclusions": "İstisnalar"
+    "exclusions": "İstisnalar",
+    "filter": "Site bul",
+    "filterHint": "Sunucu adı ya da arka sunucu",
+    "noneFiltered": "Eşleşen site yok.",
+    "target": "Hedef",
+    "edit": "Düzenle",
+    "view": "Görüntüle"
   },
   "site": {
     "newTitle": "Yeni site",
     "missing": "Bu site artık yapılandırma dosyasında yok.",
-    "basics": "Temel ayarlar",
+    "basics": "Genel",
     "hostsHint": "Her satıra bir tane. *.example.com alt alan adlarını kapsar; tek başına * diğer bütün ana makineleri yakalar.",
     "upstreamsHint": "Her satıra bir tane; http:// ya da https://, isteğe bağlı port ile. Birden fazlası sırayla kullanılır.",
     "modeHint_off": "İstekler denetlenmeden iletilir.",
@@ -335,7 +350,20 @@
     "gateOwn": "Bu rotanın kendi kimlik doğrulama hizmeti var (yapılandırma dosyasından düzenleyin)",
     "routeMode": "Denetim",
     "routeModeHint": "Güvenlik duvarının yalnızca bu yol için kipi.",
-    "routeModeSite": "Site ile aynı ({{mode}})"
+    "routeModeSite": "Site ile aynı ({{mode}})",
+    "sections": "Site ayarları",
+    "basicsSub": "Bu sitenin hangi istekler için olduğu ve onlara ne olduğu.",
+    "kind": "Bu site ne yapar",
+    "kind_proxy": "Sunuculara ilet",
+    "kind_proxy_hint": "Uygulamanızın önünde bir ters vekil.",
+    "kind_files": "Dosya sun",
+    "kind_files_hint": "Derlenmiş bir ön yüz gibi durağan dosyalardan oluşan bir dizin.",
+    "kind_redirect": "Yönlendir",
+    "kind_redirect_hint": "Her isteği başka bir adrese gönder.",
+    "inspection": "Denetim",
+    "inspectionSub": "Güvenlik duvarının istekleri nasıl değerlendirdiği. Kipin kendisi Genel sekmesindedir.",
+    "signIn": "Oturum açma",
+    "signInSub": "Herhangi bir şey sunulmadan önce kişinin kim olduğunu sor."
   },
   "config": {
     "title": "Yapılandırma dosyası",
@@ -367,7 +395,8 @@
     "what": "Eylem",
     "detail": "Ayrıntı",
     "from": "Nereden",
-    "cli": "komut satırı"
+    "cli": "komut satırı",
+    "more": "Daha eski kayıtları yükle"
   },
   "audit": {
     "login": "Oturum açtı",
@@ -465,6 +494,7 @@
     "protocol": "Protokol",
     "userAgent": "Kullanıcı aracısı",
     "referer": "Yönlendiren",
-    "error": "Hata"
+    "error": "Hata",
+    "live": "Canlı"
   }
 }

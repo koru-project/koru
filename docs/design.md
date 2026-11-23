@@ -197,7 +197,17 @@ Events (attacks found, requests refused by policy) are JSON lines: to the
 file named by `[server] event_log`, or to the process log without it. The
 file is reopened on SIGHUP, so log rotation is "rename, then signal".
 
-Still planned: ACME.
+Automatic certificates: `tls = "acme"` on a site, with a `[server.acme]`
+section naming a state directory. koru keeps one account per authority,
+orders a certificate for the site's host names, answers the HTTP-01
+challenge itself (on `listen_http`, before routing or redirects), stores the
+key and chain with mode 0600, and starts serving it without a restart.
+Certificates are checked hourly and on reload, and renewed when under a
+third of their lifetime remains (30 days of 90, 2 days of 6), so that
+short-lived certificates are neither renewed on every check nor left late. A failed order backs off one hour, doubling to a day, because
+authorities rate-limit failures. Wildcard hosts are refused at config time:
+they need the DNS challenge, which is not implemented. Until a site's first
+certificate arrives, TLS handshakes for it fail.
 
 ## Proxy decisions (Pingora 0.9)
 
@@ -319,8 +329,11 @@ and for differential tests; the engine does not use it.
   needs a hook in Pingora or a fork.
 - Listener addresses only change on restart; everything else reloads on
   SIGHUP.
-- ACME, CRS rule conversion and the bot challenge are not started.
-  Certificates are files that something else must renew.
+- CRS rule conversion and the bot challenge are not started.
+- ACME supports the HTTP-01 challenge only: no wildcard certificates, and
+  the host must be reachable on port 80 from the authority. It has been
+  tested against Pebble (`scripts/acme-test.sh`), not against Let's Encrypt
+  itself.
 - Rate limiting is a fixed window per client address and per process, and
   its counters reset on reload.
 - 8 BlazeHTTP attacks are missed: inert-looking HTML (`<a download>`,

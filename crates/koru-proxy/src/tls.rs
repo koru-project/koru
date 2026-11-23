@@ -17,6 +17,8 @@ pub struct TlsFiles {
     pub hosts: Vec<String>,
     pub cert: String,
     pub key: String,
+    /// The files are written by the ACME manager and may not exist yet.
+    pub acme: bool,
 }
 
 /// Loaded certificates, indexed the way hosts are routed.
@@ -51,6 +53,11 @@ impl CertTable {
     pub fn load(sites: &[TlsFiles]) -> Result<Self, String> {
         let mut table = Self::default();
         for files in sites {
+            // Not issued yet: the site has no certificate until the first
+            // order completes.
+            if files.acme && !std::path::Path::new(&files.cert).exists() {
+                continue;
+            }
             let key = load_one(files)?;
             // The first certificate also answers clients that send no name.
             table.fallback.get_or_insert_with(|| key.clone());

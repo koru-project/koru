@@ -15,6 +15,7 @@ use pingora::proxy::{ProxyHttp, Session};
 use pingora::upstreams::peer::HttpPeer;
 
 use crate::config::{Config, Mode, OnError, OversizeBody, Site, SiteTable};
+use crate::acme::{CHALLENGE_PATH, Challenges};
 use crate::events::EventSink;
 use crate::policy::{self, IpSet};
 use crate::rules;
@@ -43,11 +44,13 @@ pub type SharedRuntime = Arc<ArcSwap<Runtime>>;
 
 pub struct KoruProxy {
     runtime: SharedRuntime,
+    /// ACME challenge responses to serve while a certificate is being issued.
+    challenges: Arc<Challenges>,
 }
 
 impl KoruProxy {
-    pub fn new(runtime: Runtime) -> Self {
-        Self { runtime: Arc::new(ArcSwap::from_pointee(runtime)) }
+    pub fn new(runtime: Runtime, challenges: Arc<Challenges>) -> Self {
+        Self { runtime: Arc::new(ArcSwap::from_pointee(runtime)), challenges }
     }
 
     /// A handle for replacing the running configuration; in-flight requests
@@ -263,6 +266,20 @@ impl ProxyHttp for KoruProxy {
     }
 
     async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
+        // The certificate authority checking that we control a host name.
+        // Answered before anything else: the request comes over plain HTTP
+        // from an address we cannot know in advance.
+        let path = session.req_header().uri.path();
+        if path.starts_with(CHALLENGE_PATH)
+            && let Some(answer) = self.challenges.answer(path)
+        {
+            let mut resp = ResponseHeader::build(200, Some(2))?;
+            resp.insert_header(http::header::CONTENT_TYPE, "application/octet-stream")?;
+            resp.insert_header(http::header::CONTENT_LENGTH, answer.len().to_string())?;
+            session.write_response_header(Box::new(resp), false).await?;
+            session.write_response_body(Some(Bytes::from(answer)), true).await?;
+            return Ok(true);
+        }
         let rt = self.runtime.load_full();
         let Some(site) = request_host(session).and_then(|h| rt.sites.lookup(h)).cloned() else {
             respond_json(session, 404, r#"{"error":"unknown host"}"#.to_string()).await?;

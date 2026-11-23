@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 use crate::policy::{Exclusion, IpSet, PathPattern, RateLimit};
 use crate::rules::{RawRule, Rule};
+use crate::acme::{AcmeSettings, LETS_ENCRYPT};
 use crate::tls::TlsFiles;
 
 #[derive(Debug, thiserror::Error)]
@@ -77,13 +78,27 @@ struct RawServer {
     #[serde(default)]
     trusted_proxies: Vec<String>,
     event_log: Option<String>,
+    acme: Option<RawAcme>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawTls {
-    cert: String,
-    key: String,
+struct RawAcme {
+    dir: String,
+    email: Option<String>,
+    directory: Option<String>,
+    root_cert: Option<String>,
+}
+
+/// `tls = { cert = "…", key = "…" }` or `tls = "acme"`.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawTls {
+    Files {
+        cert: String,
+        key: String,
+    },
+    Mode(String),
 }
 
 #[derive(Debug, Deserialize)]
@@ -278,6 +293,8 @@ pub struct Config {
     pub listen_https: Vec<String>,
     /// Certificate files of the sites that have them.
     pub tls: Vec<TlsFiles>,
+    /// Automatic certificates, when any site asks for them.
+    pub acme: Option<AcmeSettings>,
     pub threads: usize,
     /// Proxies in front of koru whose `X-Forwarded-For` is believed.
     pub trusted_proxies: IpSet,
@@ -321,6 +338,20 @@ impl Config {
         let trusted_proxies = IpSet::parse(&raw.server.trusted_proxies).map_err(|e| ConfigError::Invalid(format!("server.trusted_proxies: {e}")))?;
         let known = koru_engine::Engine::new().detector_names();
 
+        let acme = match raw.server.acme {
+            Some(a) => {
+                let directory = a.directory.unwrap_or_else(|| LETS_ENCRYPT.to_string());
+                if !directory.starts_with("https://") {
+                    return invalid("server.acme.directory must be an https:// URL");
+                }
+                if a.dir.trim().is_empty() {
+                    return invalid("server.acme.dir must name a directory");
+                }
+                Some(AcmeSettings { dir: a.dir.into(), email: a.email, directory, root_cert: a.root_cert })
+            }
+            None => None,
+        };
+
         let mut sites = SiteTable::default();
         let mut tls = Vec::new();
         for (i, rs) in raw.site.into_iter().enumerate() {
@@ -354,8 +385,25 @@ impl Config {
                 Some(r) => Some(RateLimit::new(r.requests, r.window_secs)),
                 None => None,
             };
-            if let Some(t) = &rs.tls {
-                tls.push(TlsFiles { hosts: rs.hosts.clone(), cert: t.cert.clone(), key: t.key.clone() });
+            match &rs.tls {
+                Some(RawTls::Files { cert, key }) => tls.push(TlsFiles { hosts: rs.hosts.clone(), cert: cert.clone(), key: key.clone(), acme: false }),
+                Some(RawTls::Mode(mode)) if mode == "acme" => {
+                    let Some(settings) = &acme else {
+                        return invalid(format!("site {label}: tls = \"acme\" needs a [server.acme] section with `dir`"));
+                    };
+                    // HTTP-01 proves control of one name at a time; a
+                    // wildcard would need the DNS challenge.
+                    if let Some(bad) = rs.hosts.iter().find(|h| h.contains('*')) {
+                        return invalid(format!("site {label}: tls = \"acme\" cannot cover the wildcard host {bad:?}; list the names, or use certificate files"));
+                    }
+                    if raw.server.listen_http.is_empty() {
+                        return invalid(format!("site {label}: tls = \"acme\" needs server.listen_http, which is where the authority checks the host"));
+                    }
+                    let (cert, key) = settings.files_for(&rs.hosts[0]);
+                    tls.push(TlsFiles { hosts: rs.hosts.clone(), cert, key, acme: true });
+                }
+                Some(RawTls::Mode(other)) => return invalid(format!("site {label}: tls must be \"acme\" or {{ cert = \"…\", key = \"…\" }}, not {other:?}")),
+                None => {}
             }
             if rs.https_redirect && raw.server.listen_https.is_empty() {
                 return invalid(format!("site {label}: https_redirect needs server.listen_https"));
@@ -424,7 +472,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && tls.is_empty() {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, threads, trusted_proxies, event_log: raw.server.event_log, sites })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, sites })
     }
 }
 
@@ -534,6 +582,13 @@ upstreams = ["http://b"]
     #[test]
     fn rejects_bad_configs() {
         assert!(err("[server]\nlisten_http=[]\n").contains("at least one address"));
+        let https = "[server]\nlisten_http=[\"127.0.0.1:1\"]\nlisten_https=[\"127.0.0.1:2\"]\n";
+        assert!(err(&format!("{https}[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\ntls=\"acme\"\n")).contains("[server.acme]"));
+        assert!(err(&format!("{https}[server.acme]\ndir=\"/tmp/x\"\n[[site]]\nhosts=[\"*.a\"]\nupstreams=[\"http://a\"]\ntls=\"acme\"\n")).contains("wildcard"));
+        assert!(err(&format!("{https}[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\ntls=\"auto\"\n")).contains("must be"));
+        let ok = Config::parse(&format!("{https}[server.acme]\ndir=\"/tmp/x\"\n[[site]]\nhosts=[\"A.example\",\"b.example\"]\nupstreams=[\"http://a\"]\ntls=\"acme\"\n")).unwrap();
+        assert_eq!((ok.tls[0].cert.as_str(), ok.tls[0].acme), ("/tmp/x/certs/a.example.crt", true));
+        assert_eq!(ok.acme.unwrap().directory, LETS_ENCRYPT);
         assert!(err("[server]\nlisten_https=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\n").contains("no site has"));
         assert!(err("[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\nhttps_redirect=true\n").contains("https_redirect needs"));
         assert!(err("[server]\nlisten_http=[\"localhost\"]\n").contains("ip:port"));

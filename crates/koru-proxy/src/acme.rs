@@ -1,0 +1,299 @@
+//! Automatic certificates: obtain and renew them from an ACME certificate
+//! authority (Let's Encrypt by default) using the HTTP-01 challenge.
+//!
+//! The authority proves we control a host name by fetching
+//! `http://<host>/.well-known/acme-challenge/<token>` and expecting a value
+//! only the account holder can compute. The proxy answers those requests
+//! from [`Challenges`]; this module puts the values there while an order is
+//! in flight.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use arc_swap::ArcSwap;
+use async_trait::async_trait;
+use instant_acme::{Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, NewAccount, NewOrder, OrderStatus, RetryPolicy};
+use pingora::server::ShutdownWatch;
+use pingora::services::background::BackgroundService;
+use tokio::sync::Notify;
+
+use crate::tls::{CertTable, SniResolver, TlsFiles};
+
+pub const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
+pub const CHALLENGE_PATH: &str = "/.well-known/acme-challenge/";
+
+/// Renew when less than this fraction of a certificate's lifetime is left:
+/// 30 days for a 90-day certificate, 2 days for a 6-day one. A fixed number
+/// of days would either renew short-lived certificates on every check or
+/// leave long-lived ones too late.
+const RENEW_WHEN_LEFT: (i64, i64) = (1, 3);
+/// How often certificates are checked.
+const CHECK_EVERY: Duration = Duration::from_secs(3600);
+
+/// `[server.acme]` in the configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcmeSettings {
+    /// Where the account key and the certificates are kept.
+    pub dir: PathBuf,
+    /// Contact address given to the authority (expiry warnings).
+    pub email: Option<String>,
+    /// The authority's directory URL.
+    pub directory: String,
+    /// Extra root certificate (PEM) for reaching a private authority.
+    pub root_cert: Option<String>,
+}
+
+impl AcmeSettings {
+    /// Where the certificate and key of a site live. `name` is the site's
+    /// first host; anything that is not a plain host character is replaced.
+    pub fn files_for(&self, name: &str) -> (String, String) {
+        let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') { c.to_ascii_lowercase() } else { '_' }).collect();
+        let base = self.dir.join("certs").join(safe);
+        (format!("{}.crt", base.display()), format!("{}.key", base.display()))
+    }
+
+    fn account_file(&self) -> PathBuf {
+        // One account per authority: credentials for one are useless at another.
+        let host: String = self.directory.split("://").nth(1).unwrap_or(&self.directory).chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') { c } else { '_' }).collect();
+        self.dir.join(format!("account-{host}.json"))
+    }
+}
+
+/// Challenge responses being served right now: token to key authorization.
+#[derive(Debug, Default)]
+pub struct Challenges(Mutex<HashMap<String, String>>);
+
+impl Challenges {
+    /// The response for a request path, if it is a challenge we set up.
+    pub fn answer(&self, path: &str) -> Option<String> {
+        let token = path.strip_prefix(CHALLENGE_PATH)?;
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(token).cloned()
+    }
+
+    fn insert(&self, token: String, value: String) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(token, value);
+    }
+
+    fn remove(&self, token: &str) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(token);
+    }
+}
+
+/// Seconds until the first certificate in a PEM file expires, and its whole
+/// lifetime in seconds; `None` if the file is missing or unreadable, which
+/// means "issue one".
+pub fn validity(cert_path: &str) -> Option<(i64, i64)> {
+    let pem = std::fs::read(cert_path).ok()?;
+    let (_, pem) = x509_parser::pem::parse_x509_pem(&pem).ok()?;
+    let cert = pem.parse_x509().ok()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+    let (from, to) = (cert.validity().not_before.timestamp(), cert.validity().not_after.timestamp());
+    Some((to - now, to - from))
+}
+
+/// Whether a certificate with this much left of this lifetime should be replaced.
+pub fn due_for_renewal(left: i64, lifetime: i64) -> bool {
+    left * RENEW_WHEN_LEFT.1 < lifetime.max(0) * RENEW_WHEN_LEFT.0 || left <= 0
+}
+
+/// Write a file so that readers never see half of it, readable by us only.
+fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(contents)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Keeps the certificates of `tls = "acme"` sites issued and fresh.
+pub struct AcmeManager {
+    pub settings: AcmeSettings,
+    /// Every site's certificate files, replaced on reload.
+    pub sites: Arc<ArcSwap<Vec<TlsFiles>>>,
+    pub resolver: Arc<SniResolver>,
+    pub challenges: Arc<Challenges>,
+    /// Signalled on reload so new sites do not wait for the next check.
+    pub wake: Arc<Notify>,
+}
+
+impl AcmeManager {
+    async fn account(&self) -> Result<Account, String> {
+        let builder = || match &self.settings.root_cert {
+            Some(root) => Account::builder_with_root(root),
+            None => Account::builder(),
+        };
+        let file = self.settings.account_file();
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            let credentials: AccountCredentials = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+            return builder().map_err(|e| e.to_string())?.from_credentials(credentials).await.map_err(|e| format!("restoring the ACME account: {e}"));
+        }
+        let contact: Vec<String> = self.settings.email.iter().map(|e| format!("mailto:{e}")).collect();
+        let contact: Vec<&str> = contact.iter().map(String::as_str).collect();
+        let (account, credentials) = builder()
+            .map_err(|e| e.to_string())?
+            .create(&NewAccount { contact: &contact, terms_of_service_agreed: true, only_return_existing: false }, self.settings.directory.clone(), None)
+            .await
+            .map_err(|e| format!("creating the ACME account: {e}"))?;
+        let json = serde_json::to_vec_pretty(&credentials).map_err(|e| e.to_string())?;
+        write_private(&file, &json).map_err(|e| format!("{}: {e}", file.display()))?;
+        log::info!("acme: created an account at {}", self.settings.directory);
+        Ok(account)
+    }
+
+    /// Order, validate and store one certificate.
+    async fn issue(&self, account: &Account, site: &TlsFiles) -> Result<(), String> {
+        let identifiers: Vec<Identifier> = site.hosts.iter().map(|h| Identifier::Dns(h.to_ascii_lowercase())).collect();
+        let mut order = account.new_order(&NewOrder::new(&identifiers)).await.map_err(|e| format!("new order: {e}"))?;
+
+        let mut tokens = Vec::new();
+        let outcome = async {
+            let mut authorizations = order.authorizations();
+            while let Some(result) = authorizations.next().await {
+                let mut authz = result.map_err(|e| format!("authorization: {e}"))?;
+                match authz.status {
+                    AuthorizationStatus::Pending => {}
+                    AuthorizationStatus::Valid => continue,
+                    other => return Err(format!("authorization is {other:?}")),
+                }
+                let mut challenge = authz.challenge(ChallengeType::Http01).ok_or("the authority offered no HTTP-01 challenge")?;
+                let token = challenge.token.clone();
+                self.challenges.insert(token.clone(), challenge.key_authorization().as_str().to_string());
+                tokens.push(token);
+                challenge.set_ready().await.map_err(|e| format!("challenge: {e}"))?;
+            }
+            let retries = RetryPolicy::new().timeout(Duration::from_secs(90));
+            match order.poll_ready(&retries).await.map_err(|e| format!("validation: {e}"))? {
+                OrderStatus::Ready => {}
+                other => return Err(format!("validation ended with the order {other:?}; is port 80 of every host reaching this proxy?")),
+            }
+            let key_pem = order.finalize().await.map_err(|e| format!("finalize: {e}"))?;
+            let chain_pem = order.poll_certificate(&retries).await.map_err(|e| format!("certificate download: {e}"))?;
+            Ok((chain_pem, key_pem))
+        }
+        .await;
+        for token in &tokens {
+            self.challenges.remove(token);
+        }
+        let (chain_pem, key_pem) = outcome?;
+        // Key first: a certificate without its key would be picked up as broken.
+        write_private(Path::new(&site.key), key_pem.as_bytes()).map_err(|e| format!("{}: {e}", site.key))?;
+        write_private(Path::new(&site.cert), chain_pem.as_bytes()).map_err(|e| format!("{}: {e}", site.cert))?;
+        Ok(())
+    }
+
+    /// One pass over all sites. Returns whether any certificate changed.
+    async fn check(&self, backoff: &mut HashMap<String, (Instant, u32)>) -> bool {
+        let sites = self.sites.load_full();
+        let due: Vec<&TlsFiles> = sites
+            .iter()
+            .filter(|s| s.acme)
+            .filter(|s| validity(&s.cert).is_none_or(|(left, lifetime)| due_for_renewal(left, lifetime)))
+            .filter(|s| backoff.get(&s.cert).is_none_or(|(next, _)| Instant::now() >= *next))
+            .collect();
+        if due.is_empty() {
+            return false;
+        }
+        let account = match self.account().await {
+            Ok(a) => a,
+            Err(e) => {
+                log::error!("acme: {e}");
+                return false;
+            }
+        };
+        let mut changed = false;
+        for site in due {
+            let names = site.hosts.join(", ");
+            match validity(&site.cert) {
+                Some((left, lifetime)) => log::info!("acme: requesting a certificate for {names} (the current one has {} of {} days left)", left / 86_400, lifetime / 86_400),
+                None => log::info!("acme: requesting a certificate for {names} (none stored yet)"),
+            }
+            match self.issue(&account, site).await {
+                Ok(()) => {
+                    backoff.remove(&site.cert);
+                    changed = true;
+                    log::info!("acme: certificate for {names} stored in {}", site.cert);
+                }
+                Err(e) => {
+                    // Authorities rate-limit failed validations; back off
+                    // one hour, then two, four, up to a day.
+                    let failures = backoff.get(&site.cert).map_or(0, |(_, n)| *n) + 1;
+                    let wait = Duration::from_secs(3600 * (1u64 << (failures - 1).min(5)).min(24));
+                    backoff.insert(site.cert.clone(), (Instant::now() + wait, failures));
+                    log::error!("acme: {names}: {e}; next attempt in {} h", wait.as_secs() / 3600);
+                }
+            }
+        }
+        changed
+    }
+}
+
+#[async_trait]
+impl BackgroundService for AcmeManager {
+    async fn start(&self, mut shutdown: ShutdownWatch) {
+        let mut backoff = HashMap::new();
+        loop {
+            if self.check(&mut backoff).await {
+                match CertTable::load(&self.sites.load()) {
+                    Ok(table) => self.resolver.replace(table),
+                    Err(e) => log::error!("acme: new certificate not loaded: {e}"),
+                }
+            }
+            tokio::select! {
+                _ = shutdown.changed() => return,
+                () = self.wake.notified() => {}
+                () = tokio::time::sleep(CHECK_EVERY) => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_are_safe() {
+        let s = AcmeSettings { dir: "/var/lib/koru/acme".into(), email: None, directory: LETS_ENCRYPT.into(), root_cert: None };
+        assert_eq!(s.files_for("Example.com"), ("/var/lib/koru/acme/certs/example.com.crt".into(), "/var/lib/koru/acme/certs/example.com.key".into()));
+        assert_eq!(s.files_for("../../etc/x").0, "/var/lib/koru/acme/certs/.._.._etc_x.crt");
+        assert_eq!(s.account_file(), PathBuf::from("/var/lib/koru/acme/account-acme-v02.api.letsencrypt.org_directory.json"));
+    }
+
+    #[test]
+    fn challenges_answer_only_what_was_set() {
+        let c = Challenges::default();
+        c.insert("tok".into(), "tok.thumb".into());
+        assert_eq!(c.answer("/.well-known/acme-challenge/tok").as_deref(), Some("tok.thumb"));
+        assert_eq!(c.answer("/.well-known/acme-challenge/other"), None);
+        assert_eq!(c.answer("/tok"), None);
+        c.remove("tok");
+        assert_eq!(c.answer("/.well-known/acme-challenge/tok"), None);
+    }
+
+    #[test]
+    fn missing_certificate_needs_issuing() {
+        assert_eq!(validity("/nonexistent/koru-test.crt"), None);
+    }
+
+    #[test]
+    fn renewal_follows_the_lifetime() {
+        let day = 86_400;
+        // 90-day certificate: renewed in its last 30 days.
+        assert!(!due_for_renewal(31 * day, 90 * day));
+        assert!(due_for_renewal(29 * day, 90 * day));
+        // 6-day certificate: fresh is fine, the last 2 days are not.
+        assert!(!due_for_renewal(6 * day - 60, 6 * day));
+        assert!(!due_for_renewal(3 * day, 6 * day));
+        assert!(due_for_renewal(2 * day - 1, 6 * day));
+        // Expired, or nonsense dates.
+        assert!(due_for_renewal(-5, 90 * day));
+        assert!(due_for_renewal(0, 0));
+    }
+}

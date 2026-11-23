@@ -13,6 +13,17 @@ listen_http = ["0.0.0.0:8080"]
 # process log. The file is reopened on SIGHUP, so rotate it and then signal.
 # event_log = "/var/log/koru/events.jsonl"
 
+# Automatic certificates (ACME, HTTP-01 challenge) for sites with
+# `tls = "acme"`. Each host name must resolve to this machine and reach
+# listen_http on port 80 from the internet. Wildcard hosts are not supported.
+# Certificates are renewed when a third of their lifetime is left (30 days
+# for a 90-day certificate).
+# [server.acme]
+# dir = "/var/lib/koru/acme"        # account key and certificates; keep it private and persistent
+# email = "admin@example.com"       # optional: where the authority sends expiry warnings
+# directory = "https://acme-staging-v02.api.letsencrypt.org/directory"   # default: Let's Encrypt production
+# root_cert = "/etc/koru/private-ca.pem"   # only for a private authority
+
 [[site]]
 hosts = ["example.com", "*.example.com"]   # "*" matches any other host
 upstreams = ["http://127.0.0.1:3000"]      # several entries are used round-robin
@@ -24,6 +35,8 @@ body_inspect_limit = 1048576               # bytes of body held and inspected
 oversize_body = "pass"                     # larger bodies: pass (inspect the first part, stream the rest) | reject (413)
 body_timeout_secs = 10
 
+# Automatic certificates from Let's Encrypt: `tls = "acme"` (needs the
+# [server.acme] section below). Or your own files:
 # Certificate (full chain) and private key, PEM. The certificate is chosen by
 # the host name the client asks for; SIGHUP re-reads the files.
 # tls = { cert = "/etc/koru/example.com.crt", key = "/etc/koru/example.com.key" }

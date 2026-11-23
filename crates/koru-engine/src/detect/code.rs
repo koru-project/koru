@@ -135,8 +135,14 @@ impl ValueDetector for CodeInjection {
         // A parameter that names a PHP callable, or a path that routes to
         // one (ThinkPHP `\think\app/invokefunction`).
         let t = bytes.trim_ascii().to_ascii_lowercase();
-        if kind.is_parameter() && matches!(&t[..], b"call_user_func" | b"call_user_func_array" | b"shell_exec" | b"passthru" | b"phpinfo" | b"proc_open" | b"create_function" | b"assert" | b"system") {
+        if kind.is_parameter() && matches!(&t[..], b"call_user_func" | b"call_user_func_array" | b"shell_exec" | b"passthru" | b"phpinfo" | b"proc_open" | b"create_function") {
             return hit(cat, Severity::High, "value is the name of a PHP execution function");
+        }
+        // These two are also ordinary words: a theme of "system", a chat
+        // message whose role is "system". Worth a little by themselves,
+        // enough to tip a request that has something else wrong with it.
+        if kind.is_parameter() && matches!(&t[..], b"assert" | b"system") {
+            return hit(cat, Severity::Low, "value is a word that is also a PHP execution function");
         }
         if has(&t, "invokefunction") || has(&t, "\\think\\") {
             return hit(cat, Severity::High, "framework route that invokes an arbitrary function");

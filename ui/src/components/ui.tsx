@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, CheckCircle2, Info, OctagonAlert, ShieldAlert, ShieldCheck, ShieldOff, Eye, NotebookPen } from 'lucide-react'
 import type { Action } from '../api'
@@ -34,6 +34,43 @@ export function LinesInput({ id, value, onChange, rows = 3, placeholder, describ
       aria-describedby={describedBy}
       value={value.join('\n')}
       onChange={(e) => onChange(e.target.value.split('\n'))}
+      className="mono"
+    />
+  )
+}
+
+/** `Name: value` lines as a header map; `Name:` alone means "remove this header". */
+export function parseHeaders(text: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const line of text.split('\n')) {
+    const at = line.indexOf(':')
+    const name = (at < 0 ? line : line.slice(0, at)).trim()
+    if (name) out[name] = at < 0 ? '' : line.slice(at + 1).trim()
+  }
+  return out
+}
+
+export function formatHeaders(headers: Record<string, string> | undefined): string {
+  return Object.entries(headers ?? {})
+    .map(([name, value]) => (value ? `${name}: ${value}` : `${name}:`))
+    .join('\n')
+}
+
+/** A text box of `Name: value` lines, edited as a header map. */
+export function HeadersInput({ id, value, onChange, placeholder }: { id?: string; value: Record<string, string> | undefined; onChange: (v: Record<string, string>) => void; placeholder?: string }) {
+  // The text is kept as typed: a half-written line must not be rewritten under the cursor.
+  const [text, setText] = useState(() => formatHeaders(value))
+  return (
+    <textarea
+      id={id}
+      rows={3}
+      spellCheck={false}
+      placeholder={placeholder}
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value)
+        onChange(parseHeaders(e.target.value))
+      }}
       className="mono"
     />
   )

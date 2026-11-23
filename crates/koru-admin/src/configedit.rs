@@ -35,6 +35,12 @@ pub fn validate(text: &str) -> Result<Config> {
 const SITE_ORDER: &[&str] = &[
     "hosts",
     "upstreams",
+    "redirect",
+    "redirect_status",
+    "connect_timeout_secs",
+    "read_timeout_secs",
+    "write_timeout_secs",
+    "max_body_size",
     "mode",
     "threshold",
     "block_status",
@@ -49,6 +55,10 @@ const SITE_ORDER: &[&str] = &[
     "ip_allow",
     "ip_trust",
     "rate_limit",
+    "health_check",
+    "request_headers",
+    "response_headers",
+    "route",
     "exclude",
     "rule",
     // Inside rules, conditions, exclusions and rate limits.
@@ -75,7 +85,32 @@ const SITE_ORDER: &[&str] = &[
 ];
 
 /// Objects written as `[section]` tables rather than inline `{ … }`.
-const TABLE_KEYS: &[&str] = &["rate_limit"];
+const TABLE_KEYS: &[&str] = &["rate_limit", "health_check", "request_headers", "response_headers"];
+
+/// Lists of tables that are left out when empty.
+const LIST_KEYS: &[&str] = &["exclude", "rule", "route"];
+
+const ROUTE_ORDER: &[&str] = &["path", "upstreams", "strip_prefix", "rewrite", "redirect", "redirect_status", "request_headers", "response_headers"];
+const HEALTH_ORDER: &[&str] = &["path", "interval_secs", "timeout_secs", "unhealthy_after", "healthy_after"];
+
+/// The key order inside the table (or tables) under `key`.
+fn order_in(key: &str) -> &'static [&'static str] {
+    match key {
+        "route" => ROUTE_ORDER,
+        "health_check" => HEALTH_ORDER,
+        _ => SITE_ORDER,
+    }
+}
+
+/// A value that stands for "not set": an empty list of tables or an empty section.
+fn is_unset(key: &str, v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Array(a) => a.is_empty() && LIST_KEYS.contains(&key),
+        Value::Object(o) => o.is_empty() && TABLE_KEYS.contains(&key),
+        _ => false,
+    }
+}
 
 fn value(v: &Value) -> Result<toml_edit::Value> {
     Ok(match v {
@@ -116,24 +151,20 @@ fn item(key: &str, v: &Value) -> Result<Item> {
         Value::Array(a) if is_table_list(v) => {
             let mut aot = ArrayOfTables::new();
             for x in a {
-                aot.push(table(x.as_object().into_iter().flatten(), SITE_ORDER)?);
+                aot.push(table(x.as_object().into_iter().flatten(), order_in(key))?);
             }
             Ok(Item::ArrayOfTables(aot))
         }
-        Value::Object(o) if TABLE_KEYS.contains(&key) => Ok(Item::Table(table(o.iter(), SITE_ORDER)?)),
+        Value::Object(o) if TABLE_KEYS.contains(&key) => Ok(Item::Table(table(o.iter(), order_in(key))?)),
         _ => Ok(Item::Value(value(v)?)),
     }
 }
 
 fn table<'a>(entries: impl Iterator<Item = (&'a String, &'a Value)>, order: &[&str]) -> Result<Table> {
-    let mut entries: Vec<_> = entries.filter(|(_, v)| !v.is_null()).collect();
+    let mut entries: Vec<_> = entries.filter(|(k, v)| !is_unset(k, v)).collect();
     entries.sort_by_key(|(k, _)| order.iter().position(|o| o == k).unwrap_or(usize::MAX));
     let mut t = Table::new();
     for (k, v) in entries {
-        // An empty list of tables is the same as leaving the key out.
-        if matches!(v, Value::Array(a) if a.is_empty()) && matches!(k.as_str(), "exclude" | "rule") {
-            continue;
-        }
         t.insert(k, item(k, v)?);
     }
     Ok(t)
@@ -163,7 +194,7 @@ pub fn replace_site(text: &str, index: usize, site: &Value) -> Result<String> {
     let sites = sites_mut(&mut doc)?;
     let t = sites.get_mut(index).ok_or_else(|| format!("there is no site #{index}"))?;
     for k in old.keys() {
-        if new.get(k).is_none_or(Value::is_null) {
+        if new.get(k).is_none_or(|v| is_unset(k, v)) {
             t.remove(k);
         }
     }
@@ -171,11 +202,7 @@ pub fn replace_site(text: &str, index: usize, site: &Value) -> Result<String> {
     keys.sort_by_key(|k| SITE_ORDER.iter().position(|o| o == k).unwrap_or(usize::MAX));
     for k in keys {
         let v = &new[k];
-        if v.is_null() || old.get(k) == Some(v) {
-            continue;
-        }
-        if matches!(v, Value::Array(a) if a.is_empty()) && matches!(k.as_str(), "exclude" | "rule") {
-            t.remove(k);
+        if is_unset(k, v) || old.get(k) == Some(v) {
             continue;
         }
         let mut fresh = item(k, v)?;
@@ -301,6 +328,41 @@ upstreams = ["http://127.0.0.1:4000"]
         let out = remove_site(&out, 0).unwrap();
         assert_eq!(validate(&out).unwrap().site_names, ["b.example", "c.example"]);
         assert!(out.contains("# where we listen"));
+    }
+
+    #[test]
+    fn routes_and_proxy_settings() {
+        let json = to_json(FILE).unwrap();
+        let mut site = json["site"][1].clone();
+        site["read_timeout_secs"] = json!(30);
+        site["max_body_size"] = json!("10MB");
+        site["health_check"] = json!({"interval_secs": 5, "path": "/healthz"});
+        site["response_headers"] = json!({"Strict-Transport-Security": "max-age=31536000", "Server": ""});
+        site["request_headers"] = json!({});
+        site["route"] = json!([
+            {"upstreams": ["http://127.0.0.1:4001"], "strip_prefix": "/api", "path": "/api/*", "request_headers": {"X-Api": "1"}},
+            {"redirect_status": 301, "redirect": "/new{path}", "path": "/old/*"}
+        ]);
+        let out = replace_site(FILE, 1, &site).unwrap();
+        assert!(out.contains("upstreams = [\"http://127.0.0.1:4000\"]\nread_timeout_secs = 30\nmax_body_size = \"10MB\""), "{out}");
+        assert!(out.contains("[site.health_check]\npath = \"/healthz\"\ninterval_secs = 5"), "{out}");
+        assert!(out.contains("[site.response_headers]\nServer = \"\"\nStrict-Transport-Security"), "{out}");
+        assert!(out.contains("[[site.route]]\npath = \"/api/*\"\nupstreams = [\"http://127.0.0.1:4001\"]\nstrip_prefix = \"/api\""), "{out}");
+        assert!(out.contains("[site.route.request_headers]\nX-Api = \"1\""), "{out}");
+        assert!(out.contains("[[site.route]]\npath = \"/old/*\"\nredirect = \"/new{path}\"\nredirect_status = 301"), "{out}");
+        assert!(!out.contains("site.request_headers]\n\n") && !out.contains("[site.request_headers]"), "{out}");
+        let c = validate(&out).unwrap();
+        assert_eq!(c.sites.lookup("b.example").unwrap().routes.len(), 2);
+        // Saving what was read changes nothing; emptying takes the sections out.
+        let again = to_json(&out).unwrap()["site"][1].clone();
+        assert_eq!(replace_site(&out, 1, &again).unwrap(), out);
+        let mut cleared = again;
+        cleared["route"] = json!([]);
+        cleared["health_check"] = Value::Null;
+        cleared["response_headers"] = json!({});
+        let out = replace_site(&out, 1, &cleared).unwrap();
+        assert!(!out.contains("site.route") && !out.contains("health_check") && !out.contains("response_headers"), "{out}");
+        validate(&out).unwrap();
     }
 
     #[test]

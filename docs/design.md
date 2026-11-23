@@ -44,7 +44,8 @@ client ──TLS──> Pingora listener
   request_filter:
     1. site lookup by Host/SNI          -> 404/421 if unknown
     2. ACL (IP / CIDR allow, deny)      -> allow skips detection
-    3. rate limit (pingora-limits)
+    3. method, max_body_size (413), rate limit
+    3a. route by path; a redirect (site or route) is answered here
     4. body: buffered before upstream connect (early_body_buffer),
        up to body_inspect_limit. A body declared larger than the limit is
        forwarded uninspected (oversize_body = "pass", default) or rejected
@@ -52,8 +53,11 @@ client ──TLS──> Pingora listener
        the limit is always rejected with 413.
     5. engine.inspect(&RequestView) -> Verdict
     6. mode: off | detect (log only) | block (403 + event id)
-  upstream_peer -> forward
-  logging: one structured event per request that scored > 0 or was blocked
+  upstream_peer -> the route's or site's pool, skipping upstreams that are down
+  upstream_request_filter -> forwarding headers, path rewrite, request_headers
+  response_filter -> response_headers
+  logging: one structured event per request that scored > 0 or was blocked;
+           one access-log line per request when access_log is set
 ```
 
 Engine failures (panic, time budget exceeded) follow a per-site `on_error`
@@ -341,6 +345,57 @@ Names are looked up once at start so that a typo shows in the log at once.
 The connection still uses the name for TLS SNI, certificate checks and
 `Host`. Addresses written as IPs skip all this.
 
+## Reverse proxy
+
+What koru does besides inspecting, so that it can stand where nginx or
+Caddy stood in front of an application. The target is Caddy's
+reverse-proxy feature set; the settings are in `koru.example.toml`.
+
+- **Routes** (`[[site.route]]`): a path (exact, or a prefix ending in `*`)
+  with its own upstreams, `strip_prefix`, `rewrite`, headers or a
+  `redirect`. The first match in file order wins. Paths are matched after
+  percent-decoding and resolving `.`/`..`/`//` (case kept), which is how
+  the upstream reads them, so `/x/../api/users` goes where `/api/users`
+  goes. The path is forwarded as the client sent it; when `strip_prefix`
+  cannot be applied to it literally (the prefix arrived encoded) the
+  request gets 400 rather than a guess. Access policy, rules and the
+  engine run before and regardless of routing, on the original path.
+- **Redirects**: a site or a route can answer with `redirect` (301, 302
+  default, 303, 307, 308) built from `{scheme}`, `{host}`, `{path}`,
+  `{query}`, `{uri}`. The configuration is refused unless the target's
+  scheme and host, or its first path segment, are fixed text: a request
+  must not be able to choose the site it is redirected to.
+- **Headers**: `request_headers` and `response_headers` on a site or a
+  route set a header, or remove it with an empty value; the route's are
+  applied after the site's. Connection-level headers cannot be changed.
+- **Timeouts and limits**: `connect_timeout_secs` (5), `read_timeout_secs`
+  and `write_timeout_secs` (no limit by default, as in Caddy, so
+  WebSocket and long polling work untouched), `max_body_size` (413; checked
+  against the declared length and counted for chunked bodies). An upstream
+  that is too slow gets 504, other upstream failures 502.
+- **Failover**: when a connection to an upstream fails, nothing has been
+  sent yet, so the request (with its body) is retried on the site's other
+  upstreams, each once. The failed one is left alone for 10 seconds, then
+  tried again by a real request. If every upstream is down one is tried
+  anyway.
+- **Health checks** (`[site.health_check]`): a background task requests a
+  path from every upstream of the site and its routes; `unhealthy_after`
+  failures in a row take an upstream out, `healthy_after` successes bring
+  it back. State is per configuration: a reload starts every upstream as
+  healthy and checks it at once. The admin overview shows each site's
+  upstreams and which are out.
+- **Access log** (`server.access_log`): one JSON line per request,
+  including those koru refuses; reopened on SIGHUP for rotation.
+- **WebSocket** passes through Pingora's upgrade handling, also on sites
+  in block mode (the handshake request is inspected like any other).
+
+Tested end to end by `scripts/proxy-test.sh`.
+
+Not yet: static files, response compression, custom error pages, basic
+auth (next step); other load-balancing policies, metrics, forward auth,
+on-demand TLS, FastCGI (as needed). Caching, TCP/UDP proxying and HTTP/3
+are out of scope for now.
+
 ## Builds and containers
 
 `koru-cli` has one Cargo feature, `admin`, on by default. Without it
@@ -490,6 +545,13 @@ and for differential tests; the engine does not use it.
   issued by public authorities yet in any case.
 - Listener addresses only change on restart; everything else reloads on
   SIGHUP.
+- Reverse proxy: load balancing is round-robin only; a request is retried
+  on another upstream only when the connection fails, not on a 5xx answer
+  or a timeout after the request was sent; health checks and timeouts are
+  per site, not per route; the response headers settings do not apply to
+  answers koru writes itself (blocks, redirects, errors); route paths have
+  no regular expressions. Throughput and latency under load have not been
+  measured.
 - CRS rule conversion and the bot challenge are not started.
 - mTLS: certificates are checked per host, never per path (TLS cannot ask
   for one only under `/admin`); koru's authority does not renew

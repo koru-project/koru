@@ -1,0 +1,483 @@
+//! What a site does with a request besides inspecting it: routes by path,
+//! redirects, path rewrites and header changes.
+
+use std::collections::BTreeMap;
+
+use http::{HeaderName, HeaderValue};
+use serde::Deserialize;
+
+use crate::upstream::Pool;
+
+/// `[[site.route]]` as written in the file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawRoute {
+    pub path: String,
+    #[serde(default)]
+    pub upstreams: Vec<String>,
+    pub strip_prefix: Option<String>,
+    pub rewrite: Option<String>,
+    pub redirect: Option<String>,
+    pub redirect_status: Option<u16>,
+    #[serde(default)]
+    pub request_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub response_headers: BTreeMap<String, String>,
+}
+
+/// The parts of a request that templates can refer to.
+#[derive(Debug, Clone, Copy)]
+pub struct Target<'a> {
+    pub scheme: &'a str,
+    pub host: &'a str,
+    /// The path as the client sent it.
+    pub path: &'a [u8],
+    /// The query string without its `?`.
+    pub query: Option<&'a [u8]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    Text(Vec<u8>),
+    Scheme,
+    Host,
+    Path,
+    Query,
+    /// The path, and `?query` when there is one.
+    Uri,
+}
+
+/// Text with `{scheme}`, `{host}`, `{path}`, `{query}` and `{uri}` in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Template {
+    parts: Vec<Part>,
+    /// The template says what the query string is.
+    sets_query: bool,
+}
+
+impl Template {
+    fn parse(s: &str, allowed: &[&str]) -> Result<Self, String> {
+        let mut parts = Vec::new();
+        let mut rest = s;
+        while let Some(open) = rest.find('{') {
+            let Some(len) = rest[open..].find('}') else {
+                return Err(format!("{s:?}: `{{` without `}}`"));
+            };
+            let name = &rest[open + 1..open + len];
+            if !allowed.contains(&name) {
+                return Err(format!("{s:?}: unknown placeholder {{{name}}} (known: {})", allowed.iter().map(|a| format!("{{{a}}}")).collect::<Vec<_>>().join(", ")));
+            }
+            if open > 0 {
+                parts.push(Part::Text(rest.as_bytes()[..open].to_vec()));
+            }
+            parts.push(match name {
+                "scheme" => Part::Scheme,
+                "host" => Part::Host,
+                "path" => Part::Path,
+                "query" => Part::Query,
+                _ => Part::Uri,
+            });
+            rest = &rest[open + len + 1..];
+        }
+        if !rest.is_empty() {
+            parts.push(Part::Text(rest.as_bytes().to_vec()));
+        }
+        let sets_query = parts.iter().any(|p| match p {
+            Part::Text(t) => t.contains(&b'?'),
+            Part::Query | Part::Uri => true,
+            _ => false,
+        });
+        Ok(Self { parts, sets_query })
+    }
+
+    pub fn render(&self, t: &Target<'_>) -> Vec<u8> {
+        let mut out = Vec::new();
+        for part in &self.parts {
+            match part {
+                Part::Text(text) => out.extend_from_slice(text),
+                Part::Scheme => out.extend_from_slice(t.scheme.as_bytes()),
+                Part::Host => out.extend_from_slice(t.host.as_bytes()),
+                Part::Path => out.extend_from_slice(t.path),
+                Part::Query => out.extend_from_slice(t.query.unwrap_or_default()),
+                Part::Uri => {
+                    out.extend_from_slice(t.path);
+                    if let Some(q) = t.query {
+                        out.push(b'?');
+                        out.extend_from_slice(q);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Answer with a redirect instead of forwarding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redirect {
+    to: Template,
+    pub status: u16,
+}
+
+impl Redirect {
+    pub fn parse(to: &str, status: Option<u16>) -> Result<Self, String> {
+        let status = status.unwrap_or(302);
+        if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+            return Err(format!("redirect_status must be 301, 302, 303, 307 or 308, not {status}"));
+        }
+        let template = Template::parse(to, &["scheme", "host", "path", "query", "uri"])?;
+        // Where the redirect leads must be fixed by the configuration, not
+        // by the request: `/{path}` would let `//evil.example` through as
+        // a link to another site. Check the template's shape with the
+        // request's parts marked.
+        const VARIABLE: char = '\u{1}';
+        let mut shape = String::new();
+        for part in &template.parts {
+            match part {
+                Part::Text(t) => shape.push_str(&String::from_utf8_lossy(t)),
+                Part::Scheme => shape.push_str("https"),
+                Part::Host => shape.push_str("host.invalid"),
+                Part::Path | Part::Uri => {
+                    shape.push('/');
+                    shape.push(VARIABLE);
+                }
+                Part::Query => shape.push(VARIABLE),
+            }
+        }
+        let fixed = if let Some(rest) = shape.strip_prefix('/') {
+            !rest.starts_with(['/', '\\', VARIABLE])
+        } else if let Some(rest) = shape.strip_prefix("https://").or_else(|| shape.strip_prefix("http://")) {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            !authority.is_empty() && !authority.contains([VARIABLE, '@', '\\'])
+        } else {
+            false
+        };
+        if !fixed {
+            return Err(format!("redirect {to:?} must start with https://name, http://name or a path such as /new"));
+        }
+        Ok(Self { to: template, status })
+    }
+
+    /// The `Location` value, unless the request cannot be put in a header.
+    pub fn location(&self, t: &Target<'_>) -> Option<HeaderValue> {
+        HeaderValue::from_bytes(&self.to.render(t)).ok()
+    }
+}
+
+/// Changes to the path sent to the upstream.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rewrite {
+    strip_prefix: Option<Vec<u8>>,
+    to: Option<Template>,
+}
+
+impl Rewrite {
+    pub fn parse(strip_prefix: Option<&str>, rewrite: Option<&str>) -> Result<Self, String> {
+        if let Some(p) = strip_prefix
+            && (!p.starts_with('/') || p.len() < 2 || p.contains(['*', '?', '#']))
+        {
+            return Err(format!("strip_prefix {p:?} must be a path such as /api"));
+        }
+        let to = match rewrite {
+            Some(r) if !r.starts_with('/') => return Err(format!("rewrite {r:?} must start with /")),
+            Some(r) => Some(Template::parse(r, &["path", "query"])?),
+            None => None,
+        };
+        Ok(Self { strip_prefix: strip_prefix.map(|p| p.trim_end_matches('/').as_bytes().to_vec()), to })
+    }
+
+    pub fn is_noop(&self) -> bool {
+        self.strip_prefix.is_none() && self.to.is_none()
+    }
+
+    /// The request target for the upstream. `None` when the path does not
+    /// literally start with the prefix to strip (it was written in some
+    /// encoded form), in which case the request is refused rather than guessed at.
+    pub fn apply(&self, path: &[u8], query: Option<&[u8]>) -> Option<Vec<u8>> {
+        let mut path = path;
+        if let Some(prefix) = &self.strip_prefix {
+            let rest = path.strip_prefix(&prefix[..])?;
+            if !rest.is_empty() && rest[0] != b'/' {
+                return None;
+            }
+            path = if rest.is_empty() { b"/" } else { rest };
+        }
+        let mut out = match &self.to {
+            Some(t) => {
+                let out = t.render(&Target { scheme: "", host: "", path, query });
+                if t.sets_query {
+                    return Some(out);
+                }
+                out
+            }
+            None => path.to_vec(),
+        };
+        if let Some(q) = query {
+            out.push(b'?');
+            out.extend_from_slice(q);
+        }
+        Some(out)
+    }
+}
+
+/// Headers that describe one connection; rewriting them breaks the proxy.
+const UNTOUCHABLE: &[&str] = &["connection", "content-length", "transfer-encoding", "upgrade", "te", "trailer", "keep-alive", "proxy-connection"];
+
+/// Headers to set (or, with an empty value, remove).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeaderOps(Vec<(HeaderName, String, Option<HeaderValue>)>);
+
+impl HeaderOps {
+    pub fn parse(map: &BTreeMap<String, String>) -> Result<Self, String> {
+        let mut ops = Vec::new();
+        for (name, value) in map {
+            let parsed: HeaderName = name.parse().map_err(|_| format!("{name:?} is not a header name"))?;
+            if UNTOUCHABLE.contains(&parsed.as_str()) {
+                return Err(format!("the {name} header belongs to the connection and cannot be changed"));
+            }
+            let value = if value.is_empty() { None } else { Some(HeaderValue::from_str(value).map_err(|_| format!("{name}: {value:?} is not a header value"))?) };
+            ops.push((parsed, name.clone(), value));
+        }
+        Ok(Self(ops))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn apply_request(&self, h: &mut pingora::http::RequestHeader) -> pingora::Result<()> {
+        for (name, written, value) in &self.0 {
+            match value {
+                Some(v) => h.insert_header(written.clone(), v.clone())?,
+                None => {
+                    h.remove_header(name);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn apply_response(&self, h: &mut pingora::http::ResponseHeader) -> pingora::Result<()> {
+        for (name, written, value) in &self.0 {
+            match value {
+                Some(v) => h.insert_header(written.clone(), v.clone())?,
+                None => {
+                    h.remove_header(name);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Which paths a route is for: `/login` or `/api/*`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutePath {
+    text: Vec<u8>,
+    prefix: bool,
+}
+
+impl RoutePath {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        if !s.starts_with('/') {
+            return Err(format!("path {s:?} must start with /"));
+        }
+        let (text, prefix) = match s.strip_suffix('*') {
+            Some(p) => (p, true),
+            None => (s, false),
+        };
+        if text.contains('*') {
+            return Err(format!("path {s:?}: `*` is only allowed at the end"));
+        }
+        Ok(Self { text: text.as_bytes().to_vec(), prefix })
+    }
+
+    /// Match the path as the upstream will read it (see [`canonical_path`]).
+    pub fn matches(&self, canonical: &[u8]) -> bool {
+        if !self.prefix {
+            return canonical == self.text;
+        }
+        // `/api/*` is also for `/api` itself.
+        canonical.starts_with(&self.text) || self.text.strip_suffix(b"/").is_some_and(|dir| !dir.is_empty() && canonical == dir)
+    }
+
+    fn covers_prefix(&self, prefix: &[u8]) -> bool {
+        self.text.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+    }
+}
+
+/// The path with percent-encoding undone, `.` and `..` applied and repeated
+/// slashes removed, so that `/a/../api/x` and `/%61pi/x` are routed as what
+/// they are. Case is kept.
+pub fn canonical_path(raw: &[u8]) -> Vec<u8> {
+    crate::rules::normalise(raw, false)
+}
+
+/// One `[[site.route]]`: part of a site handled differently.
+#[derive(Debug)]
+pub struct Route {
+    pub path: RoutePath,
+    /// Its own upstreams; the site's when absent.
+    pub pool: Option<Pool>,
+    pub rewrite: Rewrite,
+    pub redirect: Option<Redirect>,
+    pub request_headers: HeaderOps,
+    pub response_headers: HeaderOps,
+}
+
+impl Route {
+    pub fn parse(raw: RawRoute, pool: Option<Pool>) -> Result<Self, String> {
+        let path = RoutePath::parse(&raw.path)?;
+        let at = |e: String| format!("route {}: {e}", raw.path);
+        let redirect = raw.redirect.as_deref().map(|r| Redirect::parse(r, raw.redirect_status)).transpose().map_err(at)?;
+        if redirect.is_none() && raw.redirect_status.is_some() {
+            return Err(at("redirect_status needs redirect".into()));
+        }
+        let rewrite = Rewrite::parse(raw.strip_prefix.as_deref(), raw.rewrite.as_deref()).map_err(at)?;
+        if redirect.is_some() && (pool.is_some() || !rewrite.is_noop() || !raw.request_headers.is_empty() || !raw.response_headers.is_empty()) {
+            return Err(at("a redirect answers by itself; upstreams, rewrites and headers do not apply".into()));
+        }
+        if let Some(prefix) = &rewrite.strip_prefix
+            && !path.covers_prefix(prefix)
+        {
+            return Err(at(format!("strip_prefix {:?} is not the start of the route's path", String::from_utf8_lossy(prefix))));
+        }
+        Ok(Self {
+            path,
+            pool,
+            rewrite,
+            redirect,
+            request_headers: HeaderOps::parse(&raw.request_headers).map_err(|e| at(format!("request_headers: {e}")))?,
+            response_headers: HeaderOps::parse(&raw.response_headers).map_err(|e| at(format!("response_headers: {e}")))?,
+        })
+    }
+}
+
+/// A size in bytes: a number, or text such as `"10MB"`.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum RawSize {
+    Bytes(u64),
+    Text(String),
+}
+
+impl RawSize {
+    pub fn bytes(&self) -> Result<u64, String> {
+        match self {
+            Self::Bytes(n) => Ok(*n),
+            Self::Text(s) => {
+                let t = s.trim().to_ascii_lowercase();
+                let digits = t.trim_end_matches(|c: char| c.is_ascii_alphabetic()).trim();
+                let scale: u64 = match t[digits.len()..].trim() {
+                    "" | "b" => 1,
+                    "k" | "kb" => 1 << 10,
+                    "m" | "mb" => 1 << 20,
+                    "g" | "gb" => 1 << 30,
+                    _ => return Err(format!("{s:?} is not a size; write bytes or e.g. \"10MB\"")),
+                };
+                digits.parse::<u64>().ok().and_then(|n| n.checked_mul(scale)).ok_or_else(|| format!("{s:?} is not a size; write bytes or e.g. \"10MB\""))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target<'a>(path: &'a str, query: Option<&'a str>) -> Target<'a> {
+        Target { scheme: "http", host: "www.example.com", path: path.as_bytes(), query: query.map(str::as_bytes) }
+    }
+
+    #[test]
+    fn redirects() {
+        let r = Redirect::parse("https://example.com{uri}", Some(301)).unwrap();
+        assert_eq!(r.location(&target("/a", Some("b=1"))).unwrap(), "https://example.com/a?b=1");
+        assert_eq!(r.location(&target("/a", None)).unwrap(), "https://example.com/a");
+        assert_eq!(Redirect::parse("/new{path}", None).unwrap().status, 302);
+        assert_eq!(Redirect::parse("https://{host}/x?{query}", None).unwrap().location(&target("/a", Some("q"))).unwrap(), "https://www.example.com/x?q");
+        assert!(Redirect::parse("{scheme}://{host}/maintenance", None).is_ok());
+        assert!(Redirect::parse("/", None).is_ok());
+        // Nothing that lets the request choose the site it is sent to.
+        for bad in ["{path}", "/{path}", "//{path}", "https://{path}", "https://", "example.com", "/\\{path}", "{uri}"] {
+            assert!(Redirect::parse(bad, None).is_err(), "{bad}");
+        }
+        assert!(Redirect::parse("/x", Some(200)).unwrap_err().contains("redirect_status"));
+        assert!(Redirect::parse("/x{nope}", None).unwrap_err().contains("unknown placeholder"));
+        assert!(Redirect::parse("/x{path", None).is_err());
+        // A path that cannot be a header value gives no redirect.
+        assert!(r.location(&Target { scheme: "http", host: "a", path: b"/a\nb", query: None }).is_none());
+    }
+
+    #[test]
+    fn rewrites() {
+        let strip = Rewrite::parse(Some("/api/"), None).unwrap();
+        assert_eq!(strip.apply(b"/api/users", Some(b"p=1")).unwrap(), b"/users?p=1");
+        assert_eq!(strip.apply(b"/api", None).unwrap(), b"/");
+        assert_eq!(strip.apply(b"/apix", None), None);
+        assert_eq!(strip.apply(b"/%61pi/users", None), None);
+        let both = Rewrite::parse(Some("/old"), Some("/v2{path}")).unwrap();
+        assert_eq!(both.apply(b"/old/a", Some(b"x")).unwrap(), b"/v2/a?x");
+        let fixed = Rewrite::parse(None, Some("/index.php?route={path}&{query}")).unwrap();
+        assert_eq!(fixed.apply(b"/a", Some(b"x=1")).unwrap(), b"/index.php?route=/a&x=1");
+        assert!(Rewrite::parse(Some("api"), None).is_err());
+        assert!(Rewrite::parse(Some("/"), None).is_err());
+        assert!(Rewrite::parse(None, Some("v2")).is_err());
+        assert!(Rewrite::parse(None, Some("/{host}")).is_err());
+        assert!(Rewrite::default().is_noop());
+    }
+
+    #[test]
+    fn route_paths() {
+        let api = RoutePath::parse("/api/*").unwrap();
+        assert!(api.matches(&canonical_path(b"/api/users")));
+        assert!(api.matches(&canonical_path(b"/%61pi/users")));
+        assert!(api.matches(&canonical_path(b"/x/../api//users")));
+        assert!(!api.matches(&canonical_path(b"/api/../admin")));
+        assert!(!api.matches(&canonical_path(b"/API/users")), "case matters");
+        assert!(api.matches(&canonical_path(b"/api")), "the directory itself");
+        assert!(!api.matches(&canonical_path(b"/apix")));
+        assert!(!RoutePath::parse("/*").unwrap().matches(b""));
+        assert!(RoutePath::parse("/api*").unwrap().matches(b"/api"));
+        let exact = RoutePath::parse("/login").unwrap();
+        assert!(exact.matches(b"/login") && !exact.matches(b"/login/x"));
+        assert!(RoutePath::parse("api").is_err() && RoutePath::parse("/a/*/b").is_err());
+    }
+
+    fn raw(text: &str) -> RawRoute {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn routes() {
+        let r = Route::parse(raw("path='/api/*'\nstrip_prefix='/api'\n[response_headers]\nServer=''\nX-Frame-Options='DENY'"), None).unwrap();
+        assert!(!r.rewrite.is_noop() && !r.response_headers.is_empty());
+        let e = |t: &str| Route::parse(raw(t), None).unwrap_err();
+        assert!(e("path='/api/*'\nstrip_prefix='/other'").contains("not the start"));
+        assert!(e("path='/a'\nredirect='/b'\nrewrite='/c'").contains("answers by itself"));
+        assert!(e("path='/a'\nredirect_status=301").contains("needs redirect"));
+        assert!(e("path='/a'\n[request_headers]\nConnection='close'").contains("belongs to the connection"));
+        assert!(e("path='/a'\n[request_headers]\n'bad name'='x'").contains("not a header name"));
+    }
+
+    #[test]
+    fn headers() {
+        let ops = HeaderOps::parse(&BTreeMap::from([("X-Env".to_string(), "prod".to_string()), ("Server".to_string(), String::new())])).unwrap();
+        let mut resp = pingora::http::ResponseHeader::build(200, None).unwrap();
+        resp.insert_header("Server", "upstream").unwrap();
+        resp.insert_header("x-env", "dev").unwrap();
+        ops.apply_response(&mut resp).unwrap();
+        assert!(resp.headers.get("server").is_none());
+        assert_eq!(resp.headers.get_all("x-env").iter().collect::<Vec<_>>(), ["prod"]);
+    }
+
+    #[test]
+    fn sizes() {
+        let size = |t: &str| toml::from_str::<BTreeMap<String, RawSize>>(&format!("v = {t}")).unwrap()["v"].bytes();
+        assert_eq!(size("1048576"), Ok(1 << 20));
+        assert_eq!(size("\"10MB\""), Ok(10 << 20));
+        assert_eq!(size("\"512 k\""), Ok(512 << 10));
+        assert_eq!(size("\"2GB\""), Ok(2 << 30));
+        assert!(size("\"ten\"").is_err() && size("\"10XB\"").is_err() && size("\"99999999999GB\"").is_err());
+    }
+}

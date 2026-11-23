@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { api, type Certificate, type Top } from '../api'
+import { api, type Certificate, type SiteStatus, type Top } from '../api'
 import { StackedBars } from '../components/StackedBars'
 import { Empty, ModeBadge, Notice, errorText } from '../components/ui'
 import { dateTime, duration, number, time } from '../format'
@@ -34,6 +34,22 @@ function TopList({ title, items, param }: { title: string; items: Top[]; param: 
         </ul>
       )}
     </section>
+  )
+}
+
+/** How many of a site's upstreams are in use, and which are not. */
+function UpstreamHealth({ site }: { site: SiteStatus }) {
+  const { t } = useTranslation()
+  const all = site.upstream_health ?? []
+  if (all.length === 0) return <span className="muted small">—</span>
+  const out = all.filter((u) => u.state !== 'up')
+  const label = t('overview.upstreamsUp', { up: all.length - out.length, total: all.length })
+  if (out.length === 0) return <span className="badge good">{label}</span>
+  return (
+    <>
+      <span className={`badge ${out.length === all.length ? 'bad' : 'warn'}`}>{label}</span>
+      <div className="muted small mono">{out.map((u) => `${u.upstream} (${t(`overview.upstream_${u.state}`)})`).join(', ')}</div>
+    </>
   )
 }
 
@@ -148,6 +164,7 @@ export default function Overview() {
                 <tr>
                   <th>{t('sites.hosts')}</th>
                   <th>{t('sites.mode')}</th>
+                  <th>{t('overview.upstreams')}</th>
                   <th className="num">{t('overview.requests')}</th>
                   <th className="num">{t('overview.blocked')}</th>
                   <th className="num">{t('overview.detected')}</th>
@@ -161,6 +178,9 @@ export default function Overview() {
                     </td>
                     <td>
                       <ModeBadge mode={site.mode} />
+                    </td>
+                    <td>
+                      <UpstreamHealth site={site} />
                     </td>
                     <td className="num">{number(site.requests)}</td>
                     <td className="num">{number(site.blocked)}</td>

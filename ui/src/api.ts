@@ -52,6 +52,7 @@ export interface SiteStatus {
   name: string
   hosts: string[]
   upstreams: string[]
+  upstream_health: { upstream: string; state: 'up' | 'resting' | 'down' }[]
   mode: 'off' | 'detect' | 'block'
   tls: 'none' | 'files' | 'acme'
   requests: number
@@ -163,7 +164,18 @@ export interface EventStats {
 /** A site as written in the configuration file. */
 export interface SiteConfig {
   hosts: string[]
-  upstreams: string[]
+  upstreams?: string[]
+  redirect?: string
+  redirect_status?: number
+  connect_timeout_secs?: number
+  read_timeout_secs?: number
+  write_timeout_secs?: number
+  /** Bytes, or text such as "10MB". */
+  max_body_size?: number | string
+  health_check?: HealthCheck
+  request_headers?: Headers
+  response_headers?: Headers
+  route?: Route[]
   mode?: 'off' | 'detect' | 'block'
   threshold?: number
   block_status?: number
@@ -183,6 +195,29 @@ export interface SiteConfig {
   exclude?: Exclusion[]
   rule?: Rule[]
   [key: string]: unknown
+}
+
+/** Header name to value; an empty value removes the header. */
+export type Headers = Record<string, string>
+
+export interface HealthCheck {
+  path: string
+  interval_secs?: number
+  timeout_secs?: number
+  unhealthy_after?: number
+  healthy_after?: number
+}
+
+/** Part of a site handled differently: its own upstreams, path or redirect. */
+export interface Route {
+  path: string
+  upstreams?: string[]
+  strip_prefix?: string
+  rewrite?: string
+  redirect?: string
+  redirect_status?: number
+  request_headers?: Headers
+  response_headers?: Headers
 }
 
 export interface Exclusion {

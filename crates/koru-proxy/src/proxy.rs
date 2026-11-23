@@ -3,7 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
@@ -28,6 +28,8 @@ pub struct Runtime {
     pub trusted_proxies: IpSet,
     pub engine: Engine,
     pub events: EventSink,
+    /// One line per request, when an access log is configured.
+    access: Option<EventSink>,
     pub telemetry: Arc<Telemetry>,
     /// Each site's counters, looked up by site name without a lock.
     counters: HashMap<String, Arc<SiteCounters>>,
@@ -40,8 +42,9 @@ impl Runtime {
             Some(path) => EventSink::open(path)?,
             None => EventSink::to_log(),
         };
+        let access = config.access_log.as_deref().map(EventSink::open).transpose()?;
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events, telemetry, counters })
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events, access, telemetry, counters })
     }
 
     fn counters(&self, site: &Site) -> Option<&SiteCounters> {
@@ -85,6 +88,18 @@ pub struct Ctx {
     prefix: Option<Prefix>,
     /// The verified client certificate: subject and SHA-256 fingerprint.
     client_cert: Option<(String, String)>,
+    /// The site's route this request falls under.
+    route: Option<usize>,
+    /// The request target for the upstream, when a route changes it.
+    rewritten: Option<Vec<u8>>,
+    /// The upstream chosen for this attempt, and those that failed before it.
+    picked: Option<usize>,
+    tried: Vec<usize>,
+    /// The upstream that was reached.
+    upstream: Option<String>,
+    /// Request body bytes so far, for `max_body_size`.
+    body_seen: u64,
+    started: Option<Instant>,
 }
 
 struct Prefix {
@@ -154,6 +169,20 @@ fn request_host(session: &Session) -> Option<&str> {
         .get(http::header::HOST)
         .and_then(|v| v.to_str().ok())
         .or_else(|| req.uri.host())
+}
+
+/// The request's path and query string (without its `?`), as sent.
+fn path_and_query(req: &pingora::http::RequestHeader) -> (&[u8], Option<&[u8]>) {
+    let raw = req.raw_path();
+    if raw.first() == Some(&b'/') {
+        return match raw.iter().position(|&b| b == b'?') {
+            Some(i) => (&raw[..i], Some(&raw[i + 1..])),
+            None => (raw, None),
+        };
+    }
+    // `GET http://host/path` and `OPTIONS *`.
+    let path = req.uri.path();
+    (if path.starts_with('/') { path.as_bytes() } else { b"/" }, req.uri.query().map(str::as_bytes))
 }
 
 fn declared_length(session: &Session) -> Option<usize> {
@@ -270,7 +299,7 @@ impl ProxyHttp for KoruProxy {
     type CTX = Ctx;
 
     fn new_ctx(&self) -> Self::CTX {
-        Ctx::default()
+        Ctx { started: Some(Instant::now()), ..Ctx::default() }
     }
 
     /// Hold the body until `request_filter` has inspected it.
@@ -373,10 +402,52 @@ impl ProxyHttp for KoruProxy {
         if !site.allowed_methods.iter().any(|m| m == method) {
             return refuse(session, &rt, &site, client, 405, "method not allowed", None).await;
         }
+        if let Some(max) = site.max_body_size
+            && declared_length(session).is_some_and(|n| n as u64 > max)
+        {
+            return refuse(session, &rt, &site, client, 413, "request body too large", None).await;
+        }
         if let (Some(limit), Some(ip), false) = (site.rate_limit.as_ref(), client, trusted)
             && let Err(retry) = limit.check(ip)
         {
             return refuse(session, &rt, &site, client, 429, "rate limit exceeded", Some(retry)).await;
+        }
+        // Where the request goes: a redirect, or a route's upstreams and path.
+        let (redirect, rewritten) = {
+            let header = session.req_header();
+            let (path, query) = path_and_query(header);
+            ctx.route = site.route_for(path);
+            let route = ctx.route.map(|i| &site.routes[i]);
+            let host = crate::config::normalize_host(request_host(session).unwrap_or_default());
+            let host = if host.contains(':') { format!("[{host}]") } else { host };
+            let target = crate::route::Target { scheme: if ctx.tls { "https" } else { "http" }, host: &host, path, query };
+            let redirect = site.redirect.as_ref().or(route.and_then(|r| r.redirect.as_ref())).map(|r| (r.status, r.location(&target)));
+            let rewritten = route.filter(|r| !r.rewrite.is_noop()).map(|r| r.rewrite.apply(path, query));
+            (redirect, rewritten)
+        };
+        match redirect {
+            Some((status, Some(location))) => {
+                let mut resp = ResponseHeader::build(status, Some(2))?;
+                resp.insert_header(http::header::LOCATION, location)?;
+                resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
+                session.write_response_header(Box::new(resp), true).await?;
+                return Ok(true);
+            }
+            Some((_, None)) => {
+                respond_json(session, 400, r#"{"error":"bad request path"}"#.to_string()).await?;
+                return Ok(true);
+            }
+            None => {}
+        }
+        match rewritten {
+            Some(Some(target)) => ctx.rewritten = Some(target),
+            // The path reaches the route only in an encoded form; what the
+            // upstream would make of it after rewriting is anyone's guess.
+            Some(None) => {
+                respond_json(session, 400, r#"{"error":"bad request path"}"#.to_string()).await?;
+                return Ok(true);
+            }
+            None => {}
         }
         // The site's own rules, in order; the first block or allow decides.
         if !site.rules.is_empty() && !trusted {
@@ -439,8 +510,15 @@ impl ProxyHttp for KoruProxy {
     /// any of it reaches the upstream: chunks are held back until that much
     /// has arrived (or the body ends), judged, and then released together.
     async fn request_body_filter(&self, session: &mut Session, body: &mut Option<Bytes>, end_of_stream: bool, ctx: &mut Self::CTX) -> Result<()> {
-        let Some(prefix) = ctx.prefix.as_mut() else { return Ok(()) };
         let Some(site) = ctx.site.clone() else { return Ok(()) };
+        if let (Some(max), Some(chunk)) = (site.max_body_size, body.as_ref()) {
+            // Bodies without a declared length are counted as they arrive.
+            ctx.body_seen += chunk.len() as u64;
+            if ctx.body_seen > max {
+                return pingora::Error::e_explain(pingora::ErrorType::HTTPStatus(413), "request body too large");
+            }
+        }
+        let Some(prefix) = ctx.prefix.as_mut() else { return Ok(()) };
         if let Some(chunk) = body.take() {
             prefix.held.extend_from_slice(&chunk);
         }
@@ -486,23 +564,131 @@ impl ProxyHttp for KoruProxy {
         if let Some(host) = inherited("x-forwarded-host").or_else(|| request_host(session).map(str::to_string)) {
             upstream.insert_header("x-forwarded-host", host)?;
         }
+        if let Some(target) = &ctx.rewritten {
+            upstream.set_raw_path(target)?;
+        }
+        if let Some(site) = &ctx.site {
+            site.request_headers.apply_request(upstream)?;
+            if let Some(route) = ctx.route.and_then(|i| site.routes.get(i)) {
+                route.request_headers.apply_request(upstream)?;
+            }
+        }
         Ok(())
+    }
+
+    async fn response_filter(&self, _session: &mut Session, response: &mut ResponseHeader, ctx: &mut Self::CTX) -> Result<()> {
+        if let Some(site) = &ctx.site {
+            site.response_headers.apply_response(response)?;
+            if let Some(route) = ctx.route.and_then(|i| site.routes.get(i)) {
+                route.response_headers.apply_response(response)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A connection could not be made: leave that upstream alone for a
+    /// while and, when the site has another, send the request there.
+    /// Nothing has been sent yet, so this is safe for any request.
+    fn fail_to_connect(&self, _session: &mut Session, _peer: &HttpPeer, ctx: &mut Self::CTX, mut e: Box<pingora::Error>) -> Box<pingora::Error> {
+        let (Some(site), Some(i)) = (ctx.site.as_ref(), ctx.picked.take()) else { return e };
+        let Some(pool) = site.pool(ctx.route) else { return e };
+        if pool.connect_failed(i) {
+            log::warn!("site {}: cannot connect to upstream {} ({e}); trying it again in a while", site.name, pool.upstream(i));
+        }
+        ctx.tried.push(i);
+        e.set_retry(ctx.tried.len() < pool.len());
+        e
+    }
+
+    async fn connected_to_upstream(&self, _session: &mut Session, _reused: bool, peer: &HttpPeer, _fd: std::os::unix::io::RawFd, _digest: Option<&pingora::protocols::Digest>, ctx: &mut Self::CTX) -> Result<()> {
+        if let (Some(site), Some(i)) = (ctx.site.as_ref(), ctx.picked)
+            && let Some(pool) = site.pool(ctx.route)
+        {
+            pool.connected(i);
+        }
+        ctx.upstream = Some(peer._address.to_string());
+        Ok(())
+    }
+
+    /// The answer when proxying fails. As Pingora's own, except that an
+    /// upstream that is too slow gets 504 rather than 502.
+    async fn fail_to_proxy(&self, session: &mut Session, e: &pingora::Error, _ctx: &mut Self::CTX) -> pingora::proxy::FailToProxy {
+        use pingora::{ErrorSource, ErrorType};
+        let code = match (e.etype(), e.esource()) {
+            (ErrorType::HTTPStatus(code), _) => *code,
+            (ErrorType::ConnectTimedout | ErrorType::TLSHandshakeTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout, ErrorSource::Upstream) => 504,
+            (_, ErrorSource::Upstream) => 502,
+            // The client's connection is already gone.
+            (ErrorType::WriteError | ErrorType::ReadError | ErrorType::ConnectionClosed, ErrorSource::Downstream) => 0,
+            (_, ErrorSource::Downstream) => 400,
+            (_, ErrorSource::Internal | ErrorSource::Unset) => 500,
+        };
+        if code > 0
+            && let Err(e) = session.respond_error(code).await
+        {
+            log::error!("failed to send error response to downstream: {e}");
+        }
+        pingora::proxy::FailToProxy { error_code: code, can_reuse_downstream: false }
+    }
+
+    /// The access log: one line per request, whatever became of it.
+    async fn logging(&self, session: &mut Session, error: Option<&pingora::Error>, ctx: &mut Self::CTX) {
+        let rt = self.runtime.load();
+        let Some(log) = &rt.access else { return };
+        let req = session.req_header();
+        let header = |name: http::HeaderName| req.headers.get(name).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+        log.write(serde_json::json!({
+            "site": ctx.site.as_ref().map(|s| s.name.as_str()),
+            "host": request_host(session),
+            "client": ctx.client.or_else(|| peer_ip(session)).map(|a| a.to_string()),
+            "method": req.method.as_str(),
+            "target": String::from_utf8_lossy(req.raw_path()),
+            "protocol": format!("{:?}", req.version),
+            "tls": ctx.tls,
+            "status": session.response_written().map_or(0, |r| r.status.as_u16()),
+            "bytes": session.body_bytes_sent(),
+            "duration_ms": ctx.started.map_or(0, |t| t.elapsed().as_millis() as u64),
+            "upstream": ctx.upstream,
+            "user_agent": header(http::header::USER_AGENT),
+            "referer": header(http::header::REFERER),
+            "error": error.map(|e| e.to_string()),
+        }));
     }
 
     async fn upstream_peer(&self, _session: &mut Session, ctx: &mut Self::CTX) -> Result<Box<HttpPeer>> {
         let Some(site) = ctx.site.as_ref() else {
             return pingora::Error::e_explain(pingora::ErrorType::InternalError, "no site selected");
         };
-        let up = site.pick_upstream();
-        let ip = match up.ip {
-            Some(ip) => ip,
-            None => match self.resolver.resolve(&up.host).await {
-                Ok(ip) => ip,
-                Err(e) => return pingora::Error::e_explain(pingora::ErrorType::ConnectNoRoute, e),
-            },
+        let Some(pool) = site.pool(ctx.route) else {
+            return pingora::Error::e_explain(pingora::ErrorType::InternalError, "the site has no upstream");
         };
-        // The name, not the address, is what the upstream's certificate and
-        // virtual hosting expect.
-        Ok(Box::new(HttpPeer::new(std::net::SocketAddr::new(ip, up.port), up.tls, up.host.clone())?))
+        loop {
+            let Some(i) = pool.pick(&ctx.tried) else {
+                return pingora::Error::e_explain(pingora::ErrorType::ConnectNoRoute, "no upstream could be reached");
+            };
+            let up = pool.upstream(i);
+            let ip = match up.ip {
+                Some(ip) => ip,
+                None => match self.resolver.resolve(&up.host).await {
+                    Ok(ip) => ip,
+                    Err(e) => {
+                        if pool.connect_failed(i) {
+                            log::warn!("site {}: upstream {up}: {e}; trying it again in a while", site.name);
+                        }
+                        ctx.tried.push(i);
+                        continue;
+                    }
+                },
+            };
+            ctx.picked = Some(i);
+            // The name, not the address, is what the upstream's certificate and
+            // virtual hosting expect.
+            let mut peer = HttpPeer::new(std::net::SocketAddr::new(ip, up.port), up.tls, up.host.clone())?;
+            peer.options.connection_timeout = Some(site.connect_timeout);
+            peer.options.total_connection_timeout = Some(site.connect_timeout);
+            peer.options.read_timeout = site.read_timeout;
+            peer.options.write_timeout = site.write_timeout;
+            return Ok(Box::new(peer));
+        }
     }
 }

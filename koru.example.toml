@@ -12,6 +12,9 @@ listen_http = ["0.0.0.0:8080"]
 # One JSON line per event (attacks, refusals). Without it, events go to the
 # process log. The file is reopened on SIGHUP, so rotate it and then signal.
 # event_log = "/var/log/koru/events.jsonl"
+# One JSON line per request (site, client, method, target, status, bytes,
+# duration_ms, upstream, user agent). Off unless set; reopened on SIGHUP.
+# access_log = "/var/log/koru/access.jsonl"
 
 # Automatic certificates (ACME, HTTP-01 challenge) for sites with
 # `tls = "acme"`. Each host name must resolve to this machine and reach
@@ -44,7 +47,7 @@ listen_http = ["0.0.0.0:8080"]
 
 [[site]]
 hosts = ["example.com", "*.example.com"]   # "*" matches any other host
-upstreams = ["http://127.0.0.1:3000"]      # several entries are used round-robin; host names are resolved and cached by TTL
+upstreams = ["http://127.0.0.1:3000"]      # several entries are used in turn; host names are resolved and cached by TTL
 mode = "detect"                            # off | detect (log only) | block
 threshold = 5                              # anomaly score at which a request is an attack
 block_status = 403                         # status sent for a blocked request
@@ -52,6 +55,18 @@ on_error = "pass"                          # pass | block, when the engine itsel
 body_inspect_limit = 1048576               # bytes of body held and inspected
 oversize_body = "pass"                     # larger bodies: pass (inspect the first part, stream the rest) | reject (413)
 body_timeout_secs = 10
+
+# Forwarding. An upstream that refuses a connection is left alone for 10
+# seconds and the request goes to the next one.
+# connect_timeout_secs = 5                 # default 5
+# read_timeout_secs = 60                   # longest wait for the upstream's next piece; slower gets 504. Default: no limit
+# write_timeout_secs = 60                  # default: no limit
+# max_body_size = "100MB"                  # larger requests get 413; bytes or KB/MB/GB. Default: no limit
+#
+# Instead of upstreams, answer everything with a redirect. Placeholders:
+# {scheme} {host} {path} {query} {uri} (path and query).
+# redirect = "https://example.com{uri}"
+# redirect_status = 301                    # 301 | 302 (default) | 303 | 307 | 308
 
 # Automatic certificates from Let's Encrypt: `tls = "acme"` (needs the
 # [server.acme] section below). Or your own files:
@@ -76,6 +91,49 @@ body_timeout_secs = 10
 # [site.rate_limit]
 # requests = 300
 # window_secs = 60
+
+# Headers set on requests to the upstream and on its responses to the
+# client. An empty value removes the header. koru always sets
+# X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host and X-Real-IP.
+# [site.request_headers]
+# X-Env = "production"
+#
+# [site.response_headers]
+# Strict-Transport-Security = "max-age=31536000"
+# Server = ""
+#
+# Ask every upstream for this path now and then. One that answers with a
+# status of 400 or more, or not in time, gets no requests until it passes.
+# [site.health_check]
+# path = "/healthz"
+# interval_secs = 10
+# timeout_secs = 3
+# unhealthy_after = 2                      # failures in a row before it is skipped
+# healthy_after = 1                        # successes in a row before it is used again
+#
+# Routes: parts of the site that go to other servers, are changed on the
+# way, or are redirected. `path` is exact, or a prefix when it ends in `*`
+# (`/api/*` also covers `/api`). The first route that matches is used; a
+# request that matches none follows the site's own settings. Paths are
+# compared after decoding and resolving `..`, as the upstream will read
+# them. Access policy, rules and inspection apply to routed requests too,
+# and see the path as the client sent it.
+# [[site.route]]
+# path = "/api/*"
+# upstreams = ["http://127.0.0.1:4000"]    # default: the site's
+# strip_prefix = "/api"                    # /api/users is forwarded as /users
+#
+# [[site.route]]
+# path = "/v1/*"
+# strip_prefix = "/v1"
+# rewrite = "/v2{path}"                    # placeholders: {path} {query}
+# [site.route.response_headers]
+# Cache-Control = "no-store"
+#
+# [[site.route]]
+# path = "/old/*"
+# redirect = "/new{path}"
+# redirect_status = 301
 
 # Your own rules, checked in order after the access policy; the first block
 # or allow that matches decides. A rule matches when all its conditions do.

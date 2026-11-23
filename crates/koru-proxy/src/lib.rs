@@ -7,9 +7,11 @@ pub mod mtls;
 pub mod policy;
 pub mod proxy;
 pub mod resolve;
+pub mod route;
 pub mod rules;
 pub mod telemetry;
 pub mod tls;
+pub mod upstream;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -301,6 +303,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
         log::info!("acme: certificates from {} are kept in {}", settings.directory, settings.dir.display());
         server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake }));
     }
+    server.add_service(background_service("health checks", upstream::Checker { runtime: runtime.clone(), resolver: resolver.clone() }));
     if !upstream_names.is_empty() {
         server.add_service(background_service("dns warm-up", WarmUp { resolver, names: upstream_names }));
     }

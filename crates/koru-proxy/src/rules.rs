@@ -144,9 +144,21 @@ pub struct View<'a> {
 /// Used for block rules, so that `/Admin`, `/%61dmin` and `/x/../admin` are
 /// all still `/admin`.
 pub fn normalise_path(raw: &[u8]) -> Vec<u8> {
+    normalise(raw, true)
+}
+
+/// [`normalise_path`], with or without lowercasing.
+pub fn normalise(raw: &[u8], lowercase: bool) -> Vec<u8> {
     let decoded = url_decode(raw, false).unwrap_or_else(|| raw.to_vec());
     let mut segments: Vec<&[u8]> = Vec::new();
-    let unified: Vec<u8> = decoded.iter().map(|&b| if b == b'\\' { b'/' } else { b.to_ascii_lowercase() }).collect();
+    let unified: Vec<u8> = decoded
+        .iter()
+        .map(|&b| match b {
+            b'\\' => b'/',
+            _ if lowercase => b.to_ascii_lowercase(),
+            _ => b,
+        })
+        .collect();
     for seg in unified.split(|&b| b == b'/') {
         // `;params` after a segment are ignored by Java servers.
         let seg = seg.split(|&b| b == b';').next().unwrap_or(seg);

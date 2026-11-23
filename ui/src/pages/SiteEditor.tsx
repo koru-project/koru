@@ -3,8 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
-import { ApiError, api, type Condition, type Exclusion, type Rule, type SiteConfig, type Test } from '../api'
-import { Dialog, Field, LinesInput, Notice, clean, errorText } from '../components/ui'
+import { ApiError, api, type Condition, type Exclusion, type Headers, type HealthCheck, type Route, type Rule, type SiteConfig, type Test } from '../api'
+import { Dialog, Field, HeadersInput, LinesInput, Notice, clean, errorText } from '../components/ui'
 
 const TESTS: Test[] = ['contains', 'equals', 'prefix', 'suffix', 'regex', 'exists']
 const NEW_SITE: SiteConfig = { hosts: [], upstreams: [], mode: 'detect' }
@@ -41,9 +41,55 @@ function testOf(c: Condition): Test {
   return TESTS.find((k) => c[k] !== undefined) ?? 'contains'
 }
 
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308]
+
+function tidyHeaders(headers: Headers | undefined): Headers | undefined {
+  const entries = Object.entries(headers ?? {})
+    .map(([name, value]) => [name.trim(), value.trim()])
+    .filter(([name]) => name)
+  return entries.length ? Object.fromEntries(entries) : undefined
+}
+
+function tidyRoute(r: Route): Route {
+  const route: Route = { path: r.path.trim() }
+  if (clean(r.upstreams).length) route.upstreams = clean(r.upstreams)
+  if (r.strip_prefix?.trim()) route.strip_prefix = r.strip_prefix.trim()
+  if (r.rewrite?.trim()) route.rewrite = r.rewrite.trim()
+  if (r.redirect?.trim()) {
+    route.redirect = r.redirect.trim()
+    if (r.redirect_status !== undefined) route.redirect_status = r.redirect_status
+  }
+  const request = tidyHeaders(r.request_headers)
+  if (request) route.request_headers = request
+  const response = tidyHeaders(r.response_headers)
+  if (response) route.response_headers = response
+  return route
+}
+
 /** Remove empty values so the file only gets the keys that mean something. */
 export function tidy(site: SiteConfig): SiteConfig {
   const out: SiteConfig = { ...site, hosts: clean(site.hosts), upstreams: clean(site.upstreams) }
+  if (!out.upstreams?.length) delete out.upstreams
+  if (typeof out.redirect === 'string') out.redirect = out.redirect.trim()
+  if (!out.redirect) delete out.redirect_status
+  if (typeof out.max_body_size === 'string') {
+    const size = out.max_body_size.trim()
+    out.max_body_size = /^\d+$/.test(size) ? Number(size) : size
+  }
+  for (const k of ['request_headers', 'response_headers'] as const) {
+    const headers = tidyHeaders(out[k])
+    if (headers) out[k] = headers
+    else delete out[k]
+  }
+  if (out.health_check) {
+    const from = out.health_check
+    const check: HealthCheck = { path: from.path.trim() }
+    for (const k of ['interval_secs', 'timeout_secs', 'unhealthy_after', 'healthy_after'] as const) if (from[k] !== undefined) check[k] = from[k]
+    if (check.path) out.health_check = check
+    else delete out.health_check
+  }
+  if (site.route?.length) out.route = site.route.map(tidyRoute)
+  else delete out.route
   for (const k of ['allowed_methods', 'ip_deny', 'ip_allow', 'ip_trust', 'client_crl'] as const) {
     const v = clean(out[k])
     if (v.length) out[k] = k === 'allowed_methods' ? v.map((m) => m.toUpperCase()) : v
@@ -86,6 +132,8 @@ export default function SiteEditor() {
   const [draft, setDraft] = useState<SiteConfig | null>(null)
   const [note, setNote] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  // Bumped when routes are moved or removed, so their inputs are rebuilt in place.
+  const [routesEpoch, setRoutesEpoch] = useState(0)
 
   useEffect(() => {
     if (original && draft === null) setDraft(structuredClone(original))
@@ -132,6 +180,12 @@ export default function SiteEditor() {
   const set = (patch: Partial<SiteConfig>) => setDraft({ ...draft, ...patch })
   const rules = draft.rule ?? []
   const setRules = (r: Rule[]) => set({ rule: r })
+  const routes = draft.route ?? []
+  const setRoutes = (r: Route[], reordered = false) => {
+    set({ route: r })
+    if (reordered) setRoutesEpoch(routesEpoch + 1)
+  }
+  const check = draft.health_check
   const excl = draft.exclude ?? []
   const setExcl = (e: Exclusion[]) => set({ exclude: e })
   const tlsKind = draft.tls === undefined ? 'none' : draft.tls === 'acme' ? 'acme' : 'files'
@@ -187,6 +241,145 @@ export default function SiteEditor() {
                 <option value="block">{t('site.block')}</option>
               </select>
             </Field>
+          </div>
+        </Section>
+
+        <Section title={t('site.forwarding')} sub={t('site.forwardingSub')}>
+          <div className="grid-2">
+            <Field label={t('site.connectTimeout')} htmlFor={`${id}-ct`}>
+              <NumberInput id={`${id}-ct`} min={1} placeholder="5" value={draft.connect_timeout_secs} onChange={(v) => set({ connect_timeout_secs: v })} />
+            </Field>
+            <Field label={t('site.readTimeout')} htmlFor={`${id}-rt`} hint={t('site.readTimeoutHint')}>
+              <NumberInput id={`${id}-rt`} min={0} value={draft.read_timeout_secs} onChange={(v) => set({ read_timeout_secs: v })} />
+            </Field>
+            <Field label={t('site.writeTimeout')} htmlFor={`${id}-wt`}>
+              <NumberInput id={`${id}-wt`} min={0} value={draft.write_timeout_secs} onChange={(v) => set({ write_timeout_secs: v })} />
+            </Field>
+            <Field label={t('site.maxBody')} htmlFor={`${id}-mb`} hint={t('site.maxBodyHint')}>
+              <input id={`${id}-mb`} type="text" placeholder="10MB" value={draft.max_body_size ?? ''} onChange={(e) => set({ max_body_size: e.target.value })} />
+            </Field>
+            <Field label={t('site.requestHeaders')} htmlFor={`${id}-qh`} hint={t('site.headersHint')}>
+              <HeadersInput id={`${id}-qh`} value={draft.request_headers} onChange={(v) => set({ request_headers: v })} placeholder="X-Env: production" />
+            </Field>
+            <Field label={t('site.responseHeaders')} htmlFor={`${id}-sh`} hint={t('site.headersHint')}>
+              <HeadersInput id={`${id}-sh`} value={draft.response_headers} onChange={(v) => set({ response_headers: v })} placeholder={'Strict-Transport-Security: max-age=31536000\nServer:'} />
+            </Field>
+            <Field label={t('site.redirect')} htmlFor={`${id}-rd`} hint={t('site.redirectHint')}>
+              <input id={`${id}-rd`} type="text" className="mono" placeholder="https://example.com{uri}" value={draft.redirect ?? ''} onChange={(e) => set({ redirect: e.target.value })} />
+            </Field>
+            {draft.redirect && (
+              <Field label={t('site.redirectStatus')} htmlFor={`${id}-rs`}>
+                <select id={`${id}-rs`} value={draft.redirect_status ?? 302} onChange={(e) => set({ redirect_status: Number(e.target.value) })}>
+                  {REDIRECT_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {t(`site.status_${s}`)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+          </div>
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={!!check} onChange={(e) => set({ health_check: e.target.checked ? { path: '/' } : undefined })} />
+            {t('site.healthCheck')}
+          </label>
+          {check && (
+            <div className="grid-2">
+              <Field label={t('site.hcPath')} htmlFor={`${id}-hp`} hint={t('site.hcPathHint')}>
+                <input id={`${id}-hp`} type="text" className="mono" placeholder="/healthz" value={check.path} onChange={(e) => set({ health_check: { ...check, path: e.target.value } })} />
+              </Field>
+              <Field label={t('site.hcInterval')} htmlFor={`${id}-hi`}>
+                <NumberInput id={`${id}-hi`} min={1} placeholder="10" value={check.interval_secs} onChange={(v) => set({ health_check: { ...check, interval_secs: v } })} />
+              </Field>
+              <Field label={t('site.hcTimeout')} htmlFor={`${id}-ht`}>
+                <NumberInput id={`${id}-ht`} min={1} placeholder="3" value={check.timeout_secs} onChange={(v) => set({ health_check: { ...check, timeout_secs: v } })} />
+              </Field>
+              <Field label={t('site.hcUnhealthyAfter')} htmlFor={`${id}-hu`}>
+                <NumberInput id={`${id}-hu`} min={1} placeholder="2" value={check.unhealthy_after} onChange={(v) => set({ health_check: { ...check, unhealthy_after: v } })} />
+              </Field>
+              <Field label={t('site.hcHealthyAfter')} htmlFor={`${id}-hh`}>
+                <NumberInput id={`${id}-hh`} min={1} placeholder="1" value={check.healthy_after} onChange={(v) => set({ health_check: { ...check, healthy_after: v } })} />
+              </Field>
+            </div>
+          )}
+        </Section>
+
+        <Section title={t('site.routes')} sub={t('site.routesSub')}>
+          <div className="list-editor">
+            {routes.map((r, i) => {
+              const upd = (patch: Partial<Route>) => setRoutes(routes.map((x, j) => (j === i ? { ...x, ...patch } : x)))
+              const rid = `${id}-rt${i}`
+              return (
+                <div className="list-item" key={`${routesEpoch}-${i}`}>
+                  <div className="list-item-head">
+                    <strong>{t('site.routeN', { n: i + 1 })}</strong>
+                    <span className="spacer" />
+                    <button type="button" className="btn ghost icon-btn" aria-label={t('common.moveUp')} disabled={i === 0} onClick={() => setRoutes(move(routes, i, -1), true)}>
+                      <ArrowUp size={16} aria-hidden />
+                    </button>
+                    <button type="button" className="btn ghost icon-btn" aria-label={t('common.moveDown')} disabled={i === routes.length - 1} onClick={() => setRoutes(move(routes, i, 1), true)}>
+                      <ArrowDown size={16} aria-hidden />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost icon-btn"
+                      aria-label={t('common.remove')}
+                      onClick={() =>
+                        setRoutes(
+                          routes.filter((_, j) => j !== i),
+                          true,
+                        )
+                      }
+                    >
+                      <Trash2 size={16} aria-hidden />
+                    </button>
+                  </div>
+                  <div className="grid-2">
+                    <Field label={t('site.routePath')} htmlFor={`${rid}-p`} hint={t('site.routePathHint')}>
+                      <input id={`${rid}-p`} type="text" className="mono" placeholder="/api/*" value={r.path} onChange={(e) => upd({ path: e.target.value })} />
+                    </Field>
+                    <Field label={t('site.routeRedirect')} htmlFor={`${rid}-rd`} hint={t('site.routeRedirectHint')}>
+                      <input id={`${rid}-rd`} type="text" className="mono" placeholder="/new{path}" value={r.redirect ?? ''} onChange={(e) => upd({ redirect: e.target.value })} />
+                    </Field>
+                    {r.redirect ? (
+                      <Field label={t('site.redirectStatus')} htmlFor={`${rid}-rs`}>
+                        <select id={`${rid}-rs`} value={r.redirect_status ?? 302} onChange={(e) => upd({ redirect_status: Number(e.target.value) })}>
+                          {REDIRECT_STATUSES.map((s) => (
+                            <option key={s} value={s}>
+                              {t(`site.status_${s}`)}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                    ) : (
+                      <>
+                        <Field label={t('sites.upstreams')} htmlFor={`${rid}-u`} hint={t('site.routeUpstreamsHint')}>
+                          <LinesInput id={`${rid}-u`} rows={2} value={r.upstreams ?? []} onChange={(v) => upd({ upstreams: v })} placeholder="http://127.0.0.1:4000" />
+                        </Field>
+                        <Field label={t('site.stripPrefix')} htmlFor={`${rid}-sp`} hint={t('site.stripPrefixHint')}>
+                          <input id={`${rid}-sp`} type="text" className="mono" placeholder="/api" value={r.strip_prefix ?? ''} onChange={(e) => upd({ strip_prefix: e.target.value })} />
+                        </Field>
+                        <Field label={t('site.rewrite')} htmlFor={`${rid}-rw`} hint={t('site.rewriteHint')}>
+                          <input id={`${rid}-rw`} type="text" className="mono" placeholder="/v2{path}" value={r.rewrite ?? ''} onChange={(e) => upd({ rewrite: e.target.value })} />
+                        </Field>
+                        <Field label={t('site.requestHeaders')} htmlFor={`${rid}-qh`} hint={t('site.headersHint')}>
+                          <HeadersInput id={`${rid}-qh`} value={r.request_headers} onChange={(v) => upd({ request_headers: v })} />
+                        </Field>
+                        <Field label={t('site.responseHeaders')} htmlFor={`${rid}-sh`} hint={t('site.headersHint')}>
+                          <HeadersInput id={`${rid}-sh`} value={r.response_headers} onChange={(v) => upd({ response_headers: v })} />
+                        </Field>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+            <div>
+              <button type="button" className="btn" onClick={() => setRoutes([...routes, { path: '' }])}>
+                <Plus size={16} aria-hidden />
+                {t('site.addRoute')}
+              </button>
+            </div>
           </div>
         </Section>
 

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -11,7 +11,10 @@ use crate::policy::{Exclusion, IpSet, PathPattern, RateLimit};
 use crate::rules::{RawRule, Rule};
 use crate::acme::{AcmeSettings, LETS_ENCRYPT};
 use crate::mtls::ClientCa;
+use crate::route::{HeaderOps, RawRoute, RawSize, Redirect, Route, canonical_path};
 use crate::tls::TlsFiles;
+pub use crate::upstream::Upstream;
+use crate::upstream::{HealthCheck, Pool, RawHealthCheck};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -134,6 +137,7 @@ struct RawServer {
     #[serde(default)]
     trusted_proxies: Vec<String>,
     event_log: Option<String>,
+    access_log: Option<String>,
     acme: Option<RawAcme>,
 }
 
@@ -178,7 +182,24 @@ struct RawExclusion {
 #[serde(deny_unknown_fields)]
 struct RawSite {
     hosts: Vec<String>,
+    #[serde(default)]
     upstreams: Vec<String>,
+    redirect: Option<String>,
+    redirect_status: Option<u16>,
+    #[serde(default = "default_connect_timeout")]
+    connect_timeout_secs: u64,
+    #[serde(default)]
+    read_timeout_secs: u64,
+    #[serde(default)]
+    write_timeout_secs: u64,
+    max_body_size: Option<RawSize>,
+    health_check: Option<RawHealthCheck>,
+    #[serde(default)]
+    request_headers: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    response_headers: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    route: Vec<RawRoute>,
     #[serde(default)]
     mode: Mode,
     #[serde(default)]
@@ -218,6 +239,9 @@ fn default_methods() -> Vec<String> {
     ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].map(String::from).to_vec()
 }
 
+fn default_connect_timeout() -> u64 {
+    5
+}
 fn default_body_limit() -> usize {
     1 << 20
 }
@@ -239,43 +263,26 @@ fn admin_hosts_only(t: &TlsFiles, admin: &Option<AdminSettings>) -> bool {
     matches!(admin, Some(AdminSettings { tls: Some(AdminTls::Acme { cert, .. }), .. }) if *cert == t.cert)
 }
 
-/// One backend server of a site.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Upstream {
-    pub host: String,
-    pub port: u16,
-    pub tls: bool,
-    /// The address, when the upstream is given as one; names are resolved
-    /// when used (see `resolve`).
-    pub ip: Option<std::net::IpAddr>,
-}
-
-impl Upstream {
-    fn parse(s: &str) -> Result<Self, ConfigError> {
-        let uri: http::Uri =
-            s.parse().map_err(|e| ConfigError::Invalid(format!("upstream {s:?}: {e}")))?;
-        let tls = match uri.scheme_str() {
-            Some("http") => false,
-            Some("https") => true,
-            _ => return invalid(format!("upstream {s:?}: must start with http:// or https://")),
-        };
-        let Some(host) = uri.host() else {
-            return invalid(format!("upstream {s:?}: missing host"));
-        };
-        if !matches!(uri.path(), "" | "/") || uri.query().is_some() {
-            return invalid(format!("upstream {s:?}: must not contain a path or query"));
-        }
-        let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
-        let host = host.trim_matches(['[', ']']).to_string();
-        Ok(Self { ip: host.parse().ok(), host, port, tls })
-    }
-}
-
 /// A protected site: which hosts it answers for and how it is inspected.
 #[derive(Debug)]
 pub struct Site {
     pub name: String,
-    pub upstreams: Vec<Upstream>,
+    /// The servers requests go to; none when the site only redirects.
+    pub pool: Option<Pool>,
+    /// Parts of the site handled differently, in the order they are tried.
+    pub routes: Vec<Route>,
+    /// Answer every request with a redirect.
+    pub redirect: Option<Redirect>,
+    pub connect_timeout: Duration,
+    /// Longest wait for the upstream to send, or to take, the next piece.
+    pub read_timeout: Option<Duration>,
+    pub write_timeout: Option<Duration>,
+    /// Largest request body accepted, in bytes.
+    pub max_body_size: Option<u64>,
+    pub health_check: Option<HealthCheck>,
+    /// Headers set on what goes to the upstream, and on what comes back.
+    pub request_headers: HeaderOps,
+    pub response_headers: HeaderOps,
     pub mode: Mode,
     pub on_error: OnError,
     pub body_inspect_limit: usize,
@@ -300,14 +307,27 @@ pub struct Site {
     pub client_ca: Option<Arc<ClientCa>>,
     /// User-defined rules, in the order they are checked.
     pub rules: Vec<Rule>,
-    next: AtomicUsize,
 }
 
 impl Site {
-    /// Round-robin choice of upstream.
-    pub fn pick_upstream(&self) -> &Upstream {
-        let i = self.next.fetch_add(1, Ordering::Relaxed);
-        &self.upstreams[i % self.upstreams.len()]
+    /// The first route for a request path, as its index.
+    pub fn route_for(&self, raw_path: &[u8]) -> Option<usize> {
+        if self.routes.is_empty() {
+            return None;
+        }
+        let path = canonical_path(raw_path);
+        self.routes.iter().position(|r| r.path.matches(&path))
+    }
+
+    /// The upstreams of route `route`, or the site's own.
+    pub fn pool(&self, route: Option<usize>) -> Option<&Pool> {
+        route.and_then(|i| self.routes.get(i)).and_then(|r| r.pool.as_ref()).or(self.pool.as_ref())
+    }
+
+    /// What to pass to [`Self::pool`] to visit every pool once.
+    pub fn pool_ids(&self) -> Vec<Option<usize>> {
+        let routes = self.routes.iter().enumerate().filter(|(_, r)| r.pool.is_some()).map(|(i, _)| Some(i));
+        self.pool.iter().map(|_| None).chain(routes).collect()
     }
 }
 
@@ -318,9 +338,15 @@ pub struct SiteTable {
     /// `(".example.com", site)` for a `*.example.com` entry.
     wildcard: Vec<(String, Arc<Site>)>,
     default: Option<Arc<Site>>,
+    /// Every site once, in file order.
+    all: Vec<Arc<Site>>,
 }
 
 impl SiteTable {
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<Site>> {
+        self.all.iter()
+    }
+
     /// Find the site for a `Host` header value (port and case are ignored).
     pub fn lookup(&self, host: &str) -> Option<&Arc<Site>> {
         let host = normalize_host(host);
@@ -373,6 +399,8 @@ pub struct Config {
     pub trusted_proxies: IpSet,
     /// File that receives one JSON line per event; the process log if unset.
     pub event_log: Option<String>,
+    /// File that receives one JSON line per request; none if unset.
+    pub access_log: Option<String>,
     pub sites: SiteTable,
     /// Site names in file order.
     pub site_names: Vec<String>,
@@ -503,9 +531,22 @@ impl Config {
             if rs.hosts.is_empty() {
                 return invalid(format!("site {label}: hosts must not be empty"));
             }
-            if rs.upstreams.is_empty() {
-                return invalid(format!("site {label}: upstreams must not be empty"));
+            let at = |e: String| ConfigError::Invalid(format!("site {label}: {e}"));
+            let redirect = rs.redirect.as_deref().map(|r| Redirect::parse(r, rs.redirect_status)).transpose().map_err(at)?;
+            if redirect.is_none() && rs.redirect_status.is_some() {
+                return invalid(format!("site {label}: redirect_status needs redirect"));
             }
+            if redirect.is_some() && (!rs.upstreams.is_empty() || !rs.route.is_empty() || rs.health_check.is_some()) {
+                return invalid(format!("site {label}: a site with `redirect` answers by itself; upstreams, routes and health checks do not apply"));
+            }
+            if redirect.is_none() && rs.upstreams.is_empty() {
+                return invalid(format!("site {label}: upstreams must not be empty (or give the site a `redirect`)"));
+            }
+            if rs.connect_timeout_secs == 0 {
+                return invalid(format!("site {label}: connect_timeout_secs must be at least 1"));
+            }
+            let max_body_size = rs.max_body_size.as_ref().map(RawSize::bytes).transpose().map_err(|e| at(format!("max_body_size: {e}")))?.filter(|&n| n > 0);
+            let health_check = rs.health_check.map(HealthCheck::parse).transpose().map_err(|e| at(format!("health_check: {e}")))?;
             if rs.threshold == 0 {
                 return invalid(format!("site {label}: threshold must be at least 1"));
             }
@@ -515,13 +556,23 @@ impl Config {
             if rs.body_timeout_secs == 0 {
                 return invalid(format!("site {label}: body_timeout_secs must be at least 1"));
             }
-            let upstreams =
-                rs.upstreams.iter().map(|u| Upstream::parse(u)).collect::<Result<Vec<_>, _>>()?;
-            for u in upstreams.iter().filter(|u| u.ip.is_none()) {
-                if !upstream_names.contains(&u.host) {
-                    upstream_names.push(u.host.clone());
+            let mut pool_of = |list: &[String]| -> Result<Option<Pool>, ConfigError> {
+                let upstreams = list.iter().map(|u| Upstream::parse(u)).collect::<Result<Vec<_>, _>>().map_err(ConfigError::Invalid)?;
+                for u in upstreams.iter().filter(|u| u.ip.is_none()) {
+                    if !upstream_names.contains(&u.host) {
+                        upstream_names.push(u.host.clone());
+                    }
                 }
+                Ok(if upstreams.is_empty() { None } else { Some(Pool::new(upstreams)) })
+            };
+            let pool = pool_of(&rs.upstreams)?;
+            let mut routes = Vec::new();
+            for raw_route in rs.route {
+                let own = pool_of(&raw_route.upstreams)?;
+                routes.push(Route::parse(raw_route, own).map_err(at)?);
             }
+            let request_headers = HeaderOps::parse(&rs.request_headers).map_err(|e| at(format!("request_headers: {e}")))?;
+            let response_headers = HeaderOps::parse(&rs.response_headers).map_err(|e| at(format!("response_headers: {e}")))?;
             let ips = |field: &str, list: &[String]| IpSet::parse(list).map_err(|e| ConfigError::Invalid(format!("site {label}: {field}: {e}")));
             let allowed_methods: Vec<String> = rs.allowed_methods.iter().map(|m| m.to_ascii_uppercase()).collect();
             if allowed_methods.is_empty() || allowed_methods.iter().any(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic())) {
@@ -599,7 +650,16 @@ impl Config {
             site_names.push(label.clone());
             let site = Arc::new(Site {
                 name: label.clone(),
-                upstreams,
+                pool,
+                routes,
+                redirect,
+                connect_timeout: Duration::from_secs(rs.connect_timeout_secs),
+                read_timeout: Some(rs.read_timeout_secs).filter(|&s| s > 0).map(Duration::from_secs),
+                write_timeout: Some(rs.write_timeout_secs).filter(|&s| s > 0).map(Duration::from_secs),
+                max_body_size,
+                health_check,
+                request_headers,
+                response_headers,
                 mode: rs.mode,
                 on_error: rs.on_error,
                 body_inspect_limit: rs.body_inspect_limit,
@@ -616,8 +676,8 @@ impl Config {
                 https_redirect: rs.https_redirect,
                 client_ca,
                 rules,
-                next: AtomicUsize::new(0),
             });
+            sites.all.push(site.clone());
             for h in &rs.hosts {
                 let dup = || ConfigError::Invalid(format!("host {h:?} is listed in more than one site"));
                 if h == "*" {
@@ -652,7 +712,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, sites, site_names, upstream_names, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, access_log: raw.server.access_log, sites, site_names, upstream_names, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 
@@ -680,12 +740,14 @@ upstreams = ["http://[::1]:9001"]
         let s = c.sites.lookup("EXAMPLE.com:8080").unwrap();
         assert_eq!(s.mode, Mode::Block);
         assert_eq!(s.threshold, 5);
-        assert_eq!(s.upstreams[1], Upstream { host: "backend.internal".into(), port: 443, tls: true, ip: None });
-        assert_eq!(s.upstreams[0].ip, Some("127.0.0.1".parse().unwrap()));
+        let pool = s.pool(None).unwrap();
+        assert_eq!(*pool.upstream(1), Upstream { host: "backend.internal".into(), port: 443, tls: true, ip: None });
+        assert_eq!(pool.upstream(0).ip, Some("127.0.0.1".parse().unwrap()));
+        assert_eq!(c.sites.iter().count(), 2);
         assert_eq!(c.upstream_names, ["backend.internal"]);
         assert_eq!(c.sites.lookup("a.example.com").unwrap().name, "Example.com");
         assert_eq!(c.sites.lookup("x.api.example.com").unwrap().name, "*.api.example.com");
-        assert_eq!(c.sites.lookup("x.api.example.com").unwrap().upstreams[0].host, "::1");
+        assert_eq!(c.sites.lookup("x.api.example.com").unwrap().pool(None).unwrap().upstream(0).host, "::1");
         assert!(c.sites.lookup("other.org").is_none());
         assert!(c.sites.lookup("notexample.com").is_none());
     }
@@ -698,7 +760,8 @@ upstreams = ["http://[::1]:9001"]
         .unwrap();
         let s = c.sites.lookup("anything").unwrap();
         assert_eq!(s.mode, Mode::Detect);
-        assert_eq!(s.upstreams[0].port, 80);
+        assert_eq!(s.pool(None).unwrap().upstream(0).port, 80);
+        assert_eq!((s.connect_timeout.as_secs(), s.read_timeout, s.max_body_size), (5, None, None));
     }
 
     #[test]
@@ -746,8 +809,81 @@ upstreams = ["http://b"]
     fn round_robin() {
         let c = Config::parse(BASE).unwrap();
         let s = c.sites.lookup("example.com").unwrap();
-        let ports: Vec<u16> = (0..3).map(|_| s.pick_upstream().port).collect();
+        let pool = s.pool(None).unwrap();
+        let ports: Vec<u16> = (0..3).map(|_| pool.upstream(pool.pick(&[]).unwrap()).port).collect();
         assert_eq!(ports, [9000, 443, 9000]);
+    }
+
+    #[test]
+    fn routes_and_proxy_settings() {
+        let c = Config::parse(
+            r#"
+[server]
+listen_http = ["127.0.0.1:1"]
+access_log = "/tmp/access.jsonl"
+
+[[site]]
+hosts = ["a"]
+upstreams = ["http://web:3000"]
+connect_timeout_secs = 2
+read_timeout_secs = 30
+max_body_size = "10MB"
+
+[site.response_headers]
+Strict-Transport-Security = "max-age=31536000"
+
+[site.health_check]
+path = "/healthz"
+
+[[site.route]]
+path = "/api/*"
+upstreams = ["http://api-1:4000", "http://api-2:4000"]
+strip_prefix = "/api"
+
+[[site.route]]
+path = "/old/*"
+redirect = "/new{path}"
+redirect_status = 301
+
+[[site.route]]
+path = "/static/*"
+[site.route.response_headers]
+Cache-Control = "public, max-age=86400"
+
+[[site]]
+hosts = ["www.a"]
+redirect = "https://a{uri}"
+"#,
+        )
+        .unwrap();
+        assert_eq!(c.access_log.as_deref(), Some("/tmp/access.jsonl"));
+        assert_eq!(c.upstream_names, ["web", "api-1", "api-2"]);
+        let a = c.sites.lookup("a").unwrap();
+        assert_eq!((a.connect_timeout.as_secs(), a.read_timeout.map(|d| d.as_secs()), a.write_timeout, a.max_body_size), (2, Some(30), None, Some(10 << 20)));
+        assert_eq!(a.health_check.as_ref().unwrap().path, "/healthz");
+        assert_eq!(a.route_for(b"/api/users"), Some(0));
+        assert_eq!(a.route_for(b"/x/../api/users"), Some(0));
+        assert_eq!(a.route_for(b"/old/page"), Some(1));
+        assert_eq!(a.route_for(b"/"), None);
+        assert_eq!(a.pool(Some(0)).unwrap().len(), 2);
+        assert_eq!(a.pool(Some(2)).unwrap().upstream(0).host, "web", "a route without upstreams uses the site's");
+        assert_eq!(a.pool_ids(), [None, Some(0)]);
+        let www = c.sites.lookup("www.a").unwrap();
+        assert!(www.redirect.is_some() && www.pool(None).is_none() && www.pool_ids().is_empty());
+
+        let site = |body: &str| format!("[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"a\"]\n{body}");
+        let up = "upstreams=[\"http://a\"]\n";
+        assert!(err(&site("")).contains("upstreams must not be empty"));
+        assert!(err(&site(&format!("{up}redirect=\"/x\"\n"))).contains("answers by itself"));
+        assert!(err(&site("redirect=\"{path}\"\n")).contains("must start with"));
+        assert!(err(&site(&format!("{up}redirect_status=301\n"))).contains("needs redirect"));
+        assert!(err(&site(&format!("{up}connect_timeout_secs=0\n"))).contains("connect_timeout_secs"));
+        assert!(err(&site(&format!("{up}max_body_size=\"lots\"\n"))).contains("max_body_size"));
+        assert!(err(&site(&format!("{up}[site.health_check]\npath=\"x\"\n"))).contains("health_check"));
+        assert!(err(&site(&format!("{up}[site.request_headers]\nConnection=\"close\"\n"))).contains("request_headers"));
+        assert!(err(&site(&format!("{up}[[site.route]]\npath=\"api\"\n"))).contains("must start with /"));
+        assert!(err(&site(&format!("{up}[[site.route]]\npath=\"/a\"\nupstreams=[\"ftp://x\"]\n"))).contains("http://"));
+        assert!(Config::parse(&site(&format!("{up}max_body_size=0\n"))).unwrap().sites.lookup("a").unwrap().max_body_size.is_none());
     }
 
     #[test]

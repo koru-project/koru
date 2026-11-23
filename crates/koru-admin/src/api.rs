@@ -330,10 +330,19 @@ async fn change_password(State(s): State<S>, Authed(user): Authed, client: Clien
 // ---------------------------------------------------------------- status and traffic
 
 #[derive(Serialize, ToSchema)]
+pub struct UpstreamHealth {
+    pub upstream: String,
+    /// up, resting (a connection just failed) or down (failed its health check).
+    pub state: String,
+}
+
+#[derive(Serialize, ToSchema)]
 pub struct SiteStatus {
     pub name: String,
     pub hosts: Vec<String>,
     pub upstreams: Vec<String>,
+    /// Every upstream of the site and its routes, with its state.
+    pub upstream_health: Vec<UpstreamHealth>,
     /// off, detect or block.
     pub mode: String,
     /// none, files or acme.
@@ -400,6 +409,11 @@ async fn status(State(s): State<S>, _: Authed) -> ApiResult<Status> {
     let applied = s.handles.applied.load_full();
     let json = configedit::to_json(&applied.text).unwrap_or(Value::Null);
     let counts: HashMap<String, koru_proxy::telemetry::Counts> = s.handles.telemetry.sites().into_iter().collect();
+    let runtime = s.handles.runtime.load();
+    let health = |name: &str| -> Vec<UpstreamHealth> {
+        let Some(site) = runtime.sites.iter().find(|site| site.name == name) else { return Vec::new() };
+        site.pool_ids().into_iter().filter_map(|id| site.pool(id)).flat_map(|p| p.status()).map(|m| UpstreamHealth { upstream: m.upstream, state: m.state.to_string() }).collect()
+    };
     let sites = json
         .get("site")
         .and_then(Value::as_array)
@@ -411,6 +425,7 @@ async fn status(State(s): State<S>, _: Authed) -> ApiResult<Status> {
                     let c = counts.get(&name).copied().unwrap_or_default();
                     SiteStatus {
                         upstreams: strings(site.get("upstreams")),
+                        upstream_health: health(&name),
                         mode: site.get("mode").and_then(Value::as_str).unwrap_or("detect").to_string(),
                         tls: match site.get("tls") {
                             None => "none",

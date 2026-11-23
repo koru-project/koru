@@ -12,6 +12,7 @@
 //! contain `and`, `or` and quotes, and from a complete SQL statement typed
 //! into a search box, which is not an injection into anything.
 
+mod fragments;
 pub mod lexer;
 pub mod parser;
 
@@ -334,6 +335,11 @@ pub fn detect(value: &[u8]) -> Option<(Severity, Context, String)> {
     {
         best = Some((sev, Context::Bare, why));
     }
+    if best.as_ref().is_none_or(|b| b.0 < Severity::Critical)
+        && let Some((sev, why)) = fragments::detect(value)
+    {
+        best = Some((sev, Context::Bare, why));
+    }
     best
 }
 
@@ -351,8 +357,18 @@ impl ValueDetector for Sqli {
     fn detect(&self, bytes: &[u8], kind: Kind) -> Option<Hit> {
         // In a URL path only the last segment is a value.
         let bytes = if kind == Kind::Path { bytes.rsplit(|&b| b == b'/').next().unwrap_or(bytes) } else { bytes };
-        let (sev, _, why) = detect(bytes)?;
-        hit(Category::Sqli, sev, why)
+        if let Some((sev, _, why)) = detect(bytes) {
+            return hit(Category::Sqli, sev, why);
+        }
+        // Typographic quotes, which some databases and converters read as
+        // plain ones. Only in short values: long text is full of them.
+        if bytes.len() <= 200 && bytes.windows(3).any(|w| w[0] == 0xE2 && w[1] == 0x80 && matches!(w[2], 0x98 | 0x99 | 0x9C | 0x9D)) {
+            let folded = String::from_utf8_lossy(bytes).replace(['\u{2018}', '\u{2019}'], "'").replace(['\u{201c}', '\u{201d}'], "\"");
+            if let Some((Severity::Critical, _, why)) = detect(folded.as_bytes()) {
+                return hit(Category::Sqli, Severity::Critical, format!("{why} (with typographic quotes)"));
+            }
+        }
+        None
     }
 }
 

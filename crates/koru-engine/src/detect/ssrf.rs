@@ -184,6 +184,9 @@ fn judge(url: &str) -> Option<Hit> {
                 Ok(ip) => (zone_v6(ip), ip.to_ipv4_mapped().is_some()),
                 Err(_) => return None,
             }
+        } else if host.matches(':').count() >= 2 && host.split('/').next().is_some_and(|h| h.parse::<Ipv6Addr>().is_ok()) {
+            // An IPv6 literal without brackets: not valid, but accepted by some clients.
+            (Zone::Public, true)
         } else if let Some((ip, canonical)) = parse_ipv4(&host) {
             (zone_v4(ip), !canonical)
         } else if METADATA_HOSTS.contains(&host.as_str()) || CONTAINER_HOSTS.contains(&host.as_str()) {
@@ -210,7 +213,21 @@ fn judge(url: &str) -> Option<Hit> {
         }
         match zone {
             Zone::Metadata => hit(cat, Severity::Critical, format!("URL points at a cloud metadata service ({host})")),
-            Zone::Public => None,
+            Zone::Public => {
+                // Remote file inclusion: a script fetched from a bare IP
+                // address, or a URL ending in `?` to cut off what the
+                // application appends.
+                let path = rest[authority.len()..].split('#').next().unwrap_or("");
+                let file = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
+                let script = [".php", ".txt", ".jsp", ".asp", ".aspx", ".sh", ".pl", ".py", ".cgi", ".phtml", ".inc"].iter().any(|e| file.ends_with(e));
+                let by_ip = hostport.starts_with('[') || parse_ipv4(&host).is_some();
+                let cut = path.ends_with('?') && path.len() > 1;
+                match (by_ip, script, cut) {
+                    (true, true, _) | (_, true, true) => hit(Category::PathTraversal, Severity::Critical, format!("URL of a remote script to include ({host})")),
+                    (true, _, true) => hit(Category::PathTraversal, Severity::High, format!("URL to a bare IP address ending in `?` ({host})")),
+                    _ => None,
+                }
+            }
             // An address written in octal, hex, as one number, or hidden
             // behind `user@`, is written that way to get past a filter.
             _ if odd_spelling => hit(cat, Severity::Critical, format!("URL host {host} is an internal address in disguised notation")),

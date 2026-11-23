@@ -55,6 +55,12 @@ email = "ops@acme.test"
 directory = "https://localhost:14000/dir"
 root_cert = "$work/pebble-root.pem"
 
+[admin]
+listen = "127.0.0.1:18492"
+db = "$work/admin.db"
+tls = "acme"
+hosts = ["admin.acme.test"]
+
 [[site]]
 hosts = ["acme.test", "www.acme.test"]
 upstreams = ["http://127.0.0.1:19004"]
@@ -72,7 +78,7 @@ python3 -I "$work/up.py" 19004 2>/dev/null & up=$!
 
 # Wait for the certificate to be stored.
 for i in $(seq 1 60); do
-    [ -s "$work/acme/certs/acme.test.crt" ] && break
+    [ -s "$work/acme/certs/acme.test.crt" ] && [ -s "$work/acme/certs/admin.acme.test.crt" ] && break
     sleep 1
 done
 sleep 1
@@ -88,6 +94,10 @@ served=$(echo | openssl s_client -connect 127.0.0.1:18445 -servername acme.test 
 check "served on the HTTPS listener"  "DNS:acme.test" "$served"
 check "https request works"           "200" "$(curl -sk -o /dev/null -w '%{http_code}' $resolve https://acme.test:18445/)"
 check "inspection still applies"      "403" "$(curl -sk -o /dev/null -w '%{http_code}' $resolve "https://www.acme.test:18445/?id=1%27%20or%20%271%27=%271")"
+admin=$(echo | openssl s_client -connect 127.0.0.1:18492 2>/dev/null | openssl x509 -noout -issuer -ext subjectAltName 2>/dev/null | tr -d '\n')
+check "admin interface: own certificate" "DNS:admin.acme.test" "$admin"
+check "admin interface: from the authority" "Pebble" "$admin"
+check "admin interface: answers"      "200" "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:18492/api/v1/auth/state)"
 check "challenge path is closed again" "308" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: acme.test' http://127.0.0.1:5002/.well-known/acme-challenge/nope)"
 
 # A restart must reuse the stored certificate, not order another.

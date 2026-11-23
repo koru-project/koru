@@ -1,0 +1,15 @@
+# koru with the admin interface. Changes saved in the interface are written
+# back to this file, comments included.
+[server]
+listen_http = ["0.0.0.0:8080"]
+
+[admin]
+listen = "0.0.0.0:9443"
+db = "/var/lib/koru/admin.db"
+tls = "self-signed"           # or { cert = "/etc/koru/admin.crt", key = "/etc/koru/admin.key" }, or "acme"
+hosts = ["localhost"]         # names the certificate covers
+
+[[site]]
+hosts = ["*"]
+upstreams = ["http://app:80"]
+mode = "detect"               # off | detect | block

@@ -1,0 +1,9 @@
+target
+fuzz/target
+fuzz/corpus
+fuzz/artifacts
+ui/node_modules
+ui/dist
+.git
+*.log
+/koru.toml

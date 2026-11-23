@@ -103,6 +103,10 @@ async fn db<T: Send + 'static>(s: &S, f: impl FnOnce(&mut Connection) -> db::Res
 
 // ---------------------------------------------------------------- clients and sessions
 
+/// Marks requests that arrived over the admin listener's own TLS.
+#[derive(Debug, Clone, Copy)]
+pub struct Tls;
+
 /// Who is calling: the TCP peer, or, when koru itself forwards the request
 /// from a loopback address, the client it names.
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +121,9 @@ impl<St: Send + Sync> FromRequestParts<St> for Client {
     async fn from_request_parts(parts: &mut Parts, _: &St) -> Result<Self, ApiError> {
         let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip()).ok_or_else(|| internal("no peer address"))?;
         let h = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
+        if parts.extensions.get::<Tls>().is_some() {
+            return Ok(Self { ip: peer, https: true });
+        }
         if peer.is_loopback() {
             let ip = h("x-real-ip").and_then(|v| v.trim().parse().ok()).unwrap_or(peer);
             return Ok(Self { ip, https: h("x-forwarded-proto") == Some("https") });

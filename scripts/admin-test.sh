@@ -3,7 +3,7 @@
 # events, configuration edits (comments kept, stale versions refused, bad
 # configurations rolled back) and history.
 #
-# Needs: python3, curl, a release build (cargo build --release).
+# Needs: python3, curl, openssl, a release build (cargo build --release).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -92,6 +92,31 @@ post POST /auth/logout > /dev/null
 expect "signed out: 401"                 401 -b "$jar" "$api/status"
 for _ in $(seq 10); do post POST /auth/login '{"username":"admin","password":"wrong password!!"}' > /dev/null; done
 check  "repeated failures throttled"     "too many failed sign-ins" "$(post POST /auth/login '{"username":"admin","password":"another long password"}')"
+
+# The admin listener over its own HTTPS, with a self-signed certificate.
+kill $waf; wait $waf 2>/dev/null
+cat > "$work/tls.toml" <<TOML
+[server]
+listen_http = ["127.0.0.1:18181"]
+[admin]
+listen = "127.0.0.1:18191"
+db = "$work/admin.db"
+tls = "self-signed"
+hosts = ["admin.test"]
+[[site]]
+hosts = ["app.test"]
+upstreams = ["http://127.0.0.1:19102"]
+TOML
+"$koru" run -c "$work/tls.toml" > "$work/koru-tls.log" 2>&1 & waf=$!
+tapi=https://127.0.0.1:18191/api/v1
+for _ in $(seq 50); do status -k "$tapi/auth/state" > /dev/null && break; sleep 0.1; done
+expect "https: served"                   200 -k "$tapi/auth/state"
+check  "https: HTTP/2 negotiated"        "2" "$(curl -sk -o /dev/null -w '%{http_version}' "$tapi/auth/state")"
+check  "https: plain HTTP refused"       "000" "$(status "http://127.0.0.1:18191/api/v1/auth/state")"
+check  "https: certificate names"        "admin.test" "$(openssl s_client -connect 127.0.0.1:18191 </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName 2>/dev/null)"
+check  "https: cookie marked Secure"     "SameSite=Strict; Max-Age=604800; Secure" "$(curl -sk -D - -o /dev/null -X POST -H 'X-Koru: 1' -H 'Content-Type: application/json' -d '{"username":"admin","password":"another long password"}' "$tapi/auth/login")"
+check  "https: fingerprint logged"       "certificate SHA-256 fingerprint" "$(cat "$work/koru-tls.log")"
+[ "$(stat -c %a "$work/admin-tls.key")" = 600 ] && echo "ok    https: key readable by owner only" || { echo "FAIL  key mode"; fail=1; }
 
 [ $fail = 0 ] && echo "all passed" || { echo "--- koru log"; tail -15 "$work/koru.log"; }
 exit $fail

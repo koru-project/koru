@@ -196,7 +196,9 @@ impl BackgroundService for Reloader {
 pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extension>) -> Result<std::convert::Infallible, String> {
     // Load certificates before anything is bound, so a bad file is an
     // ordinary start-up error.
-    let certs = if config.listen_https.is_empty() { None } else { Some(Arc::new(SniResolver::new(CertTable::load(&config.tls)?))) };
+    // Also without HTTPS listeners when ACME has certificates to keep (the
+    // admin interface's): the ACME manager works through the resolver.
+    let certs = if config.listen_https.is_empty() && !config.tls.iter().any(|t| t.acme) { None } else { Some(Arc::new(SniResolver::new(CertTable::load(&config.tls)?))) };
     let text = match &config_path {
         Some(p) => std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?,
         None => String::new(),

@@ -220,17 +220,26 @@ Enabled by an `[admin]` section:
 
 ```toml
 [admin]
-listen = "127.0.0.1:9090"         # plain HTTP; loopback unless remote = true
+listen = "0.0.0.0:9443"
 db = "/var/lib/koru/admin.db"     # created with mode 0600
-# event_retention_days = 30
-# max_events = 1000000
+tls = "self-signed"               # or { cert, key }, or "acme"
+hosts = ["waf-admin.example.com"]
 ```
 
 It runs as a background service inside the koru process, so it reads live
-counters and applies changes through the same reload as SIGHUP. To reach it
-from elsewhere, publish it through a koru site (`upstreams =
-["http://127.0.0.1:9090"]`), which adds TLS, ACME and inspection; behind
-that, the admin service takes the client address from koru's `X-Real-IP`.
+counters and applies changes through the same reload as SIGHUP.
+
+HTTPS on the admin listener (HTTP/1.1 and HTTP/2) comes from certificate
+files (a public authority or your own CA), from ACME (issued and renewed by
+the same manager as sites' certificates, checked by HTTP-01 on
+`listen_http`; `hosts` must not be a site's), or from a self-signed
+certificate koru generates next to the database (renewed when under 30 days
+of its 397, re-created when `hosts` change, fingerprint logged). Renewed
+files are picked up within a minute. Without `tls` the listener is plain
+HTTP and must be on loopback unless `insecure_plain_http = true`. A plain
+loopback listener can also be published through a koru site, which adds
+inspection; behind that, the admin service takes the client address from
+koru's `X-Real-IP`.
 Users are created on the server: `koru admin user add NAME -c koru.toml`
 (password typed twice, or `KORU_PASSWORD`).
 
@@ -253,7 +262,8 @@ Users are created on the server: `koru admin user add NAME -c koru.toml`
 - **"Ignore here"** on an event writes a `[[site.exclude]]` for that finding,
   narrowed by default to the exact path, the detector and the location.
 - **Sessions**: a random 256-bit token in an `HttpOnly; SameSite=Strict`
-  cookie (`Secure` when koru forwarded the request over HTTPS); only its
+  cookie (`Secure` over the admin listener's HTTPS, or when koru forwarded
+  the request over HTTPS); only its
   SHA-256 is stored. Sessions end after 12 hours idle or 7 days. Passwords
   are Argon2id, at least 12 characters; unknown users cost as much as wrong
   passwords. Ten failed sign-ins from one address lock it out for 15
@@ -267,6 +277,22 @@ Users are created on the server: `koru admin user add NAME -c koru.toml`
 - Tests: unit tests in `koru-admin` (database, config editing),
   `pnpm --dir ui test` (locales complete in both languages, edit helpers),
   and `scripts/admin-test.sh` end to end.
+
+## Builds and containers
+
+`koru-cli` has one Cargo feature, `admin`, on by default. Without it
+(`--no-default-features`, the "lite" build) the binary has no admin API,
+interface, SQLite or `koru admin` command, reports itself as lite in
+`--version`, and refuses a configuration with an `[admin]` section in both
+`check` and `run` rather than ignoring it.
+
+The `Dockerfile` builds both as targets of one file: `full` (tagged
+`koru:<version>`) and `lite` (`koru:<version>-lite`), on a distroless base,
+as UID 65532, without a shell. Only the full target builds the interface.
+`deploy/compose/` has an example for each; `scripts/docker-test.sh` builds
+both images and runs both examples. Configuration is always mounted as a
+folder: editors and the interface save by replacing the file, which a
+single-file bind mount never shows.
 
 ## Proxy decisions (Pingora 0.9)
 
@@ -395,6 +421,10 @@ and for differential tests; the engine does not use it.
 - Listener addresses only change on restart; everything else reloads on
   SIGHUP.
 - CRS rule conversion and the bot challenge are not started.
+- Upstreams given by host name are resolved by Pingora on each request,
+  with a blocking lookup (fast with Docker's resolver or /etc/hosts, but
+  no caching). Use addresses, or expect this to be replaced by a cached
+  resolver.
 - Admin interface: users are managed only on the command line; there are
   no roles (every user may change everything) and no second factor. Live
   traffic counters reset on restart. Rules from a changed `[[site.rule.when]]`

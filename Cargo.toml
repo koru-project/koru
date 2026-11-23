@@ -35,9 +35,13 @@ uuid = { version = "1", features = ["v4"] }
 argon2 = "0.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 getrandom = "0.3"
+hyper = "1"
+hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio", "http1", "http2"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 rpassword = "7"
 rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
+time = "0.3"
 toml_edit = "0.23"
 utoipa = "5"
 # Git pin: early_body_buffer (hold the body until the WAF decides) is on main but not in a crates.io release yet (0.9.1 lacks it).

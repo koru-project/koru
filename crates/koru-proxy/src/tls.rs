@@ -37,6 +37,11 @@ impl fmt::Debug for CertTable {
     }
 }
 
+/// Load a certificate chain and its private key from PEM files.
+pub fn load_certified(cert: &str, key: &str) -> Result<Arc<CertifiedKey>, String> {
+    load_one(&TlsFiles { hosts: vec![], cert: cert.to_string(), key: key.to_string(), acme: false })
+}
+
 fn load_one(files: &TlsFiles) -> Result<Arc<CertifiedKey>, String> {
     pingora::tls::install_default_crypto_provider();
     let (certs, key) = pingora::tls::load_certs_and_key_files(&files.cert, &files.key)

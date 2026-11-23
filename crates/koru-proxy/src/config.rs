@@ -73,8 +73,11 @@ struct RawConfig {
 struct RawAdmin {
     listen: String,
     db: String,
+    tls: Option<RawTls>,
     #[serde(default)]
-    remote: bool,
+    hosts: Vec<String>,
+    #[serde(default)]
+    insecure_plain_http: bool,
     #[serde(default = "default_retention_days")]
     event_retention_days: u32,
     #[serde(default = "default_max_events")]
@@ -88,10 +91,25 @@ fn default_max_events() -> u64 {
     1_000_000
 }
 
+/// Where the admin interface's certificate comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminTls {
+    /// PEM files you provide (from a public or your own authority).
+    Files { cert: String, key: String },
+    /// Issued and renewed over ACME, like a site's; the files live in the ACME directory.
+    Acme { cert: String, key: String },
+    /// Generated once by koru and kept next to the database.
+    SelfSigned,
+}
+
 /// `[admin]`: the management API and web interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminSettings {
     pub listen: std::net::SocketAddr,
+    /// HTTPS for the admin listener; plain HTTP without it.
+    pub tls: Option<AdminTls>,
+    /// The names the interface is reached by (ACME and self-signed certificates).
+    pub hosts: Vec<String>,
     /// SQLite database: users, sessions, events, configuration history.
     pub db: String,
     pub event_retention_days: u32,
@@ -201,6 +219,11 @@ fn default_block_status() -> u16 {
 }
 fn default_threshold() -> u32 {
     5
+}
+
+/// Whether a certificate entry is the admin interface's own.
+fn admin_hosts_only(t: &TlsFiles, admin: &Option<AdminSettings>) -> bool {
+    matches!(admin, Some(AdminSettings { tls: Some(AdminTls::Acme { cert, .. }), .. }) if *cert == t.cert)
 }
 
 /// One backend server of a site.
@@ -386,12 +409,10 @@ impl Config {
             None => None,
         };
 
+        let mut tls = Vec::new();
         let admin = match raw.admin {
             Some(a) => {
                 let listen: std::net::SocketAddr = a.listen.parse().map_err(|_| ConfigError::Invalid(format!("admin.listen: {:?} is not an ip:port address", a.listen)))?;
-                if !listen.ip().is_loopback() && !a.remote {
-                    return invalid("admin.listen: the admin interface speaks plain HTTP; keep it on a loopback address and publish it through a koru site with TLS, or set remote = true");
-                }
                 if raw.server.listen_http.iter().chain(&raw.server.listen_https).any(|l| l.parse::<std::net::SocketAddr>().ok() == Some(listen)) {
                     return invalid(format!("admin.listen: {listen} is also a proxy listener"));
                 }
@@ -401,14 +422,44 @@ impl Config {
                 if a.event_retention_days == 0 || a.max_events == 0 {
                     return invalid("admin: event_retention_days and max_events must be at least 1");
                 }
-                Some(AdminSettings { listen, db: a.db, event_retention_days: a.event_retention_days, max_events: a.max_events })
+                if let Some(bad) = a.hosts.iter().find(|h| h.is_empty() || h.contains(['/', ' ', '*'])) {
+                    return invalid(format!("admin.hosts: {bad:?} is not a host name"));
+                }
+                let admin_tls = match a.tls {
+                    None => {
+                        if !listen.ip().is_loopback() && !a.insecure_plain_http {
+                            return invalid("admin.listen: a non-loopback address needs admin.tls (a certificate, \"acme\" or \"self-signed\"); passwords must not cross the network in plain text");
+                        }
+                        None
+                    }
+                    Some(RawTls::Files { cert, key }) => Some(AdminTls::Files { cert, key }),
+                    Some(RawTls::Mode(m)) if m == "self-signed" => Some(AdminTls::SelfSigned),
+                    Some(RawTls::Mode(m)) if m == "acme" => {
+                        let Some(settings) = &acme else {
+                            return invalid("admin.tls = \"acme\" needs a [server.acme] section with `dir`");
+                        };
+                        if a.hosts.is_empty() {
+                            return invalid("admin.tls = \"acme\" needs admin.hosts, the names the certificate is for");
+                        }
+                        if raw.server.listen_http.is_empty() {
+                            return invalid("admin.tls = \"acme\" needs server.listen_http, which is where the authority checks the host");
+                        }
+                        let (cert, key) = settings.files_for(&a.hosts[0]);
+                        tls.push(TlsFiles { hosts: a.hosts.clone(), cert: cert.clone(), key: key.clone(), acme: true });
+                        Some(AdminTls::Acme { cert, key })
+                    }
+                    Some(RawTls::Mode(other)) => return invalid(format!("admin.tls must be \"acme\", \"self-signed\" or {{ cert = \"…\", key = \"…\" }}, not {other:?}")),
+                };
+                if a.insecure_plain_http && admin_tls.is_some() {
+                    return invalid("admin: insecure_plain_http and tls contradict each other");
+                }
+                Some(AdminSettings { listen, tls: admin_tls, hosts: a.hosts, db: a.db, event_retention_days: a.event_retention_days, max_events: a.max_events })
             }
             None => None,
         };
 
         let mut sites = SiteTable::default();
         let mut site_names = Vec::new();
-        let mut tls = Vec::new();
         for (i, rs) in raw.site.into_iter().enumerate() {
             let label = rs.hosts.first().cloned().unwrap_or_else(|| format!("#{}", i + 1));
             if rs.hosts.is_empty() {
@@ -525,7 +576,12 @@ impl Config {
             }
         }
 
-        if !raw.server.listen_https.is_empty() && tls.is_empty() {
+        if let Some(AdminSettings { tls: Some(AdminTls::Acme { .. }), hosts, .. }) = &admin
+            && let Some(h) = hosts.iter().find(|h| sites.exact.contains_key(&normalize_host(h)))
+        {
+            return invalid(format!("admin.hosts: {h:?} is also a site's host; give the admin interface a name of its own"));
+        }
+        if !raw.server.listen_https.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
         }
         Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, sites, site_names, admin })
@@ -629,6 +685,27 @@ upstreams = ["http://b"]
         assert_eq!(normalize_host("A.B:443"), "a.b");
         assert_eq!(normalize_host("[::1]:80"), "::1");
         assert_eq!(normalize_host("a.b."), "a.b");
+    }
+
+    #[test]
+    fn admin_settings() {
+        let base = "[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"a.example\"]\nupstreams=[\"http://a\"]\n";
+        let with = |admin: &str| format!("{base}[admin]\ndb=\"x.db\"\n{admin}");
+        let ok = Config::parse(&with("listen=\"127.0.0.1:9\"")).unwrap().admin.unwrap();
+        assert_eq!(ok.tls, None);
+        assert!(err(&with("listen=\"0.0.0.0:9\"")).contains("needs admin.tls"));
+        assert!(Config::parse(&with("listen=\"0.0.0.0:9\"\ninsecure_plain_http=true")).is_ok());
+        let s = Config::parse(&with("listen=\"0.0.0.0:9\"\ntls=\"self-signed\"")).unwrap();
+        assert_eq!(s.admin.unwrap().tls, Some(AdminTls::SelfSigned));
+        assert!(err(&with("listen=\"0.0.0.0:9\"\ntls=\"self-signed\"\ninsecure_plain_http=true")).contains("contradict"));
+        assert!(err(&with("listen=\"0.0.0.0:9\"\ntls=\"acme\"\nhosts=[\"admin.example\"]")).contains("[server.acme]"));
+        let acme = "[server]\nlisten_http=[\"127.0.0.1:1\"]\n[server.acme]\ndir=\"/tmp/acme\"\n[[site]]\nhosts=[\"a.example\"]\nupstreams=[\"http://a\"]\n[admin]\ndb=\"x.db\"\nlisten=\"0.0.0.0:9\"\ntls=\"acme\"\n".to_string();
+        assert!(err(&acme).contains("needs admin.hosts"));
+        assert!(err(&format!("{acme}hosts=[\"a.example\"]")).contains("also a site's host"));
+        let c = Config::parse(&format!("{acme}hosts=[\"admin.example\"]")).unwrap();
+        assert!(matches!(c.admin.unwrap().tls, Some(AdminTls::Acme { .. })));
+        assert_eq!((c.tls.len(), c.tls[0].acme), (1, true));
+        assert!(err(&with("listen=\"127.0.0.1:9\"\ntls=\"auto\"")).contains("admin.tls must be"));
     }
 
     fn err(text: &str) -> String {

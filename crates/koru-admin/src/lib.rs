@@ -9,6 +9,7 @@
 pub mod api;
 pub mod configedit;
 pub mod db;
+pub mod tls;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,17 +37,19 @@ pub struct Prepared {
     listener: std::net::TcpListener,
     reader: Connection,
     writer: Connection,
+    tls: Option<tls::Prepared>,
 }
 
 pub fn prepare(settings: &AdminSettings) -> Result<Prepared, String> {
     let reader = db::open(&settings.db)?;
     let writer = db::open(&settings.db)?;
+    let tls = tls::prepare(settings).map_err(|e| format!("admin.tls: {e}"))?;
     let listener = std::net::TcpListener::bind(settings.listen).map_err(|e| format!("admin.listen {}: {e}", settings.listen))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     if db::user_count(&reader)? == 0 {
         log::warn!("admin: no users yet; create one with `koru admin user add <name> -c <config>`");
     }
-    Ok(Prepared { settings: settings.clone(), listener, reader, writer })
+    Ok(Prepared { settings: settings.clone(), listener, reader, writer, tls })
 }
 
 /// The admin service, to pass to `koru_proxy::run`.
@@ -83,15 +86,63 @@ impl BackgroundService for AdminService {
                 return;
             }
         };
-        log::info!("admin interface on http://{}", p.settings.listen);
+        let scheme = if p.tls.is_some() { "https" } else { "http" };
+        log::info!("admin interface on {scheme}://{}", p.settings.listen);
         let state = Arc::new(api::AppState::new(handles, p.reader, p.settings, dropped));
-        let app = api::router(state).into_make_service_with_connect_info::<SocketAddr>();
+        let app = api::router(state);
         let stop = async move {
             let _ = shutdown.changed().await;
         };
-        if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(stop).await {
-            log::error!("admin: {e}");
+        match p.tls {
+            None => {
+                let app = app.into_make_service_with_connect_info::<SocketAddr>();
+                if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(stop).await {
+                    log::error!("admin: {e}");
+                }
+            }
+            Some((config, cert)) => {
+                tokio::spawn(cert.watch());
+                tokio::select! {
+                    () = serve_tls(listener, config, app) => {}
+                    () = stop => {}
+                }
+            }
         }
+    }
+}
+
+/// Accept TLS connections and serve the API on each, HTTP/1.1 or HTTP/2 as
+/// the client negotiated.
+async fn serve_tls(listener: tokio::net::TcpListener, config: Arc<pingora::tls::ServerConfig>, app: axum::Router) {
+    use axum::extract::ConnectInfo;
+    let acceptor = pingora::tls::TlsAcceptor::from(config);
+    loop {
+        let (tcp, peer) = match listener.accept().await {
+            Ok(c) => c,
+            Err(e) => {
+                // Out of file descriptors and the like: wait instead of spinning.
+                log::warn!("admin: accept: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let acceptor = acceptor.clone();
+        let app = app.clone().layer(axum::Extension(ConnectInfo(peer))).layer(axum::Extension(api::Tls));
+        tokio::spawn(async move {
+            let stream = match tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    log::debug!("admin: TLS handshake with {peer}: {e}");
+                    return;
+                }
+                Err(_) => return,
+            };
+            let service = hyper_util::service::TowerToHyperService::new(app);
+            let builder = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            if let Err(e) = builder.serve_connection(hyper_util::rt::TokioIo::new(stream), service).await {
+                log::debug!("admin: connection from {peer}: {e}");
+            }
+        });
     }
 }
 

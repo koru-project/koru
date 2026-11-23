@@ -1,0 +1,32 @@
+# koru with the admin interface, in front of an application.
+#   docker compose up -d --build
+#   docker compose run --rm koru admin user add admin -c /etc/koru/koru.toml
+# then open https://localhost:9443 (self-signed certificate; its fingerprint
+# is in `docker compose logs koru`).
+#
+# koru runs as your user (KORU_UID/KORU_GID, default 1000) so that ./koru
+# and ./data stay yours. ./koru is mounted as a folder, not the file alone:
+# saving from the interface replaces koru.toml, which a single-file mount
+# cannot take.
+services:
+  koru:
+    image: koru:0.1.0
+    build: { context: ../../.., target: full }
+    restart: unless-stopped
+    user: "${KORU_UID:-1000}:${KORU_GID:-1000}"
+    ports:
+      - "${KORU_HTTP_PORT:-80}:8080"
+      # The admin interface: only from this machine. Widen it only together
+      # with a certificate your clients trust (tls = { cert, key } or "acme").
+      - "127.0.0.1:${KORU_ADMIN_PORT:-9443}:9443"
+    volumes:
+      - ./koru:/etc/koru
+      - ./data:/var/lib/koru
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [app]
+
+  # Stand-in for your application.
+  app:
+    image: traefik/whoami:v1.10

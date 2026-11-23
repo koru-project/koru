@@ -1,0 +1,9 @@
+# koru lite: everything that reaches port 80 is inspected and forwarded to
+# the app service. See koru.example.toml in the repository for every option.
+[server]
+listen_http = ["0.0.0.0:8080"]
+
+[[site]]
+hosts = ["*"]
+upstreams = ["http://app:80"]
+mode = "block"        # start with "detect" on a real application to find false positives first

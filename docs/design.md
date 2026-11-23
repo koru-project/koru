@@ -337,8 +337,7 @@ single-file bind mount never shows.
   mandatory.
 - **TLS**: rustls with the `ring` crypto provider (what Pingora installs),
   per-SNI certificates through `TlsSettings::set_cert_resolver`, which is
-  also the ACME hook. TLS 1.2 and 1.3; no post-quantum key exchange (that
-  needs the aws-lc-rs provider).
+  also the ACME hook. TLS 1.2 and 1.3.
   Risk: Pingora labels its rustls backend experimental. If it fails our
   milestone-1 checks (HTTP/2, upgrade/websocket, reload), fall back to
   BoringSSL; nothing outside `koru-proxy::tls` may depend on the backend.
@@ -453,6 +452,12 @@ and for differential tests; the engine does not use it.
   then, an edge proxy or CDN can terminate HTTP/3 in front of koru
   (`trusted_proxies` keeps the client address). Clients fall back to
   HTTP/2 since koru never advertises HTTP/3.
+- No post-quantum key exchange (`X25519MLKEM768`): rustls offers it only
+  with the aws-lc-rs provider, and koru uses the `ring` provider Pingora
+  installs. Decided (2026-11-23) to follow Pingora's choice rather than
+  install aws-lc-rs ourselves; revisit when Pingora changes its default or
+  makes the provider a setting. Post-quantum certificates (ML-DSA) are not
+  issued by public authorities yet in any case.
 - Listener addresses only change on restart; everything else reloads on
   SIGHUP.
 - CRS rule conversion and the bot challenge are not started.

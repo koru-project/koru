@@ -173,6 +173,13 @@ head -c 6000 /dev/zero | tr '\0' 'a' > "$work/pad"
 expect "large body: attack at the start" 403 -H 'Host: stream.test' --data-binary "@$work/early" "$url/len"
 expect "large body: clean"               200 -H 'Host: stream.test' --data-binary "@$work/clean" "$url/len"
 check  "large body: arrives complete"    "received=6004" "$(curl -s -H 'Host: stream.test' --data-binary "@$work/clean" "$url/len")"
+# A body that arrives in many pieces before the limit is reached (the
+# default limit is 1 MB; this one is 8 MB of random bytes).
+head -c 8388688 /dev/urandom > "$work/blob"
+check  "large body: many pieces, arrives complete" "received=8388688" "$(curl -s --max-time 30 -H 'Host: block.test' -X POST -H 'Content-Type: application/offset+octet-stream' --data-binary "@$work/blob" "$url/len")"
+check  "large body: the same over HTTP/2"  "received=8388688" "$(curl -s --max-time 30 $tls -X POST -H 'Content-Type: application/octet-stream' --data-binary "@$work/blob" https://secure.test:18444/len)"
+{ printf 'c=<script>alert(1)</script>&pad='; head -c 3000000 /dev/zero | tr '\0' 'a'; } > "$work/early-big"
+expect "large body: attack at the start, default limit" 403 -H 'Host: block.test' --data-binary "@$work/early-big" "$url/len"
 expect "large body: attack past the limit is not seen" 200 -H 'Host: stream.test' --data-binary "@$work/late" "$url/len"
 
 # TLS: the certificate follows the requested name; HTTP/2 is offered.

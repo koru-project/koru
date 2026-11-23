@@ -893,6 +893,9 @@ impl ProxyHttp for KoruProxy {
             prefix.held.extend_from_slice(&chunk);
         }
         if prefix.held.len() < site.body_inspect_limit && !end_of_stream {
+            // "Nothing yet", as an empty piece: to Pingora, no piece at
+            // all means the body has ended.
+            *body = Some(Bytes::new());
             return Ok(());
         }
         let Some(prefix) = ctx.prefix.take() else { return Ok(()) };

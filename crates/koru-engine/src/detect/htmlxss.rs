@@ -125,7 +125,8 @@ fn judge_attrs(tag: Option<&[u8]>, attrs: &[(Vec<u8>, Option<&[u8]>)], depth: u8
         let is_on = name.len() > 2 && name.starts_with(b"on") && name[2..].iter().all(u8::is_ascii_alphabetic);
         if is_on {
             // JSX and template source: onClick={handler}, onclick="{{x}}".
-            if value.starts_with(b"{") {
+            // …but `{window.onerror=eval}throw 1` goes on after the brace.
+            if value.starts_with(b"{") && value.iter().position(|b| *b == b'}').is_none_or(|p| p + 1 == value.len()) {
                 continue;
             }
             // A known event runs anything; an unknown `on…` name (new or
@@ -161,9 +162,27 @@ fn judge_attrs(tag: Option<&[u8]>, attrs: &[(Vec<u8>, Option<&[u8]>)], depth: u8
     None
 }
 
+/// Elements often used to carry an event handler.
+const CARRIERS: &[&str] = &[
+    "body", "img", "svg", "iframe", "input", "a", "div", "video", "audio", "details", "object", "embed", "form", "button",
+    "select", "textarea", "marquee", "math", "style", "script", "link", "meta", "base", "table", "td", "p", "span", "image",
+    "frameset", "isindex", "keygen", "source", "track", "animate", "set", "html", "xss",
+];
+
 fn judge_tag(tag: &Tag<'_>, rest: &[u8], depth: u8) -> Option<(Severity, String)> {
-    if !valid_tag_name(&tag.name) || !tag.attrs.iter().all(|(n, _)| valid_attr_name(n)) {
+    if !valid_tag_name(&tag.name) {
         return None;
+    }
+    if !tag.attrs.iter().all(|(n, _)| valid_attr_name(n)) {
+        // A browser accepts almost anything as an attribute name
+        // (`<body \< onscroll=…>`). On a real element the odd names are
+        // noise around the handler; on an unknown one the whole thing is
+        // more likely text.
+        if !CARRIERS.iter().any(|c| c.as_bytes() == &tag.name[..]) {
+            return None;
+        }
+        let kept: Vec<_> = tag.attrs.iter().filter(|(n, _)| valid_attr_name(n)).cloned().collect();
+        return judge_attrs(Some(&tag.name), &kept, depth);
     }
     // A run of bare words after the tag name is a sentence, not attributes.
     let bare = tag.attrs.iter().filter(|(_, v)| v.is_none()).count();
@@ -449,6 +468,29 @@ pub fn analyze(v: &[u8], kind: Kind) -> Option<(Severity, String)> {
     let mut best: Option<(Severity, String)> = None;
     if v.contains(&b'<') {
         keep(&mut best, scan_markup(v, Context::Data, 0));
+    }
+    // Two ways to break a keyword that a sanitiser or browser undoes:
+    // null bytes (`<scr\0ipt>`) and filler tags (`o<x>nfocus`).
+    if best.as_ref().is_none_or(|b| b.0 < Severity::Critical) && v.len() <= 16 * 1024 {
+        let mut cleaned: Vec<u8> = v.iter().copied().filter(|b| *b != 0).collect();
+        let mut changed = cleaned.len() != v.len();
+        let mut i = 0;
+        while let Some(o) = find(&cleaned[i..], b"<").map(|p| p + i) {
+            let name = cleaned[o + 1..].iter().take_while(|b| b.is_ascii_alphabetic()).count();
+            let inside_word = o > 0 && cleaned[o - 1].is_ascii_alphabetic() && cleaned.get(o + name + 2).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'(');
+            if (1..=3).contains(&name) && cleaned.get(o + 1 + name) == Some(&b'>') && inside_word {
+                cleaned.drain(o..o + name + 2);
+                changed = true;
+                i = o;
+            } else {
+                i = o + 1;
+            }
+        }
+        if changed && let Some((sev, why)) = analyze(&cleaned, kind) {
+            let sev = if sev >= Severity::High { Severity::Critical } else { sev };
+            keep(&mut best, Some((sev, format!("{why} (hidden with null bytes or filler tags)"))));
+            return best;
+        }
     }
     if best.as_ref().is_none_or(|b| b.0 < Severity::Critical) && v.contains(&b'=') {
         // Injected into an attribute value: `" onfocus="…`, `x onerror=…`.

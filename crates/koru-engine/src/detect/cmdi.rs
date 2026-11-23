@@ -312,6 +312,21 @@ impl ValueDetector for CommandInjection {
     }
 
     fn detect(&self, bytes: &[u8], kind: Kind) -> Option<Hit> {
+        if let Some(h) = self.detect_shell(bytes, kind) {
+            return Some(h);
+        }
+        // `|getent+hosts+x.example.&`: `+` standing for the spaces, in a
+        // value that was not form-decoded.
+        if bytes.len() <= 2048 && !bytes.contains(&b' ') && bytes.iter().filter(|b| **b == b'+').count() >= 1 && bytes.iter().any(|b| is_separator(*b)) {
+            let spaced: Vec<u8> = bytes.iter().map(|b| if *b == b'+' { b' ' } else { *b }).collect();
+            return self.detect_shell(&spaced, kind);
+        }
+        None
+    }
+}
+
+impl CommandInjection {
+    fn detect_shell(&self, bytes: &[u8], kind: Kind) -> Option<Hit> {
         if bytes.len() < 2 {
             return None;
         }

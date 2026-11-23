@@ -222,7 +222,7 @@ Measured 2026-11-23 against the live proxy in block mode.
 | Suite | Attacks blocked | Benign blocked |
 |---|---|---|
 | BlazeHTTP (658 attack, 33,218 normal), official tool via `scripts/blazehttp.sh` | 650 of 658 (98.8%) | 7 of 33,218 (0.02%) |
-| GoTestWAF (673 resolved attack tests, 141 benign), `scripts/gotestwaf.sh` | 610 of 673 (90.6%) | 0 of 141 |
+| GoTestWAF (673 resolved attack tests, 141 benign), `scripts/gotestwaf.sh` | 656 of 673 (97.5%) | 0 of 141 |
 | SafeLine Balance on BlazeHTTP, as published | 71.65% | 0.07% |
 | SafeLine Strict on BlazeHTTP, as published | 76.17% | 0.22% |
 
@@ -232,7 +232,9 @@ a fair comparison with anything: its misses were read one by one, and the
 last 25 or so were closed with product signatures (`detect/signatures.rs`)
 written while looking at those very samples. Before the signatures the same
 build blocked 628 of 658 (95.4%); that, or GoTestWAF, is the better guide to
-what an unseen attack meets. Both suites have been used for tuning: GoTestWAF's first run, before any tuning on it, was 356 of 674
+what an unseen attack meets. GoTestWAF's bypasses were likewise read and
+fixed in two rounds (52.8% untuned, 90% after the first round, 97.5% after
+the second), so neither number is independent any more: GoTestWAF's first run, before any tuning on it, was 356 of 674
 (52.8%) with 4 of 141 benign blocked, which is the honest measure of how the
 BlazeHTTP-tuned engine generalised.
 

@@ -21,7 +21,7 @@ fn flatten(value: &[u8]) -> Vec<u8> {
             if value[i..].starts_with(b"/*!") {
                 let inner = &value[i + 3..end.saturating_sub(2).max(i + 3)];
                 let skip = inner.iter().take_while(|b| b.is_ascii_digit()).count();
-                out.extend(inner[skip..].iter().map(u8::to_ascii_lowercase));
+                out.extend(inner[skip..].trim_ascii().iter().map(u8::to_ascii_lowercase));
                 out.push(b' ');
             }
             i = end;
@@ -127,6 +127,10 @@ pub fn detect(value: &[u8]) -> Option<(Severity, String)> {
         }
     }
 
+    // UNION SELECT written inside MySQL executable comments.
+    if has(value, "/*!") && (has(s, "union select") || has(s, "union all select")) {
+        return Some((Severity::Critical, "UNION SELECT inside executable comments".into()));
+    }
     // PostgreSQL: run a program from SQL, or define a function to do it.
     if let Some(i) = find(s, b"copy ")
         && has(&s[i..], " to program ")

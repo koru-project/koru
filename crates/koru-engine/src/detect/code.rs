@@ -156,6 +156,18 @@ impl ValueDetector for CodeInjection {
         if bytes.len() < 6 || !bytes.iter().any(|b| matches!(b, b'(' | b'<' | b'$')) {
             return None;
         }
+        // `${@print(md5(1))}`: PHP evaluates the call inside a complex variable.
+        if let Some(i) = find(&t, b"${@").or_else(|| find(&t, b"{${")) {
+            let body = &t[i..t.len().min(i + 200)];
+            if body.contains(&b'(') && body.contains(&b')') {
+                return hit(cat, Severity::Critical, "PHP complex-variable expression calling a function");
+            }
+        }
+        // Classic ASP / VBScript webshell text, however the keywords are split.
+        let dense: Vec<u8> = t.iter().copied().filter(|b| !b.is_ascii_whitespace() && !matches!(b, b'"' | b'&')).collect();
+        if (has(&t, "on error resume next") || has(&dense, "server.scripttimeout")) && (has(&dense, "execute(") || has(&dense, "eval(") || has(&dense, "createobject(")) {
+            return hit(cat, Severity::Critical, "VBScript code that evaluates or creates objects");
+        }
         // Server-side includes.
         if let Some(i) = find(&t, b"<!--#") {
             let directive = &t[i + 5..];

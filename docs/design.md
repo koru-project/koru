@@ -282,9 +282,12 @@ and for differential tests; the engine does not use it.
 
 ## Known gaps
 
-- `oversize_body = "pass"` is a bypass: padding a body past the limit skips
-  body inspection. Closing it needs prefix inspection of streamed bodies;
-  until then, sites that do not take large uploads should use `"reject"`.
+- Only the first `body_inspect_limit` bytes of a body are inspected. With
+  `oversize_body = "pass"` a larger body is streamed: its start is held
+  back, inspected and only then released, but a payload placed after the
+  limit is not seen. Sites that do not take large uploads should use
+  `"reject"`. A block decided on a streamed body answers with the block
+  status but without the JSON body that carries the event id.
 - Pingora answers a malformed request line (raw `"`, `<`, ...) with 400
   before any koru hook runs. Such requests never reach the upstream, but
   they are not logged as events and ignore `block_status`. Fixing this

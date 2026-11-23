@@ -18,7 +18,7 @@ threshold = 5                              # anomaly score at which a request is
 block_status = 403                         # status sent for a blocked request
 on_error = "pass"                          # pass | block, when the engine itself fails
 body_inspect_limit = 1048576               # bytes of body held and inspected
-oversize_body = "pass"                     # pass (forward uninspected) | reject (413)
+oversize_body = "pass"                     # larger bodies: pass (inspect the first part, stream the rest) | reject (413)
 body_timeout_secs = 10
 
 # Certificate (full chain) and private key, PEM. The certificate is chosen by

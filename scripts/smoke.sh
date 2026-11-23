@@ -16,8 +16,10 @@ class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def _do(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if n: self.rfile.read(n)
+        got = len(self.rfile.read(n)) if n else 0
         body = b'ok\n'
+        if self.path.startswith('/len'):
+            body = f"received={got}\n".encode()
         if self.path.startswith('/echo'):
             # Report the forwarding headers the proxy added.
             body = '|'.join(f"{k}={self.headers.get(k)}" for k in ('X-Forwarded-For', 'X-Real-IP', 'X-Forwarded-Proto', 'X-Forwarded-Host')).encode() + b'\n'
@@ -62,6 +64,12 @@ requests = 3
 window_secs = 60
 
 [[site]]
+hosts = ["stream.test"]
+upstreams = ["http://127.0.0.1:19002"]
+mode = "block"
+body_inspect_limit = 2048
+
+[[site]]
 hosts = ["private.test"]
 upstreams = ["http://127.0.0.1:19002"]
 ip_allow = ["192.0.2.0/24"]
@@ -101,7 +109,7 @@ for site in secure detect; do
 done
 
 write_config ""
-python3 -I "$work/up.py" 19002 & up=$!
+python3 -I "$work/up.py" 19002 2>/dev/null & up=$!
 "$root/target/release/koru" run -c "$work/koru.toml" > "$work/koru.log" 2>&1 & waf=$!
 sleep 2
 
@@ -121,6 +129,17 @@ expect "exclusion: no path tricks"       403 -H 'Host: block.test' -d 'c=<script
 for i in 1 2 3; do expect "rate limit: request $i"  200 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/"; done
 expect "rate limit: request 4"           429 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/"
 expect "rate limit: another client"      200 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.51' "$url/"
+
+# Bodies larger than the inspection limit are streamed, but their first
+# part is inspected before any of it is forwarded.
+head -c 6000 /dev/zero | tr '\0' 'a' > "$work/pad"
+{ printf 'c=<script>alert(1)</script>&pad='; cat "$work/pad"; } > "$work/early"
+{ printf 'pad='; cat "$work/pad"; printf '&c=<script>alert(1)</script>'; } > "$work/late"
+{ printf 'pad='; cat "$work/pad"; } > "$work/clean"
+expect "large body: attack at the start" 403 -H 'Host: stream.test' --data-binary "@$work/early" "$url/len"
+expect "large body: clean"               200 -H 'Host: stream.test' --data-binary "@$work/clean" "$url/len"
+check  "large body: arrives complete"    "received=6004" "$(curl -s -H 'Host: stream.test' --data-binary "@$work/clean" "$url/len")"
+expect "large body: attack past the limit is not seen" 200 -H 'Host: stream.test' --data-binary "@$work/late" "$url/len"
 
 # TLS: the certificate follows the requested name; HTTP/2 is offered.
 expect "https: clean request"            200 $tls "https://secure.test:18444/?q=hello"

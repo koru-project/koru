@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use koru_engine::{Engine, Request, Verdict};
 use pingora::Result;
 use pingora::http::ResponseHeader;
@@ -58,6 +58,68 @@ pub struct Ctx {
     via_trusted_proxy: bool,
     /// The client connection is TLS.
     tls: bool,
+    /// The start of a streamed body, held back until it has been inspected.
+    prefix: Option<Prefix>,
+}
+
+struct Prefix {
+    /// The configuration the request started with.
+    runtime: Arc<Runtime>,
+    held: BytesMut,
+}
+
+/// What to do with a request after inspection.
+enum Decision {
+    Forward,
+    Block { status: u16, event_id: String, error: &'static str },
+}
+
+/// Run the engine on the request with `body`, apply the site's exclusions
+/// and mode, and log the event.
+fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, body: &[u8]) -> Decision {
+    let header = session.req_header();
+    let request = Request {
+        method: header.method.as_str(),
+        target: header.raw_path(),
+        headers: header.headers.iter().map(|(n, v)| (n.as_str(), v.as_bytes())).collect(),
+        body,
+    };
+    let mut verdict = match catch_unwind(AssertUnwindSafe(|| rt.engine.inspect(&request))) {
+        Ok(v) => v,
+        Err(_) => {
+            let event_id = new_event_id();
+            log::error!(target: "koru::event", "engine panicked; event_id={event_id} site={} on_error={:?}", site.name, site.on_error);
+            if site.on_error == OnError::Block && site.mode == Mode::Block {
+                return Decision::Block { status: 500, event_id, error: "request could not be inspected" };
+            }
+            return Decision::Forward;
+        }
+    };
+    if verdict.findings.is_empty() {
+        return Decision::Forward;
+    }
+    // Findings the site has chosen to ignore here.
+    if !site.exclusions.is_empty() {
+        let raw = header.raw_path();
+        let path = raw.split(|&b| b == b'?').next().unwrap_or(raw);
+        let active: Vec<_> = site.exclusions.iter().filter(|e| e.applies_to_path(path)).collect();
+        if !active.is_empty() {
+            verdict.findings.retain(|f| !active.iter().any(|e| e.covers(f.source, &f.location)));
+            if verdict.findings.is_empty() {
+                return Decision::Forward;
+            }
+        }
+    }
+    let attack = verdict.is_attack(site.threshold);
+    let block = attack && site.mode == Mode::Block;
+    let action = match (attack, block) {
+        (_, true) => "block",
+        (true, false) => "detect",
+        (false, _) => "pass",
+    };
+    let event_id = new_event_id();
+    log_event(&event_id, site, session, client, action, if attack { "attack detected" } else { "below threshold" }, Some(&verdict));
+    if block { Decision::Block { status: site.block_status, event_id, error: "blocked by koru" } } else { Decision::Forward }
 }
 
 fn request_host(session: &Session) -> Option<&str> {
@@ -229,61 +291,50 @@ impl ProxyHttp for KoruProxy {
             return Ok(false);
         }
 
-        let outcome = {
-            let header = session.req_header();
-            let request = Request {
-                method: header.method.as_str(),
-                target: header.raw_path(),
-                headers: header.headers.iter().map(|(n, v)| (n.as_str(), v.as_bytes())).collect(),
-                body: session.get_buffered_body().map_or(&[][..], |b| b.as_ref()),
-            };
-            catch_unwind(AssertUnwindSafe(|| rt.engine.inspect(&request)))
-        };
-
-        let mut verdict = match outcome {
-            Ok(v) => v,
-            Err(_) => {
-                let event_id = new_event_id();
-                log::error!(target: "koru::event", "engine panicked; event_id={event_id} site={} on_error={:?}", site.name, site.on_error);
-                if site.on_error == OnError::Block && site.mode == Mode::Block {
-                    let body = serde_json::json!({"error": "request could not be inspected", "event_id": event_id});
-                    respond_json(session, 500, body.to_string()).await?;
-                    return Ok(true);
-                }
-                return Ok(false);
-            }
-        };
-
-        if verdict.findings.is_empty() {
-            return Ok(false);
+        // A body too large to hold is forwarded as a stream; its first
+        // part is inspected on the way (see `request_body_filter`).
+        let buffered = session.get_buffered_body().is_some();
+        let streamed = !buffered && declared_length(session).is_some_and(|n| n > site.body_inspect_limit);
+        if streamed {
+            ctx.prefix = Some(Prefix { runtime: rt.clone(), held: BytesMut::new() });
         }
-        // Findings the site has chosen to ignore here.
-        if !site.exclusions.is_empty() {
-            let raw = session.req_header().raw_path();
-            let path = raw.split(|&b| b == b'?').next().unwrap_or(raw);
-            let active: Vec<_> = site.exclusions.iter().filter(|e| e.applies_to_path(path)).collect();
-            if !active.is_empty() {
-                verdict.findings.retain(|f| !active.iter().any(|e| e.covers(f.source, &f.location)));
-                if verdict.findings.is_empty() {
-                    return Ok(false);
-                }
+
+        let decision = {
+            let body = session.get_buffered_body().map_or(&[][..], |b| b.as_ref());
+            judge(&rt, &site, session, client, body)
+        };
+        match decision {
+            Decision::Forward => Ok(false),
+            Decision::Block { status, event_id, error } => {
+                ctx.prefix = None;
+                let body = serde_json::json!({"error": error, "event_id": event_id});
+                respond_json(session, status, body.to_string()).await?;
+                Ok(true)
             }
         }
-        let attack = verdict.is_attack(site.threshold);
-        let block = attack && site.mode == Mode::Block;
-        let action = match (attack, block) {
-            (_, true) => "block",
-            (true, false) => "detect",
-            (false, _) => "pass",
-        };
-        let event_id = new_event_id();
-        log_event(&event_id, &site, session, client, action, if attack { "attack detected" } else { "below threshold" }, Some(&verdict));
-        if block {
-            let body = serde_json::json!({"error": "blocked by koru", "event_id": event_id});
-            respond_json(session, site.block_status, body.to_string()).await?;
-            return Ok(true);
+    }
+
+    /// Inspect the first `body_inspect_limit` bytes of a streamed body before
+    /// any of it reaches the upstream: chunks are held back until that much
+    /// has arrived (or the body ends), judged, and then released together.
+    async fn request_body_filter(&self, session: &mut Session, body: &mut Option<Bytes>, end_of_stream: bool, ctx: &mut Self::CTX) -> Result<()> {
+        let Some(prefix) = ctx.prefix.as_mut() else { return Ok(()) };
+        let Some(site) = ctx.site.clone() else { return Ok(()) };
+        if let Some(chunk) = body.take() {
+            prefix.held.extend_from_slice(&chunk);
         }
-        Ok(false)
+        if prefix.held.len() < site.body_inspect_limit && !end_of_stream {
+            return Ok(());
+        }
+        let Some(prefix) = ctx.prefix.take() else { return Ok(()) };
+        let window = &prefix.held[..prefix.held.len().min(site.body_inspect_limit)];
+        if let Decision::Block { status, .. } = judge(&prefix.runtime, &site, session, ctx.client, window) {
+            // Nothing of the body has been sent on; failing here ends the
+            // upstream request and answers the client with the block status.
+            return pingora::Error::e_explain(pingora::ErrorType::HTTPStatus(status), "blocked by koru");
+        }
+        *body = Some(prefix.held.freeze());
+        Ok(())
     }
 
     /// Tell the upstream who the client is. Values a client could have

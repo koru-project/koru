@@ -324,6 +324,12 @@ struct RawSite {
     forward_auth: Option<crate::forward::RawForwardAuth>,
     #[serde(default = "default_true")]
     upstream_tls_verify: bool,
+    #[serde(default = "default_true")]
+    inspect_body: bool,
+    #[serde(default = "default_true")]
+    log_query: bool,
+    #[serde(default)]
+    log_path: crate::route::LogPath,
     #[serde(default)]
     mode: Mode,
     #[serde(default)]
@@ -426,6 +432,12 @@ pub struct Site {
     pub forward_auth: Option<Arc<crate::forward::ForwardAuth>>,
     /// Whether an HTTPS upstream's certificate is checked.
     pub upstream_tls_verify: bool,
+    /// Whether request bodies are held back and inspected.
+    pub inspect_body: bool,
+    /// Whether query strings are written to logs.
+    pub log_query: bool,
+    /// How much of the path is written to logs.
+    pub log_path: crate::route::LogPath,
     pub mode: Mode,
     pub on_error: OnError,
     pub body_inspect_limit: usize,
@@ -493,6 +505,61 @@ impl Site {
     /// What is done with the engine's verdict on route `route`.
     pub fn mode(&self, route: Option<usize>) -> Mode {
         route.and_then(|i| self.routes.get(i)).and_then(|r| r.mode).unwrap_or(self.mode)
+    }
+
+    fn route(&self, route: Option<usize>) -> Option<&Route> {
+        route.and_then(|i| self.routes.get(i))
+    }
+
+    pub fn inspect_body(&self, route: Option<usize>) -> bool {
+        self.route(route).and_then(|r| r.inspect_body).unwrap_or(self.inspect_body)
+    }
+
+    pub fn connect_timeout(&self, route: Option<usize>) -> Duration {
+        self.route(route).and_then(|r| r.connect_timeout).unwrap_or(self.connect_timeout)
+    }
+
+    pub fn read_timeout(&self, route: Option<usize>) -> Option<Duration> {
+        self.route(route).and_then(|r| r.read_timeout).unwrap_or(self.read_timeout)
+    }
+
+    pub fn write_timeout(&self, route: Option<usize>) -> Option<Duration> {
+        self.route(route).and_then(|r| r.write_timeout).unwrap_or(self.write_timeout)
+    }
+
+    pub fn max_body_size(&self, route: Option<usize>) -> Option<u64> {
+        self.route(route).and_then(|r| r.max_body_size).unwrap_or(self.max_body_size)
+    }
+
+    /// What of a request on route `route` may be written to logs: whether
+    /// its query string may, and what stands in for its path when the
+    /// path may not.
+    pub fn log_privacy(&self, route: Option<usize>) -> (bool, Option<String>) {
+        let r = self.route(route);
+        let query = r.and_then(|r| r.log_query).unwrap_or(self.log_query);
+        let path = match r.and_then(|r| r.log_path).unwrap_or(self.log_path) {
+            crate::route::LogPath::Full => None,
+            crate::route::LogPath::Prefix => Some(r.map_or_else(|| "/*".to_string(), |r| r.path.pattern())),
+        };
+        (query, path)
+    }
+
+    /// [`Self::log_privacy`] for a request path as it was sent. A path is
+    /// under a route's privacy when it resolves to that route, and also
+    /// when it only starts like it: `/share/<id>/../../x` is served as
+    /// something else, but what was sent still has the id in it.
+    pub fn log_privacy_of(&self, raw_path: &[u8]) -> (bool, Option<String>) {
+        let (mut query, mut path) = self.log_privacy(self.route_for(raw_path));
+        // Also with its percent-encoding undone, dot segments left alone.
+        let decoded = koru_engine::decode::url_decode(raw_path, false);
+        for (i, route) in self.routes.iter().enumerate() {
+            if route.path.matches(raw_path) || decoded.as_deref().is_some_and(|d| route.path.matches(d)) {
+                let (q, p) = self.log_privacy(Some(i));
+                query &= q;
+                path = path.or(p);
+            }
+        }
+        (query, path)
     }
 
     pub fn upstream_tls_verify(&self, route: Option<usize>) -> bool {
@@ -917,6 +984,9 @@ impl Config {
                 basic_auth,
                 forward_auth,
                 upstream_tls_verify: rs.upstream_tls_verify,
+                inspect_body: rs.inspect_body,
+                log_query: rs.log_query,
+                log_path: rs.log_path,
                 mode: rs.mode,
                 on_error: rs.on_error,
                 body_inspect_limit: rs.body_inspect_limit,
@@ -1128,6 +1198,15 @@ redirect = "https://a{uri}"
         assert_eq!(a.pool(Some(2)).unwrap().upstream(0).host, "web", "a route without upstreams uses the site's");
         assert_eq!(a.pool_ids(), [None, Some(0)]);
         assert_eq!((a.mode(None), a.mode(Some(0))), (Mode::Detect, Mode::Detect));
+        assert_eq!(a.log_privacy_of(b"/api/users"), (true, None));
+        let private = Config::parse("[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"p\"]\nupstreams=[\"http://a\"]\n[[site.route]]\npath=\"/share/*\"\nlog_path=\"prefix\"\n[[site.route]]\npath=\"/cal/*\"\nlog_query=false\n").unwrap();
+        let p = private.sites.lookup("p").unwrap();
+        assert_eq!(p.log_privacy_of(b"/share/abc/file"), (true, Some("/share/*".to_string())));
+        assert_eq!(p.log_privacy_of(b"/cal/feed"), (false, None));
+        assert_eq!(p.log_privacy_of(b"/other"), (true, None));
+        assert_eq!(p.log_privacy_of(b"/share/abc/../../etc/passwd"), (true, Some("/share/*".to_string())), "what was sent still has the id in it");
+        assert_eq!(p.log_privacy_of(b"/x/../cal/feed"), (false, None), "and what it resolves to counts too");
+        assert_eq!(p.log_privacy_of(b"/%73hare/abc/../../etc/passwd").1, Some("/share/*".to_string()), "however it is spelled");
         let modes = Config::parse("[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"m\"]\nupstreams=[\"http://a\"]\nmode=\"block\"\n[[site.route]]\npath=\"/webhook\"\nmode=\"off\"\n[[site.route]]\npath=\"/beta/*\"\nmode=\"detect\"\n").unwrap();
         let m = modes.sites.lookup("m").unwrap();
         assert_eq!((m.mode(None), m.mode(m.route_for(b"/webhook")), m.mode(m.route_for(b"/beta/x")), m.mode(m.route_for(b"/other"))), (Mode::Block, Mode::Off, Mode::Detect, Mode::Block));

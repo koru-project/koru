@@ -170,6 +170,16 @@ describe('what a site does', () => {
   })
 })
 
+describe('tidy: settings without fields', () => {
+  it('keeps what the editor cannot show', () => {
+    const route = { path: '/upload/*', inspect_body: false, read_timeout_secs: 3600, max_body_size: 0, log_query: false, log_path: 'prefix' as const }
+    const out = tidy({ hosts: ['a'], upstreams: ['http://x'], log_query: false, inspect_body: false, route: [route] })
+    expect(out.route).toEqual([route])
+    expect(out.log_query).toBe(false)
+    expect(out.inspect_body).toBe(false)
+  })
+})
+
 describe('header lines', () => {
   it('reads Name: value lines; a name alone removes the header', () => {
     const headers = parseHeaders('X-Env: prod\nServer:\n\nX-Frame-Options:DENY\nVia')

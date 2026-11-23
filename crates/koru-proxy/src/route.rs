@@ -7,6 +7,7 @@ use http::{HeaderName, HeaderValue};
 use serde::Deserialize;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::auth::{BasicAuth, RawBasicAuth};
 use crate::files::Files;
@@ -31,6 +32,13 @@ pub struct RawRoute {
     pub forward_auth: Option<RawRouteForwardAuth>,
     pub upstream_tls_verify: Option<bool>,
     pub mode: Option<crate::config::Mode>,
+    pub inspect_body: Option<bool>,
+    pub connect_timeout_secs: Option<u64>,
+    pub read_timeout_secs: Option<u64>,
+    pub write_timeout_secs: Option<u64>,
+    pub max_body_size: Option<RawSize>,
+    pub log_query: Option<bool>,
+    pub log_path: Option<LogPath>,
     #[serde(default)]
     pub request_headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -282,6 +290,18 @@ impl HeaderOps {
     }
 }
 
+/// How much of a request's path is written to logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LogPath {
+    /// As requested.
+    #[default]
+    Full,
+    /// Only the route it fell under (`/share/*`), not what followed: for
+    /// paths that carry ids or keys.
+    Prefix,
+}
+
 /// Which paths a route is for: `/login` or `/api/*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutePath {
@@ -313,6 +333,11 @@ impl RoutePath {
         canonical.starts_with(&self.text) || self.text.strip_suffix(b"/").is_some_and(|dir| !dir.is_empty() && canonical == dir)
     }
 
+    /// The pattern as written: `/login` or `/api/*`.
+    pub fn pattern(&self) -> String {
+        format!("{}{}", String::from_utf8_lossy(&self.text), if self.prefix { "*" } else { "" })
+    }
+
     fn covers_prefix(&self, prefix: &[u8]) -> bool {
         self.text.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
     }
@@ -341,6 +366,16 @@ pub struct Route {
     pub upstream_tls_verify: Option<bool>,
     /// Inspection for this route (off, detect, block); the site's when absent.
     pub mode: Option<crate::config::Mode>,
+    /// Whether request bodies are held and inspected; the site's setting when absent.
+    pub inspect_body: Option<bool>,
+    /// Timeouts for this route's upstream; `Some(None)` is "no limit".
+    pub connect_timeout: Option<Duration>,
+    pub read_timeout: Option<Option<Duration>>,
+    pub write_timeout: Option<Option<Duration>>,
+    /// Largest request body, in bytes; `Some(None)` is "no limit".
+    pub max_body_size: Option<Option<u64>>,
+    pub log_query: Option<bool>,
+    pub log_path: Option<LogPath>,
     pub rewrite: Rewrite,
     pub redirect: Option<Redirect>,
     pub request_headers: HeaderOps,
@@ -389,6 +424,16 @@ impl Route {
             forward_auth,
             upstream_tls_verify: raw.upstream_tls_verify,
             mode: raw.mode,
+            inspect_body: raw.inspect_body,
+            connect_timeout: match raw.connect_timeout_secs {
+                Some(0) => return Err(at("connect_timeout_secs must be at least 1".into())),
+                other => other.map(Duration::from_secs),
+            },
+            read_timeout: raw.read_timeout_secs.map(|s| Some(s).filter(|&s| s > 0).map(Duration::from_secs)),
+            write_timeout: raw.write_timeout_secs.map(|s| Some(s).filter(|&s| s > 0).map(Duration::from_secs)),
+            max_body_size: raw.max_body_size.as_ref().map(RawSize::bytes).transpose().map_err(|e| at(format!("max_body_size: {e}")))?.map(|n| Some(n).filter(|&n| n > 0)),
+            log_query: raw.log_query,
+            log_path: raw.log_path,
             rewrite,
             redirect,
             request_headers: HeaderOps::parse(&raw.request_headers).map_err(|e| at(format!("request_headers: {e}")))?,
@@ -505,6 +550,10 @@ mod tests {
         assert!(e("path='/a'\nroot='/tmp'\nredirect='/b'").contains("answers by itself"));
         assert!(e("path='/a'\n[basic_auth]\nusers={}").contains("basic_auth"));
         assert!(e("path='/a'\nforward_auth=true").contains("says nothing"));
+        assert!(e("path='/a'\nconnect_timeout_secs=0").contains("connect_timeout_secs"));
+        let long = Route::parse(raw("path='/upload/*'\nmode='off'\ninspect_body=false\nread_timeout_secs=3600\nwrite_timeout_secs=0\nmax_body_size=0\nlog_query=false\nlog_path='prefix'"), None).unwrap();
+        assert_eq!((long.read_timeout, long.write_timeout, long.max_body_size, long.inspect_body), (Some(Some(Duration::from_secs(3600))), Some(None), Some(None), Some(false)));
+        assert_eq!((long.log_query, long.log_path, long.path.pattern()), (Some(false), Some(LogPath::Prefix), "/upload/*".to_string()));
         assert!(e("path='/a'\n[forward_auth]\nurl='nope'").contains("forward_auth"));
         assert!(matches!(Route::parse(raw("path='/a'\nforward_auth=false\nupstream_tls_verify=false"), None).unwrap(), Route { forward_auth: Some(None), upstream_tls_verify: Some(false), .. }));
         assert!(matches!(Route::parse(raw("path='/a'\n[forward_auth]\nurl='http://auth/check'"), None).unwrap().forward_auth, Some(Some(_))));

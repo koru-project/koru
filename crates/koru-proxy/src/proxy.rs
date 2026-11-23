@@ -256,22 +256,83 @@ struct Outcome<'a> {
     verdict: Option<&'a Verdict>,
 }
 
+/// What may be written about a request: its target and referer without
+/// the parts the site keeps out of its logs.
+struct Logged {
+    target: String,
+    referer: Option<String>,
+    /// The query string is kept out.
+    hides_query: bool,
+    /// Something is kept out.
+    private: bool,
+}
+
+const REDACTED: &str = "[redacted]";
+
+fn logged(site: Option<&Site>, req: &pingora::http::RequestHeader) -> Logged {
+    let referer = req.headers.get(http::header::REFERER).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+    let (path, query) = path_and_query(req);
+    let (log_query, path_stands_in) = match site {
+        Some(site) => site.log_privacy_of(path),
+        None => (true, None),
+    };
+    if log_query && path_stands_in.is_none() {
+        return Logged { target: String::from_utf8_lossy(req.raw_path()).into_owned(), referer, hides_query: false, private: false };
+    }
+    let mut target = path_stands_in.clone().unwrap_or_else(|| String::from_utf8_lossy(path).into_owned());
+    if let Some(q) = query {
+        target.push('?');
+        target.push_str(if log_query { std::str::from_utf8(q).unwrap_or(REDACTED) } else { REDACTED });
+    }
+    // The page a request came from is usually on the same site, with the
+    // same kind of address.
+    let referer = referer.map(|r| {
+        let after_scheme = r.find("://").map_or(0, |i| i + 3);
+        let cut = if path_stands_in.is_some() { r[after_scheme..].find(['/', '?', '#']) } else { r[after_scheme..].find(['?', '#']) };
+        match cut {
+            Some(i) => format!("{}{}", &r[..after_scheme + i], if path_stands_in.is_some() { "/" } else { "" }),
+            None => r,
+        }
+    });
+    Logged { target, referer, hides_query: !log_query, private: true }
+}
+
+/// Whether a finding's evidence may be written for a request with private
+/// parts: only when it was found somewhere that is not the address (a
+/// body field, a cookie, a header other than the referer).
+fn evidence_is_loggable(location: &str) -> bool {
+    let (kind, name) = location.split_once(':').unwrap_or((location, ""));
+    match kind {
+        "header" => !name.eq_ignore_ascii_case("referer"),
+        "cookie" | "form-name" | "form" | "json-key" | "json" | "xml-text" | "xml-attr" | "multipart" | "filename" | "file" | "body" => true,
+        _ => false,
+    }
+}
+
 fn log_event(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, outcome: Outcome<'_>) {
     let Outcome { event_id, action, reason, verdict } = outcome;
     let req = session.req_header();
+    let logged = logged(Some(site), req);
     let findings: Vec<_> = verdict
         .map(|v| &v.findings[..])
         .unwrap_or_default()
         .iter()
         .map(|f| {
+            // What a detector found in the address would put the address
+            // back into the log.
+            let shown = !logged.private || evidence_is_loggable(&f.location);
+            let location = match f.location.split_once(':') {
+                Some((kind, _)) if logged.hides_query && kind.contains("query") => kind,
+                _ => f.location.as_str(),
+            };
             serde_json::json!({
                 "category": f.category.as_str(),
                 "severity": f.severity.score(),
                 "source": f.source,
-                "location": f.location,
+                "location": location,
                 "decoded_via": f.decoded_via,
                 "message": f.message,
-                "evidence": f.evidence,
+                "evidence": if shown { f.evidence.as_str() } else { REDACTED },
             })
         })
         .collect();
@@ -285,7 +346,7 @@ fn log_event(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr
         "client": client.map(|a| a.to_string()),
         "country": rt.country(client),
         "method": req.method.as_str(),
-        "target": String::from_utf8_lossy(req.raw_path()),
+        "target": logged.target,
         "client_cert": peer_cert(session).map(|p| serde_json::json!({"subject": p.subject, "fingerprint": p.fingerprint})),
         "findings": findings,
     });
@@ -422,7 +483,7 @@ impl KoruProxy {
         if !site.allowed_methods.iter().any(|m| m == method) {
             return refuse(session, &rt, &site, client, 405, "method not allowed", None).await;
         }
-        if let Some(max) = site.max_body_size
+        if let Some(max) = site.max_body_size(site.route_for(path_and_query(session.req_header()).0))
             && declared_length(session).is_some_and(|n| n as u64 > max)
         {
             return refuse(session, &rt, &site, client, 413, "request body too large", None).await;
@@ -528,14 +589,15 @@ impl KoruProxy {
 
         // A body too large to hold is forwarded as a stream; its first
         // part is inspected on the way (see `request_body_filter`).
+        let inspect_body = site.inspect_body(ctx.route);
         let buffered = session.get_buffered_body().is_some();
-        let streamed = !buffered && declared_length(session).is_some_and(|n| n > site.body_inspect_limit);
+        let streamed = inspect_body && !buffered && declared_length(session).is_some_and(|n| n > site.body_inspect_limit);
         if streamed {
             ctx.prefix = Some(Prefix { runtime: rt.clone(), held: BytesMut::new() });
         }
 
         let decision = {
-            let body = session.get_buffered_body().map_or(&[][..], |b| b.as_ref());
+            let body = session.get_buffered_body().filter(|_| inspect_body).map_or(&[][..], |b| b.as_ref());
             judge(&rt, &site, session, client, body)
         };
         match decision {
@@ -677,7 +739,10 @@ impl ProxyHttp for KoruProxy {
     fn early_request_body_buffer_limit(&self, session: &Session, _ctx: &Self::CTX) -> Option<usize> {
         let rt = self.runtime.load();
         let site = rt.sites.lookup(request_host(session)?)?;
-        if mode_of(site, session) == Mode::Off || client_ip(session, &rt.trusted_proxies).is_some_and(|ip| site.ip_trust.contains(ip)) {
+        let route = site.route_for(path_and_query(session.req_header()).0);
+        // Nothing is held back where bodies are not inspected: uploads and
+        // the like go straight through, at any size.
+        if site.mode(route) == Mode::Off || !site.inspect_body(route) || client_ip(session, &rt.trusted_proxies).is_some_and(|ip| site.ip_trust.contains(ip)) {
             return None;
         }
         let oversize = declared_length(session).is_some_and(|n| n > site.body_inspect_limit);
@@ -780,7 +845,7 @@ impl ProxyHttp for KoruProxy {
     /// has arrived (or the body ends), judged, and then released together.
     async fn request_body_filter(&self, session: &mut Session, body: &mut Option<Bytes>, end_of_stream: bool, ctx: &mut Self::CTX) -> Result<()> {
         let Some(site) = ctx.site.clone() else { return Ok(()) };
-        if let (Some(max), Some(chunk)) = (site.max_body_size, body.as_ref()) {
+        if let (Some(max), Some(chunk)) = (site.max_body_size(ctx.route), body.as_ref()) {
             // Bodies without a declared length are counted as they arrive.
             ctx.body_seen += chunk.len() as u64;
             if ctx.body_seen > max {
@@ -950,6 +1015,14 @@ impl ProxyHttp for KoruProxy {
         pingora::proxy::FailToProxy { error_code: code, can_reuse_downstream: false }
     }
 
+    /// What Pingora's own error lines say about a request: the same that
+    /// koru's logs do, so an address kept out of those is not printed here.
+    fn request_summary(&self, session: &Session, ctx: &Self::CTX) -> String {
+        let req = session.req_header();
+        let site = ctx.site.clone().or_else(|| request_host(session).and_then(|h| self.runtime.load().sites.lookup(h).cloned()));
+        format!("{} {}, Host: {}", req.method, logged(site.as_deref(), req).target, request_host(session).unwrap_or_default())
+    }
+
     /// The access log: one line per request, whatever became of it.
     async fn logging(&self, session: &mut Session, error: Option<&pingora::Error>, ctx: &mut Self::CTX) {
         let rt = self.runtime.load();
@@ -957,6 +1030,7 @@ impl ProxyHttp for KoruProxy {
             return;
         }
         let req = session.req_header();
+        let logged = logged(ctx.site.as_deref(), req);
         let client = ctx.client.or_else(|| peer_ip(session));
         let header = |name: http::HeaderName| req.headers.get(name).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
         let mut record = serde_json::json!({
@@ -965,7 +1039,7 @@ impl ProxyHttp for KoruProxy {
             "client": client.map(|a| a.to_string()),
             "country": rt.country(client),
             "method": req.method.as_str(),
-            "target": String::from_utf8_lossy(req.raw_path()),
+            "target": logged.target,
             "protocol": format!("{:?}", req.version),
             "tls": ctx.tls,
             "status": session.response_written().map_or(0, |r| r.status.as_u16()),
@@ -973,7 +1047,7 @@ impl ProxyHttp for KoruProxy {
             "duration_ms": ctx.started.map_or(0, |t| t.elapsed().as_millis() as u64),
             "upstream": ctx.upstream,
             "user_agent": header(http::header::USER_AGENT),
-            "referer": header(http::header::REFERER),
+            "referer": logged.referer,
             "error": error.map(|e| e.to_string()),
         });
         crate::events::stamp(&mut record);
@@ -1012,16 +1086,16 @@ impl ProxyHttp for KoruProxy {
             // The name, not the address, is what the upstream's certificate and
             // virtual hosting expect.
             let mut peer = HttpPeer::new(std::net::SocketAddr::new(ip, up.port), up.tls, up.host.clone())?;
-            peer.options.connection_timeout = Some(site.connect_timeout);
-            peer.options.total_connection_timeout = Some(site.connect_timeout);
+            peer.options.connection_timeout = Some(site.connect_timeout(ctx.route));
+            peer.options.total_connection_timeout = Some(site.connect_timeout(ctx.route));
             if !site.upstream_tls_verify(ctx.route) {
                 // For upstreams with a self-signed certificate: the
                 // connection is encrypted, but not to a proven party.
                 peer.options.verify_cert = false;
                 peer.options.verify_hostname = false;
             }
-            peer.options.read_timeout = site.read_timeout;
-            peer.options.write_timeout = site.write_timeout;
+            peer.options.read_timeout = site.read_timeout(ctx.route);
+            peer.options.write_timeout = site.write_timeout(ctx.route);
             return Ok(Box::new(peer));
         }
     }

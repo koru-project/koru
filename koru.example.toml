@@ -129,6 +129,18 @@ body_timeout_secs = 10
 # client_ca = "/etc/koru/staff-ca.pem"
 # client_crl = ["/etc/koru/staff-ca.crl"]
 
+# Inspection of request bodies. With `false`, bodies are neither held back
+# nor inspected: they stream straight to the upstream at any size (the URL
+# and headers are still inspected). For uploads and for bodies that are
+# ciphertext anyway. Usually set on a route, not a whole site.
+# inspect_body = false
+#
+# Privacy of logs: for addresses that carry keys or ids. Applies to the
+# access log, the admin interface's request log, events (their target and
+# what detectors found in the address) and error lines.
+# log_query = false                        # query strings are written as ?[redacted]
+# log_path = "prefix"                      # paths are written as the route they fell under (/share/*), not in full
+
 # Access policy. Addresses are single IPs or CIDR blocks.
 # allowed_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]   # others get 405
 # ip_deny  = ["203.0.113.0/24"]            # refused with 403
@@ -206,6 +218,17 @@ body_timeout_secs = 10
 # [[site.route]]
 # path = "/webhook/*"
 # mode = "off"                             # inspection for this path only: off | detect | block (default: the site's)
+#
+# [[site.route]]
+# path = "/upload/*"                       # large, slow, encrypted uploads
+# inspect_body = false                     # not held back, not inspected
+# max_body_size = 0                        # no limit here, whatever the site says (also: connect/read/write_timeout_secs)
+# read_timeout_secs = 3600
+#
+# [[site.route]]
+# path = "/share/*"                        # links that carry an id in the path and a key in the query
+# log_path = "prefix"                      # logged as /share/*
+# log_query = false                        # …?[redacted]
 #
 # [[site.route]]
 # path = "/v1/*"

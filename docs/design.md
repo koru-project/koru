@@ -428,6 +428,27 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   a new area can be watched before it is blocked. The route is found
   from the resolved path, so `/webhook/../admin` does not borrow the
   webhook's setting.
+- **Bodies that are not inspected** (`inspect_body = false`, or a mode of
+  `off`): nothing is held back before the upstream is contacted, so
+  uploads stream through at any size and speed. The URL and headers are
+  still inspected unless the mode is off. A route can also set its own
+  `max_body_size` and connect, read and write timeouts (0 lifts the
+  site's limit), for uploads and connections that last an hour.
+- **Log privacy** (`log_query = false`, `log_path = "prefix"`, on a site
+  or a route): for addresses that carry keys and ids. The query string is
+  written as `?[redacted]` and the path as the route it fell under
+  (`/share/*`). This is applied where a request is turned into a log
+  record, so it holds for the access log, the in-memory request log,
+  events and what is stored of them in the admin database, and for
+  Pingora's own error lines (through `request_summary`). The referer is
+  cut down the same way. Evidence that a detector found in the address
+  is replaced by `[redacted]` (the detector and its message stay);
+  evidence from a body, cookie or other header is kept. A request is
+  private when it resolves to a private route or merely starts like one,
+  in any encoding: `/share/<id>/../../x` is served as something else but
+  still has the id in it. `scripts/privacy-test.sh` plants secrets in
+  queries, paths and referers and searches every log, API answer and the
+  database file for them.
 - **Redirects**: a site or a route can answer with `redirect` (301, 302
   default, 303, 307, 308) built from `{scheme}`, `{host}`, `{path}`,
   `{query}`, `{uri}`. The configuration is refused unless the target's

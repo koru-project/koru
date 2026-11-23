@@ -212,6 +212,11 @@ export interface SiteConfig {
   forward_auth?: ForwardAuth
   /** false: an HTTPS upstream's certificate is not checked. */
   upstream_tls_verify?: boolean
+  inspect_body?: boolean
+  /** false: query strings are kept out of logs. */
+  log_query?: boolean
+  /** "prefix": only the route a path fell under is logged. */
+  log_path?: 'full' | 'prefix'
   redirect?: string
   redirect_status?: number
   connect_timeout_secs?: number
@@ -285,6 +290,13 @@ export interface Route {
   upstream_tls_verify?: boolean
   /** Inspection on this route; the site's mode when absent. */
   mode?: 'off' | 'detect' | 'block'
+  inspect_body?: boolean
+  connect_timeout_secs?: number
+  read_timeout_secs?: number
+  write_timeout_secs?: number
+  max_body_size?: number | string
+  log_query?: boolean
+  log_path?: 'full' | 'prefix'
   strip_prefix?: string
   rewrite?: string
   redirect?: string

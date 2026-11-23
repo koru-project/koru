@@ -123,36 +123,53 @@ the site mode (detect logs what would have been blocked).
 
 ## Configuration
 
-One TOML file; `koru check` validates it. Sketch:
+One TOML file; `koru check` validates it. `koru.example.toml` documents
+every key. What exists today:
 
 ```toml
 [server]
-listen_http  = ["0.0.0.0:80"]
-listen_https = ["0.0.0.0:443"]
-client_ip    = "socket"            # or { header = "X-Forwarded-For", trusted = ["10.0.0.0/8"] }
+listen_http     = ["0.0.0.0:8080"]
+trusted_proxies = ["10.0.0.0/8"]           # whose X-Forwarded-For is believed
 
 [[site]]
 hosts     = ["example.com", "*.example.com"]
-upstreams = ["http://127.0.0.1:8080"]
-tls       = { cert = "…", key = "…" }      # later: tls = "acme"
-mode      = "detect"                        # off | detect | block
-on_error  = "pass"
-body_inspect_limit = "1MiB"
-
-[site.policy]
+upstreams = ["http://127.0.0.1:3000"]
+mode      = "block"                         # off | detect | block
 threshold = 5
-sqli = "default"
-xss  = "strict"
+allowed_methods = ["GET", "HEAD", "POST"]
+ip_deny  = ["203.0.113.0/24"]
+ip_allow = []                               # when set, nobody else gets in
+ip_trust = ["10.0.0.5"]                     # not inspected, not rate limited
 
-[[site.rule]]                               # allow / deny / skip-detector
-action = "allow"
-when   = { path_prefix = "/health", src_ip = "10.0.0.0/8" }
+[site.rate_limit]
+requests    = 300
+window_secs = 60
+
+[[site.exclude]]                            # findings to ignore
+path      = "/api/snippets/*"
+detectors = ["xss"]
+locations = ["json:/content"]
 ```
 
+Order of checks for a request: host routing (404), denied / not-allowed
+address (403), method (405), rate limit (429), then inspection. Each refusal
+is logged as an event with its reason.
+
+The client address is the TCP peer, unless the peer is in
+`trusted_proxies`; then it is the right-most `X-Forwarded-For` entry that is
+not itself a trusted proxy. A header sent by an untrusted peer is ignored.
+
+An exclusion's `path` never matches a request path containing `..`, `//`,
+`%`, `\` or `;`: the server behind koru may read such a path differently
+from koru, and an attacker must not be able to borrow an exclusion by
+spelling a path so that it only looks like the excluded one.
+
 Reload: `SIGHUP` re-reads the file, builds a new immutable `Arc<Runtime>`
-(sites, policies, compiled rules) and swaps it with `arc-swap`; in-flight
-requests finish on the old one. A config that fails validation is rejected and
-the old one stays. Listener changes need Pingora's graceful upgrade.
+and swaps it with `arc-swap`; in-flight requests finish on the old one. A
+file that fails validation is rejected, logged, and the old configuration
+stays. Listener changes need a restart.
+
+Still planned: `listen_https` with per-site certificates and ACME.
 
 ## Proxy decisions (Pingora 0.9)
 
@@ -262,18 +279,21 @@ and for differential tests; the engine does not use it.
   before any koru hook runs. Such requests never reach the upstream, but
   they are not logged as events and ignore `block_status`. Fixing this
   needs a hook in Pingora or a fork.
-- No config reload trigger yet; restart to apply changes.
-- TLS, ACLs, rate limiting, CRS rule conversion and the bot challenge are
-  not started.
+- Listener addresses only change on restart; everything else reloads on
+  SIGHUP.
+- TLS termination, ACME, CRS rule conversion and the bot challenge are not
+  started.
+- Rate limiting is a fixed window per client address and per process, and
+  its counters reset on reload.
 - 33 BlazeHTTP attacks are missed: mostly product-specific exploits that
   need signature rules (ThinkPHP, DedeCMS, PbootCMS, Drupal, Cisco, F5),
   argument injection, and a few exotic XSS and SQL forms.
 - 7 normal requests are blocked: real HTML or JavaScript posted to code
-  sharing and logging endpoints. These need per-site exclusions, which do
-  not exist yet.
+  sharing and logging endpoints. A site with such endpoints needs
+  `[[site.exclude]]` entries for them.
 - Restricted-file rules block dotfiles and secrets in the path (`/.env`,
   `/.git/`, `/.npmrc`). A site that legitimately serves such paths, a source
-  browser for example, also needs per-site exclusions.
+  browser for example, needs an exclusion for the `traversal` detector.
 - A complete, harmless SQL statement (`select a from b where c = 1`) is not
   flagged on its own, by design; CRS blocks it.
 

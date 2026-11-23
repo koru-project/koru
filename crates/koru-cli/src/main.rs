@@ -78,7 +78,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Run { config } => {
             let cfg = Config::load(&config)?;
-            koru_proxy::run(cfg)
+            koru_proxy::run(cfg, Some(config))
         }
         Command::Check { config } => {
             let cfg = Config::load(&config)?;

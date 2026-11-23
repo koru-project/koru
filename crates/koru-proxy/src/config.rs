@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Deserialize;
 
+use crate::policy::{Exclusion, IpSet, PathPattern, RateLimit};
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("cannot read {path}: {source}")]
@@ -67,6 +69,25 @@ struct RawConfig {
 struct RawServer {
     listen_http: Vec<String>,
     threads: Option<usize>,
+    #[serde(default)]
+    trusted_proxies: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRateLimit {
+    requests: u32,
+    window_secs: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawExclusion {
+    path: Option<String>,
+    #[serde(default)]
+    detectors: Vec<String>,
+    #[serde(default)]
+    locations: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,6 +109,21 @@ struct RawSite {
     threshold: u32,
     #[serde(default = "default_block_status")]
     block_status: u16,
+    #[serde(default = "default_methods")]
+    allowed_methods: Vec<String>,
+    #[serde(default)]
+    ip_deny: Vec<String>,
+    #[serde(default)]
+    ip_allow: Vec<String>,
+    #[serde(default)]
+    ip_trust: Vec<String>,
+    rate_limit: Option<RawRateLimit>,
+    #[serde(default)]
+    exclude: Vec<RawExclusion>,
+}
+
+fn default_methods() -> Vec<String> {
+    ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].map(String::from).to_vec()
 }
 
 fn default_body_limit() -> usize {
@@ -144,6 +180,16 @@ pub struct Site {
     pub threshold: u32,
     /// HTTP status sent when a request is blocked.
     pub block_status: u16,
+    /// Upper-case method names; anything else gets 405.
+    pub allowed_methods: Vec<String>,
+    /// Clients refused outright.
+    pub ip_deny: IpSet,
+    /// When not empty, the only clients let in.
+    pub ip_allow: IpSet,
+    /// Clients that are neither inspected nor rate limited.
+    pub ip_trust: IpSet,
+    pub rate_limit: Option<RateLimit>,
+    pub exclusions: Vec<Exclusion>,
     next: AtomicUsize,
 }
 
@@ -208,6 +254,8 @@ pub fn normalize_host(host: &str) -> String {
 pub struct Config {
     pub listen_http: Vec<String>,
     pub threads: usize,
+    /// Proxies in front of koru whose `X-Forwarded-For` is believed.
+    pub trusted_proxies: IpSet,
     pub sites: SiteTable,
 }
 
@@ -238,6 +286,9 @@ impl Config {
             return invalid("at least one [[site]] is required");
         }
 
+        let trusted_proxies = IpSet::parse(&raw.server.trusted_proxies).map_err(|e| ConfigError::Invalid(format!("server.trusted_proxies: {e}")))?;
+        let known = koru_engine::Engine::new().detector_names();
+
         let mut sites = SiteTable::default();
         for (i, rs) in raw.site.into_iter().enumerate() {
             let label = rs.hosts.first().cloned().unwrap_or_else(|| format!("#{}", i + 1));
@@ -258,6 +309,29 @@ impl Config {
             }
             let upstreams =
                 rs.upstreams.iter().map(|u| Upstream::parse(u)).collect::<Result<Vec<_>, _>>()?;
+            let ips = |field: &str, list: &[String]| IpSet::parse(list).map_err(|e| ConfigError::Invalid(format!("site {label}: {field}: {e}")));
+            let allowed_methods: Vec<String> = rs.allowed_methods.iter().map(|m| m.to_ascii_uppercase()).collect();
+            if allowed_methods.is_empty() || allowed_methods.iter().any(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic())) {
+                return invalid(format!("site {label}: allowed_methods must be a non-empty list of method names"));
+            }
+            let rate_limit = match &rs.rate_limit {
+                Some(r) if r.requests == 0 || r.window_secs == 0 => {
+                    return invalid(format!("site {label}: rate_limit: requests and window_secs must be at least 1"));
+                }
+                Some(r) => Some(RateLimit::new(r.requests, r.window_secs)),
+                None => None,
+            };
+            let mut exclusions = Vec::new();
+            for ex in &rs.exclude {
+                let path = ex.path.as_deref().map(PathPattern::parse).transpose().map_err(|e| ConfigError::Invalid(format!("site {label}: exclude: {e}")))?;
+                if let Some(bad) = ex.detectors.iter().find(|d| !known.contains(&d.as_str())) {
+                    return invalid(format!("site {label}: exclude: unknown detector {bad:?} (known: {})", known.join(", ")));
+                }
+                if path.is_none() && ex.detectors.is_empty() && ex.locations.is_empty() {
+                    return invalid(format!("site {label}: exclude: an entry with no path, detectors or locations would disable inspection; use mode = \"off\""));
+                }
+                exclusions.push(Exclusion { path, detectors: ex.detectors.clone(), locations: ex.locations.clone() });
+            }
             let site = Arc::new(Site {
                 name: label.clone(),
                 upstreams,
@@ -268,6 +342,12 @@ impl Config {
                 body_timeout_secs: rs.body_timeout_secs,
                 threshold: rs.threshold,
                 block_status: rs.block_status,
+                allowed_methods,
+                ip_deny: ips("ip_deny", &rs.ip_deny)?,
+                ip_allow: ips("ip_allow", &rs.ip_allow)?,
+                ip_trust: ips("ip_trust", &rs.ip_trust)?,
+                rate_limit,
+                exclusions,
                 next: AtomicUsize::new(0),
             });
             for h in &rs.hosts {
@@ -296,7 +376,7 @@ impl Config {
             }
         }
 
-        Ok(Self { listen_http: raw.server.listen_http, threads, sites })
+        Ok(Self { listen_http: raw.server.listen_http, threads, trusted_proxies, sites })
     }
 }
 
@@ -344,6 +424,47 @@ upstreams = ["http://[::1]:9001"]
     }
 
     #[test]
+    fn policy_options() {
+        let c = Config::parse(
+            r#"
+[server]
+listen_http = ["127.0.0.1:1"]
+trusted_proxies = ["10.0.0.0/8"]
+
+[[site]]
+hosts = ["a"]
+upstreams = ["http://a"]
+allowed_methods = ["get", "POST"]
+ip_deny = ["203.0.113.0/24"]
+ip_trust = ["192.0.2.1"]
+
+[site.rate_limit]
+requests = 100
+window_secs = 10
+
+[[site.exclude]]
+path = "/api/paste/*"
+detectors = ["xss"]
+
+[[site]]
+hosts = ["b"]
+upstreams = ["http://b"]
+"#,
+        )
+        .unwrap();
+        let a = c.sites.lookup("a").unwrap();
+        assert_eq!(a.allowed_methods, ["GET", "POST"]);
+        assert!(a.ip_deny.contains("203.0.113.5".parse().unwrap()));
+        assert!(a.ip_trust.contains("192.0.2.1".parse().unwrap()));
+        assert_eq!(a.rate_limit.as_ref().unwrap().requests, 100);
+        assert_eq!(a.exclusions.len(), 1);
+        assert!(c.trusted_proxies.contains("10.9.9.9".parse().unwrap()));
+        let b = c.sites.lookup("b").unwrap();
+        assert!(b.rate_limit.is_none() && b.exclusions.is_empty());
+        assert!(b.allowed_methods.contains(&"DELETE".to_string()));
+    }
+
+    #[test]
     fn round_robin() {
         let c = Config::parse(BASE).unwrap();
         let s = c.sites.lookup("example.com").unwrap();
@@ -373,6 +494,13 @@ upstreams = ["http://[::1]:9001"]
         assert!(err(&site("hosts=[\"a\"]\nupstreams=[\"http://a\"]\nmode=\"nope\"\n")).contains("invalid configuration"));
         assert!(err(&site("hosts=[\"a\"]\nupstreams=[\"http://a\"]\ntypo=1\n")).contains("invalid configuration"));
         assert!(err(&site("hosts=[\"a\"]\nupstreams=[\"http://a\"]\nthreshold=0\n")).contains("threshold"));
+        let ok = "hosts=[\"a\"]\nupstreams=[\"http://a\"]\n";
+        assert!(err(&site(&format!("{ok}ip_deny=[\"nope\"]\n"))).contains("ip_deny"));
+        assert!(err(&site(&format!("{ok}allowed_methods=[]\n"))).contains("allowed_methods"));
+        assert!(err(&site(&format!("{ok}[site.rate_limit]\nrequests=0\nwindow_secs=1\n"))).contains("rate_limit"));
+        assert!(err(&site(&format!("{ok}[[site.exclude]]\ndetectors=[\"nosuch\"]\n"))).contains("unknown detector"));
+        assert!(err(&site(&format!("{ok}[[site.exclude]]\n"))).contains("disable inspection"));
+        assert!(err(&site(&format!("{ok}[[site.exclude]]\npath=\"x\"\n"))).contains("must start with /"));
         let two = format!("{}[[site]]\nhosts=[\"A\"]\nupstreams=[\"http://b\"]\n", site("hosts=[\"a\"]\nupstreams=[\"http://a\"]\n"));
         assert!(err(&two).contains("more than one site"));
     }

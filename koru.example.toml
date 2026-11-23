@@ -1,8 +1,13 @@
-# Koru example configuration. Validate with: koru check -c koru.toml
+# Koru example configuration.
+#   koru check -c koru.toml     validate
+#   koru run   -c koru.toml     serve; SIGHUP re-reads this file
 
 [server]
 listen_http = ["0.0.0.0:8080"]
 # threads = 4                     # default: one per CPU
+# Proxies or load balancers in front of koru. Only for requests arriving
+# from these is X-Forwarded-For believed when working out the client address.
+# trusted_proxies = ["10.0.0.0/8"]
 
 [[site]]
 hosts = ["example.com", "*.example.com"]   # "*" matches any other host
@@ -14,3 +19,22 @@ on_error = "pass"                          # pass | block, when the engine itsel
 body_inspect_limit = 1048576               # bytes of body held and inspected
 oversize_body = "pass"                     # pass (forward uninspected) | reject (413)
 body_timeout_secs = 10
+
+# Access policy. Addresses are single IPs or CIDR blocks.
+# allowed_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]   # others get 405
+# ip_deny  = ["203.0.113.0/24"]            # refused with 403
+# ip_allow = ["192.0.2.0/24"]              # when set, everyone else is refused
+# ip_trust = ["10.0.0.5"]                  # not inspected, not rate limited
+
+# At most this many requests per client address in each window; then 429.
+# [site.rate_limit]
+# requests = 300
+# window_secs = 60
+
+# Findings to ignore. `path` is exact, or a prefix when it ends in `*`;
+# `detectors` are names from the event log's "source" field; `locations` are
+# prefixes of its "location" field. Leave a key out to mean "any".
+# [[site.exclude]]
+# path = "/api/snippets/*"
+# detectors = ["xss"]
+# locations = ["json:/content"]

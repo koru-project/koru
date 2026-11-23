@@ -337,9 +337,25 @@ and for differential tests; the engine does not use it.
 
 ## Milestones
 
-Done: 1 (proxy skeleton), 2 (extraction and decoding, no fuzz targets
-yet), 3 (SQLi and XSS), and the detectors of 4. Not done from 4: CRS
-conversion.
+Done: 1 (proxy skeleton), 2 (extraction and decoding), 3 (SQLi and XSS),
+the detectors of 4, and the proxy features of 5 except ACME and the bot
+challenge. Not done from 4: CRS conversion.
+
+## Robustness
+
+The engine reads bytes chosen by an attacker, so "never panics, never
+stalls" is tested two ways:
+
+- `crates/koru-engine/tests/robustness.rs` runs with `cargo test` on the
+  stable toolchain: tens of thousands of deterministic mutations of attack
+  and benign seeds, through whole requests, the raw parser, each detector
+  directly, and the decode tree, with a time budget per input.
+  `KORU_FUZZ_ITERS` runs it for longer.
+- `fuzz/` holds coverage-guided `cargo-fuzz` targets (`request`, `value`,
+  `decode`) for nightly; see `fuzz/README.md`.
+
+In the proxy, a panic inside the engine is caught per request and handled
+according to the site's `on_error`.
 
 ## Open questions
 

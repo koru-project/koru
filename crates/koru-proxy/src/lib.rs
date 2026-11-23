@@ -14,6 +14,7 @@ pub mod policy;
 pub mod proxy;
 pub mod resolve;
 pub mod route;
+pub mod stream;
 pub mod rules;
 pub mod telemetry;
 pub mod tls;
@@ -262,23 +263,31 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     let upstream_names = config.upstream_names.clone();
     let proxy = KoruProxy::new(Runtime::new(config, telemetry.clone())?, challenges.clone(), resolver.clone());
     let runtime = proxy.handle();
-    let mut service = pingora::proxy::http_proxy_service(&server.configuration, proxy);
-    for addr in &listen_http {
-        log::info!("listening on http://{addr}");
-        service.add_tcp(addr);
-    }
+    // One handler for every listener: on the HTTPS ports it first decides
+    // between pass-through (`[[stream]]`) and koru's own TLS.
     let client_certs = Arc::new(mtls::ListenerVerifier::default());
     client_certs.set(&client_cas.0, client_cas.1)?;
-    if let Some(resolver) = &certs {
-        for addr in &listen_https {
+    let acceptor = match &certs {
+        Some(resolver) if !listen_https.is_empty() => {
             // The callback keeps each client's certificate for the per-site check.
             let mut settings = pingora::listeners::tls::TlsSettings::with_callbacks(Box::new(mtls::KeepPeerCert)).map_err(|e| e.to_string())?;
             settings.set_cert_resolver(resolver.clone());
             settings.set_client_cert_verifier(client_certs.clone());
             settings.enable_h2();
-            log::info!("listening on https://{addr}");
-            service.add_tls_with_settings(addr, None, settings);
+            Some(settings.build())
         }
+        _ => None,
+    };
+    let https = listen_https.iter().filter_map(|a| a.parse().ok()).collect();
+    let router = stream::Router { http: Arc::new(pingora::proxy::http_proxy(&server.configuration, proxy)), https, acceptor, runtime: runtime.clone(), resolver: resolver.clone() };
+    let mut service = pingora::services::listening::Service::new("koru".to_string(), router);
+    for addr in &listen_http {
+        log::info!("listening on http://{addr}");
+        service.add_tcp(addr);
+    }
+    for addr in &listen_https {
+        log::info!("listening on https://{addr}");
+        service.add_tcp(addr);
     }
     server.add_service(service);
 

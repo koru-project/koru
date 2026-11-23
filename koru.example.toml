@@ -293,3 +293,15 @@ body_timeout_secs = 10
 # path = "/api/snippets/*"
 # detectors = ["xss"]
 # locations = ["json:/content"]
+
+# TCP pass-through by server name, on the HTTPS ports. Connections whose
+# TLS hello asks for one of these names are not decrypted: their bytes go
+# straight to the upstream, which does its own TLS. For services that must
+# share port 443 with the web sites, such as a TURN relay behind firewalls
+# that let nothing else through. Every other connection is koru's HTTPS.
+# The firewall does not inspect these connections: it cannot see into them.
+# [[stream]]
+# hosts = ["turn.example.com", "*.media.example.com"]
+# upstream = "10.0.0.5:5349"               # host:port
+# proxy_protocol = "v2"                    # tell the upstream the client's address: "v1" | "v2" (default: no header)
+# connect_timeout_secs = 5

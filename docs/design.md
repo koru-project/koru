@@ -527,8 +527,24 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   compressor would hold tokens back until the response ends. Other
   chunked responses are compressed, and so delivered in larger pieces.
 
-Tested end to end by `scripts/proxy-test.sh`, `scripts/static-test.sh` and
-`scripts/gate-test.sh`.
+- **TCP pass-through by server name** (`[[stream]]`): for services that
+  must share port 443 with the web sites. All listeners are plain TCP to
+  Pingora; koru's own connection handler sits in front of the HTTP proxy.
+  On an HTTPS port it peeks at the first TLS record (Pingora's rewindable
+  stream leaves the bytes in place), reads the server name from the
+  ClientHello, and either copies bytes both ways to the stream's upstream,
+  optionally after a PROXY protocol v1 or v2 header with the client's
+  address, or runs the TLS handshake itself with the same acceptor as
+  before and hands the connection to the HTTP proxy. Without `[[stream]]`
+  sections nothing is peeked at. A hello that cannot be read, has no name,
+  or names nothing configured goes to koru's own TLS; a client that sends
+  no hello within 10 seconds is dropped. Passed-through connections are
+  not inspected (koru never sees inside them) and get one access-log line
+  each. Reloads change the names without dropping connections.
+
+Tested end to end by `scripts/proxy-test.sh`, `scripts/static-test.sh`,
+`scripts/gate-test.sh`, `scripts/privacy-test.sh` and
+`scripts/stream-test.sh`.
 
 Not yet: other load-balancing policies, metrics, on-demand TLS, FastCGI
 (as needed). Caching, TCP/UDP proxying and HTTP/3

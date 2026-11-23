@@ -33,6 +33,8 @@ pub struct Runtime {
     /// One line per request, when an access log is configured.
     access: Option<EventSink>,
     geoip: Option<Arc<crate::geo::GeoIp>>,
+    /// Server names passed through without decrypting (see `stream`).
+    pub streams: Vec<crate::stream::StreamRoute>,
     pub telemetry: Arc<Telemetry>,
     /// Each site's counters, looked up by site name without a lock.
     counters: HashMap<String, Arc<SiteCounters>>,
@@ -47,12 +49,19 @@ impl Runtime {
         };
         let access = config.access_log.as_deref().map(EventSink::open).transpose()?;
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events, access, geoip: config.geoip, telemetry, counters })
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events, access, geoip: config.geoip, streams: config.streams, telemetry, counters })
     }
 
     /// The country of an address, when a GeoIP database is configured.
     pub fn country(&self, ip: Option<IpAddr>) -> Option<String> {
         self.geoip.as_ref()?.country(ip?)
+    }
+
+    /// Note a passed-through connection in the access log.
+    pub fn log_stream(&self, record: serde_json::Value) {
+        if let Some(log) = &self.access {
+            log.write(record);
+        }
     }
 
     /// Whether addresses are being located.

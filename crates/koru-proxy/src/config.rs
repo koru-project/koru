@@ -72,6 +72,8 @@ struct RawConfig {
     admin: Option<RawAdmin>,
     #[serde(default)]
     site: Vec<RawSite>,
+    #[serde(default)]
+    stream: Vec<crate::stream::RawStream>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -658,6 +660,8 @@ pub struct Config {
     pub client_cert_required: bool,
     /// Upstream host names (not addresses), to resolve ahead of use.
     pub upstream_names: Vec<String>,
+    /// Server names on the HTTPS ports that are passed through undecrypted.
+    pub streams: Vec<crate::stream::StreamRoute>,
     pub admin: Option<AdminSettings>,
 }
 
@@ -689,8 +693,15 @@ impl Config {
             Some(n) => n,
             None => std::thread::available_parallelism().map_or(1, |n| n.get()),
         };
-        if raw.site.is_empty() {
+        if raw.site.is_empty() && raw.stream.is_empty() {
             return invalid("at least one [[site]] is required");
+        }
+        let mut streams = Vec::new();
+        for (i, rs) in raw.stream.into_iter().enumerate() {
+            streams.push(crate::stream::StreamRoute::parse(rs).map_err(|e| ConfigError::Invalid(format!("stream #{}: {e}", i + 1)))?);
+        }
+        if !streams.is_empty() && raw.server.listen_https.is_empty() {
+            return invalid("[[stream]] needs server.listen_https: connections are told apart by the name in their TLS hello");
         }
 
         let geoip = raw.server.geoip_db.as_deref().map(crate::geo::GeoIp::open).transpose().map_err(|e| ConfigError::Invalid(format!("server.geoip_db: {e}")))?.map(Arc::new);
@@ -1038,10 +1049,18 @@ impl Config {
         {
             return invalid(format!("admin.hosts: {h:?} is also a site's host; give the admin interface a name of its own"));
         }
-        if !raw.server.listen_https.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) {
+        if let Some(name) = streams.iter().flat_map(|s| s.names()).find(|n| sites.exact.contains_key(*n)) {
+            return invalid(format!("{name:?} is both a [[stream]] host and a site's: a connection is passed through or handled here, not both"));
+        }
+        for name in streams.iter().filter_map(|s| s.host_name()) {
+            if !upstream_names.iter().any(|n| n == name) {
+                upstream_names.push(name.to_string());
+            }
+        }
+        if !raw.server.listen_https.is_empty() && streams.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, access_log: raw.server.access_log, geoip, sites, site_names, upstream_names, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, access_log: raw.server.access_log, geoip, sites, site_names, upstream_names, streams, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 
@@ -1264,6 +1283,20 @@ redirect = "https://a{uri}"
         // With DNS-01 a site's own certificate may be a wildcard too.
         let own = "[server]\nlisten_https=[\"127.0.0.1:2\"]\n[server.acme]\ndir=\"/tmp/x\"\ndns=\"cloudflare\"\n[[site]]\nhosts=[\"*.a.example\"]\nupstreams=[\"http://a\"]\ntls=\"acme\"\n";
         assert_eq!(Config::parse(own).unwrap().tls[0].hosts, ["*.a.example"]);
+    }
+
+    #[test]
+    fn streams() {
+        let file = |rest: &str| format!("[server]\nlisten_https=[\"127.0.0.1:2\"]\n[[stream]]\nhosts=[\"turn.example\",\"*.sfu.example\"]\nupstream=\"coturn:5349\"\nproxy_protocol=\"v2\"\n{rest}");
+        // Pass-through alone is a valid configuration: no site, no certificate.
+        let c = Config::parse(&file("")).unwrap();
+        assert_eq!((c.streams.len(), c.sites.len()), (1, 0));
+        assert!(c.streams[0].matches("a.sfu.example"));
+        assert_eq!(c.upstream_names, ["coturn"]);
+        let site = "[[site]]\nhosts=[\"turn.example\"]\nupstreams=[\"http://a\"]\ntls={cert=\"c\",key=\"k\"}\n";
+        assert!(err(&file(site)).contains("both a [[stream]] host and a site's"));
+        assert!(err("[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[stream]]\nhosts=[\"a\"]\nupstream=\"b:1\"\n").contains("needs server.listen_https"));
+        assert!(err(&file("[[stream]]\nhosts=[\"x\"]\nupstream=\"nope\"\n")).contains("stream #2"));
     }
 
     #[test]

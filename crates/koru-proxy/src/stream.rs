@@ -1,0 +1,422 @@
+//! TCP pass-through by server name. On an HTTPS port, connections whose
+//! TLS hello asks for one of the `[[stream]]` names are not decrypted:
+//! their bytes go straight to another server (a TURN relay, say, which
+//! must share port 443 because that is all some firewalls let through).
+//! Every other connection gets koru's own TLS and HTTP handling.
+//!
+//! Nothing is read off the connection to decide: the hello is peeked at
+//! and left in place for whoever handles the connection next.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use pingora::apps::ServerApp;
+use pingora::listeners::tls::Acceptor;
+use pingora::protocols::Stream;
+use pingora::proxy::HttpProxy;
+use pingora::server::ShutdownWatch;
+use serde::Deserialize;
+use tokio::io::AsyncWriteExt;
+
+use crate::proxy::{KoruProxy, SharedRuntime};
+use crate::resolve::Resolver;
+
+/// How long a client has to send its TLS hello.
+const HELLO_WITHIN: Duration = Duration::from_secs(10);
+/// A TLS record is at most this long.
+const MAX_RECORD: usize = 16_384 + 2_048;
+
+/// `[[stream]]` as written in the file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawStream {
+    hosts: Vec<String>,
+    upstream: String,
+    proxy_protocol: Option<String>,
+    #[serde(default = "default_connect_timeout")]
+    connect_timeout_secs: u64,
+}
+
+fn default_connect_timeout() -> u64 {
+    5
+}
+
+/// The header that tells the upstream who the client is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyProtocol {
+    V1,
+    V2,
+}
+
+/// One `[[stream]]`: server names passed through to an upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamRoute {
+    /// Lower-case names; `.example.com` for `*.example.com`.
+    exact: Vec<String>,
+    suffixes: Vec<String>,
+    pub host: String,
+    pub port: u16,
+    pub ip: Option<IpAddr>,
+    pub proxy_protocol: Option<ProxyProtocol>,
+    pub connect_timeout: Duration,
+}
+
+impl StreamRoute {
+    pub fn parse(raw: RawStream) -> Result<Self, String> {
+        if raw.hosts.is_empty() {
+            return Err("hosts must not be empty".into());
+        }
+        let (mut exact, mut suffixes) = (Vec::new(), Vec::new());
+        for h in &raw.hosts {
+            let h = h.trim().to_ascii_lowercase();
+            match h.strip_prefix("*.") {
+                Some(rest) if !rest.is_empty() && !rest.contains('*') => suffixes.push(format!(".{rest}")),
+                None if !h.is_empty() && !h.contains(['*', '/', ':', ' ']) => exact.push(h),
+                _ => return Err(format!("{h:?} is not a host name (a name, or *.name)")),
+            }
+        }
+        let (host, port) = raw.upstream.rsplit_once(':').ok_or_else(|| format!("upstream {:?} must be host:port", raw.upstream))?;
+        let port: u16 = port.parse().map_err(|_| format!("upstream {:?} must be host:port", raw.upstream))?;
+        let host = host.trim_matches(['[', ']']).to_string();
+        if host.is_empty() || host.contains(['/', ' ']) || port == 0 {
+            return Err(format!("upstream {:?} must be host:port, without a scheme: the connection is passed on as it is", raw.upstream));
+        }
+        let proxy_protocol = match raw.proxy_protocol.as_deref() {
+            None => None,
+            Some("v1") => Some(ProxyProtocol::V1),
+            Some("v2") => Some(ProxyProtocol::V2),
+            Some(other) => return Err(format!("proxy_protocol must be \"v1\" or \"v2\", not {other:?}")),
+        };
+        if raw.connect_timeout_secs == 0 {
+            return Err("connect_timeout_secs must be at least 1".into());
+        }
+        Ok(Self { exact, suffixes, ip: host.parse().ok(), host, port, proxy_protocol, connect_timeout: Duration::from_secs(raw.connect_timeout_secs) })
+    }
+
+    pub fn matches(&self, name: &str) -> bool {
+        self.exact.iter().any(|h| h == name) || self.suffixes.iter().any(|s| name.len() > s.len() && name.ends_with(s.as_str()))
+    }
+
+    /// The exact names, for telling a clash with a site's hosts.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.exact.iter().map(String::as_str)
+    }
+
+    /// The upstream's name, when it is given as one (to resolve ahead).
+    pub fn host_name(&self) -> Option<&str> {
+        self.ip.is_none().then_some(self.host.as_str())
+    }
+}
+
+/// The server name in a TLS ClientHello, given the whole first record.
+/// `None` for anything else: not TLS, no name, or a hello we cannot read,
+/// all of which are left to the ordinary handshake to deal with.
+pub fn server_name(record: &[u8]) -> Option<String> {
+    fn take<'a>(buf: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        if buf.len() < n {
+            return None;
+        }
+        let (head, rest) = buf.split_at(n);
+        *buf = rest;
+        Some(head)
+    }
+    fn len(buf: &mut &[u8], bytes: usize) -> Option<usize> {
+        Some(take(buf, bytes)?.iter().fold(0usize, |n, &b| (n << 8) | usize::from(b)))
+    }
+    let mut buf = record;
+    // Record: handshake(22), version, length.
+    if *take(&mut buf, 1)?.first()? != 22 {
+        return None;
+    }
+    take(&mut buf, 2)?;
+    let n = len(&mut buf, 2)?;
+    let mut hello = take(&mut buf, n)?;
+    // Handshake: client_hello(1), length.
+    if *take(&mut hello, 1)?.first()? != 1 {
+        return None;
+    }
+    let n = len(&mut hello, 3)?;
+    let mut body = take(&mut hello, n)?;
+    take(&mut body, 2 + 32)?; // version, random
+    let n = len(&mut body, 1)?;
+    take(&mut body, n)?; // session id
+    let n = len(&mut body, 2)?;
+    take(&mut body, n)?; // cipher suites
+    let n = len(&mut body, 1)?;
+    take(&mut body, n)?; // compression methods
+    let n = len(&mut body, 2)?;
+    let mut extensions = take(&mut body, n)?;
+    while !extensions.is_empty() {
+        let kind = len(&mut extensions, 2)?;
+        let n = len(&mut extensions, 2)?;
+        let mut data = take(&mut extensions, n)?;
+        if kind != 0 {
+            continue;
+        }
+        // server_name: a list of (type, name); type 0 is a host name.
+        let n = len(&mut data, 2)?;
+        let mut names = take(&mut data, n)?;
+        while !names.is_empty() {
+            let kind = *take(&mut names, 1)?.first()?;
+            let n = len(&mut names, 2)?;
+            let name = take(&mut names, n)?;
+            if kind == 0 {
+                let name = std::str::from_utf8(name).ok()?.trim_end_matches('.').to_ascii_lowercase();
+                return (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')).then_some(name);
+            }
+        }
+        return None;
+    }
+    None
+}
+
+/// The PROXY protocol header announcing `client` (as seen by us on `local`).
+pub fn proxy_header(version: ProxyProtocol, client: SocketAddr, local: SocketAddr) -> Vec<u8> {
+    // An IPv4 client on an IPv6 socket is an IPv4 client.
+    let plain = |a: SocketAddr| match a.ip() {
+        IpAddr::V6(v6) => SocketAddr::new(v6.to_ipv4_mapped().map_or(a.ip(), IpAddr::V4), a.port()),
+        IpAddr::V4(_) => a,
+    };
+    let (client, local) = (plain(client), plain(local));
+    match (version, client.ip(), local.ip()) {
+        (ProxyProtocol::V1, IpAddr::V4(c), IpAddr::V4(l)) => format!("PROXY TCP4 {c} {l} {} {}\r\n", client.port(), local.port()).into_bytes(),
+        (ProxyProtocol::V1, IpAddr::V6(c), IpAddr::V6(l)) => format!("PROXY TCP6 {c} {l} {} {}\r\n", client.port(), local.port()).into_bytes(),
+        (ProxyProtocol::V1, _, _) => b"PROXY UNKNOWN\r\n".to_vec(),
+        (ProxyProtocol::V2, c, l) => {
+            let mut out = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
+            out.push(0x21); // version 2, command PROXY
+            let mut addrs = Vec::new();
+            match (c, l) {
+                (IpAddr::V4(c), IpAddr::V4(l)) => {
+                    out.push(0x11); // TCP over IPv4
+                    addrs.extend_from_slice(&c.octets());
+                    addrs.extend_from_slice(&l.octets());
+                }
+                (IpAddr::V6(c), IpAddr::V6(l)) => {
+                    out.push(0x21); // TCP over IPv6
+                    addrs.extend_from_slice(&c.octets());
+                    addrs.extend_from_slice(&l.octets());
+                }
+                _ => {
+                    // Mixed families: say only that it is proxied.
+                    out.push(0x00);
+                    out.extend_from_slice(&[0, 0]);
+                    return out;
+                }
+            }
+            addrs.extend_from_slice(&client.port().to_be_bytes());
+            addrs.extend_from_slice(&local.port().to_be_bytes());
+            out.extend_from_slice(&(addrs.len() as u16).to_be_bytes());
+            out.extend_from_slice(&addrs);
+            out
+        }
+    }
+}
+
+/// Decides, per connection, between pass-through and koru's own handling.
+pub struct Router {
+    pub http: Arc<HttpProxy<KoruProxy>>,
+    /// The HTTPS listeners and what does their TLS.
+    pub https: Vec<SocketAddr>,
+    pub acceptor: Option<Acceptor>,
+    pub runtime: SharedRuntime,
+    pub resolver: Arc<Resolver>,
+}
+
+fn inet(addr: Option<&pingora::protocols::l4::socket::SocketAddr>) -> Option<SocketAddr> {
+    addr.and_then(|a| a.as_inet()).copied()
+}
+
+impl Router {
+    fn is_https(&self, local: SocketAddr) -> bool {
+        self.https.iter().any(|l| l.port() == local.port() && (l.ip().is_unspecified() || l.ip() == local.ip()))
+    }
+
+    /// The first TLS record on the connection, left in place.
+    async fn peek_hello(l4: &mut pingora::protocols::l4::stream::Stream) -> Option<Vec<u8>> {
+        use pingora::protocols::Peek;
+        let mut head = [0u8; 5];
+        if !l4.try_peek(&mut head).await.ok()? || head[0] != 22 {
+            return None;
+        }
+        let n = usize::from(u16::from_be_bytes([head[3], head[4]]));
+        if n == 0 || n > MAX_RECORD {
+            return None;
+        }
+        let mut record = vec![0u8; 5 + n];
+        l4.try_peek(&mut record).await.ok()?.then_some(record)
+    }
+
+    /// Carry bytes both ways until either side is done.
+    async fn pass_through(&self, mut l4: pingora::protocols::l4::stream::Stream, route: &StreamRoute, name: &str, client: Option<SocketAddr>, local: Option<SocketAddr>) {
+        let started = Instant::now();
+        let connect = async {
+            let ip = match route.ip {
+                Some(ip) => ip,
+                None => self.resolver.resolve(&route.host).await?,
+            };
+            let mut up = tokio::net::TcpStream::connect(SocketAddr::new(ip, route.port)).await.map_err(|e| e.to_string())?;
+            let _ = up.set_nodelay(true);
+            if let (Some(version), Some(client), Some(local)) = (route.proxy_protocol, client, local) {
+                up.write_all(&proxy_header(version, client, local)).await.map_err(|e| e.to_string())?;
+            }
+            Ok::<_, String>(up)
+        };
+        let outcome = match tokio::time::timeout(route.connect_timeout, connect).await {
+            Ok(Ok(mut up)) => tokio::io::copy_bidirectional(&mut l4, &mut up).await.map_err(|e| e.to_string()),
+            Ok(Err(e)) => Err(format!("cannot connect: {e}")),
+            Err(_) => Err(format!("cannot connect: no answer in {}s", route.connect_timeout.as_secs())),
+        };
+        let (sent, received, error) = match outcome {
+            Ok((from_client, to_client)) => (from_client, to_client, None),
+            Err(e) => (0, 0, Some(e)),
+        };
+        if let Some(e) = &error
+            && e.starts_with("cannot connect")
+        {
+            log::warn!("stream {name}: upstream {}:{}: {e}", route.host, route.port);
+        }
+        self.runtime.load().log_stream(serde_json::json!({
+            "stream": name,
+            "client": client.map(|a| a.ip().to_string()),
+            "upstream": format!("{}:{}", route.host, route.port),
+            "bytes_from_client": sent,
+            "bytes_to_client": received,
+            "duration_ms": started.elapsed().as_millis() as u64,
+            "error": error,
+        }));
+    }
+}
+
+#[async_trait]
+impl ServerApp for Router {
+    async fn process_new(self: &Arc<Self>, session: Stream, shutdown: &ShutdownWatch) -> Option<Stream> {
+        // A connection coming back for its next request has its TLS already.
+        if session.get_ssl_digest().is_some() {
+            return self.http.process_new(session, shutdown).await;
+        }
+        let digest = session.get_socket_digest();
+        let local = digest.as_ref().and_then(|d| inet(d.local_addr()));
+        let (Some(acceptor), true) = (&self.acceptor, local.is_some_and(|l| self.is_https(l))) else {
+            return self.http.process_new(session, shutdown).await;
+        };
+        let client = digest.as_ref().and_then(|d| inet(d.peer_addr()));
+        // Only a plain TCP connection can be peeked at and handed on.
+        let Ok(mut l4) = session.into_any().downcast::<pingora::protocols::l4::stream::Stream>() else { return None };
+
+        let rt = self.runtime.load_full();
+        if !rt.streams.is_empty() {
+            match tokio::time::timeout(HELLO_WITHIN, Self::peek_hello(&mut l4)).await {
+                // Said nothing in time: not worth a handshake either.
+                Err(_) => return None,
+                Ok(record) => {
+                    if let Some(name) = record.as_deref().and_then(server_name)
+                        && let Some(route) = rt.streams.iter().find(|r| r.matches(&name))
+                    {
+                        self.pass_through(*l4, route, &name, client, local).await;
+                        return None;
+                    }
+                }
+            }
+        }
+        match acceptor.tls_handshake(*l4).await {
+            Ok(tls) => self.http.process_new(Box::new(tls), shutdown).await,
+            Err(e) => {
+                log::debug!("TLS handshake with {client:?} failed: {e}");
+                None
+            }
+        }
+    }
+
+    async fn cleanup(&self) {
+        self.http.cleanup().await;
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A minimal ClientHello record asking for `name` (none when empty).
+    pub fn client_hello(name: &str) -> Vec<u8> {
+        let mut extensions = Vec::new();
+        // An unrelated extension first: supported_versions.
+        extensions.extend_from_slice(&[0, 43, 0, 3, 2, 3, 4]);
+        if !name.is_empty() {
+            let mut list = vec![0];
+            list.extend_from_slice(&(name.len() as u16).to_be_bytes());
+            list.extend_from_slice(name.as_bytes());
+            extensions.extend_from_slice(&[0, 0]);
+            extensions.extend_from_slice(&((list.len() + 2) as u16).to_be_bytes());
+            extensions.extend_from_slice(&(list.len() as u16).to_be_bytes());
+            extensions.extend_from_slice(&list);
+        }
+        let mut body = vec![3, 3];
+        body.extend_from_slice(&[7; 32]);
+        body.push(4);
+        body.extend_from_slice(&[9; 4]); // session id
+        body.extend_from_slice(&[0, 2, 0x13, 0x01]); // one cipher suite
+        body.extend_from_slice(&[1, 0]); // no compression
+        body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
+        body.extend_from_slice(&extensions);
+        let mut hello = vec![1, 0];
+        hello.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        hello.extend_from_slice(&body);
+        let mut record = vec![22, 3, 1];
+        record.extend_from_slice(&(hello.len() as u16).to_be_bytes());
+        record.extend_from_slice(&hello);
+        record
+    }
+
+    #[test]
+    fn reads_the_server_name() {
+        assert_eq!(server_name(&client_hello("turn.example.com")).as_deref(), Some("turn.example.com"));
+        assert_eq!(server_name(&client_hello("TURN.Example.com.")).as_deref(), Some("turn.example.com"));
+        assert_eq!(server_name(&client_hello("")), None);
+        assert_eq!(server_name(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"), None);
+        assert_eq!(server_name(&client_hello("bad name/..")), None);
+        // Cut anywhere, it is simply not a name: nothing panics, nothing is guessed.
+        let whole = client_hello("turn.example.com");
+        for cut in 0..whole.len() {
+            assert_eq!(server_name(&whole[..cut]), None, "cut at {cut}");
+        }
+        // Lengths that point past the end.
+        let mut lying = whole.clone();
+        lying[4] = lying[4].wrapping_add(40);
+        assert_eq!(server_name(&lying), None);
+    }
+
+    #[test]
+    fn routes() {
+        let parse = |t: &str| StreamRoute::parse(toml::from_str(t).unwrap());
+        let r = parse("hosts = ['turn.example.com', '*.Media.example.com']\nupstream = 'coturn:5349'\nproxy_protocol = 'v2'").unwrap();
+        assert!(r.matches("turn.example.com") && r.matches("a.media.example.com"));
+        assert!(!r.matches("media.example.com") && !r.matches("xturn.example.com") && !r.matches("example.com"));
+        assert_eq!((r.host.as_str(), r.port, r.ip, r.proxy_protocol, r.host_name()), ("coturn", 5349, None, Some(ProxyProtocol::V2), Some("coturn")));
+        assert_eq!(parse("hosts = ['a']\nupstream = '[::1]:3478'").unwrap().ip, Some("::1".parse().unwrap()));
+        assert!(parse("hosts = []\nupstream = 'a:1'").unwrap_err().contains("hosts"));
+        assert!(parse("hosts = ['*']\nupstream = 'a:1'").unwrap_err().contains("not a host name"));
+        assert!(parse("hosts = ['a']\nupstream = 'https://a:1'").unwrap_err().contains("without a scheme"));
+        assert!(parse("hosts = ['a']\nupstream = 'a'").unwrap_err().contains("host:port"));
+        assert!(parse("hosts = ['a']\nupstream = 'a:1'\nproxy_protocol = 'v3'").unwrap_err().contains("proxy_protocol"));
+    }
+
+    #[test]
+    fn proxy_protocol_headers() {
+        let (c4, l4): (SocketAddr, SocketAddr) = ("203.0.113.9:51000".parse().unwrap(), "192.0.2.1:443".parse().unwrap());
+        assert_eq!(proxy_header(ProxyProtocol::V1, c4, l4), b"PROXY TCP4 203.0.113.9 192.0.2.1 51000 443\r\n");
+        let v2 = proxy_header(ProxyProtocol::V2, c4, l4);
+        assert_eq!(&v2[..12], b"\r\n\r\n\0\r\nQUIT\n");
+        assert_eq!(&v2[12..16], [0x21, 0x11, 0, 12]);
+        assert_eq!(&v2[16..], [203, 0, 113, 9, 192, 0, 2, 1, 0xc7, 0x38, 0x01, 0xbb]);
+        let (c6, l6): (SocketAddr, SocketAddr) = ("[2001:db8::1]:51000".parse().unwrap(), "[2001:db8::2]:443".parse().unwrap());
+        assert_eq!(proxy_header(ProxyProtocol::V1, c6, l6), b"PROXY TCP6 2001:db8::1 2001:db8::2 51000 443\r\n");
+        assert_eq!(proxy_header(ProxyProtocol::V2, c6, l6).len(), 16 + 36);
+        // An IPv4 client that arrived on an IPv6 socket.
+        let mapped: SocketAddr = "[::ffff:203.0.113.9]:51000".parse().unwrap();
+        assert_eq!(proxy_header(ProxyProtocol::V1, mapped, l4), b"PROXY TCP4 203.0.113.9 192.0.2.1 51000 443\r\n");
+        assert_eq!(proxy_header(ProxyProtocol::V1, c6, l4), b"PROXY UNKNOWN\r\n");
+    }
+}

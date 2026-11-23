@@ -40,6 +40,10 @@ or only logs them while you find out what your traffic looks like.
   pages.
 - Access control: basic authentication, forward authentication (ask
   another service), client certificates (mTLS) with koru's own CA.
+- TCP pass-through by server name on the HTTPS port, with the PROXY
+  protocol: a TURN relay can share 443 with the web sites.
+- Bodies that stream through uninspected where you say so, and logs that
+  leave out query strings and path ids where they carry secrets.
 - Reload without dropping connections.
 
 **Admin interface** (optional; leave it out with the lite build)
@@ -252,7 +256,8 @@ tuning the engine, so expect lower numbers on traffic it has not seen.
 
 ## What it does not do (yet)
 
-- HTTP/3, TCP/UDP proxying, response caching, FastCGI.
+- HTTP/3, UDP proxying, TCP proxying other than by TLS server name,
+  response caching, FastCGI.
 - Load balancing other than round-robin.
 - DNS providers other than Cloudflare for DNS-01.
 - Roles in the admin interface: every admin can change everything.
@@ -276,6 +281,8 @@ scripts/smoke.sh                 # blocking, policy, reload
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket
 scripts/static-test.sh           # files, compression, error pages, basic auth
 scripts/gate-test.sh             # forward auth, self-signed upstreams, streaming
+scripts/privacy-test.sh          # log privacy, uninspected uploads
+scripts/stream-test.sh           # TCP pass-through by server name
 scripts/geo-test.sh              # countries, request log
 scripts/admin-test.sh            # admin API
 scripts/oidc-test.sh             # OIDC sign-in

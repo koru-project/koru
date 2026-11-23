@@ -286,6 +286,7 @@ mod tests {
             db: dir.join("admin.db").display().to_string(),
             event_retention_days: 1,
             max_events: 1,
+            oidc: None,
         }
     }
 

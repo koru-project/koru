@@ -65,6 +65,22 @@ listen_http = ["0.0.0.0:8080"]
 # insecure_plain_http = true          # plain HTTP on a non-loopback address: only on a trusted network
 # client_ca = "/etc/koru/staff-ca.pem"   # mTLS: only devices with a certificate from this CA can connect
 # client_crl = ["/etc/koru/staff-ca.crl"]
+#
+# Sign in through an OpenID Connect identity provider (Keycloak, Authentik,
+# Authelia, Entra ID, Google, …), next to koru's own passwords, which keep
+# working so the interface stays reachable when the provider is not.
+# Register koru there as a client with the redirect address below.
+# [admin.oidc]
+# issuer = "https://id.example.com"
+# client_id = "koru"
+# client_secret_file = "/etc/koru/oidc-secret"     # leave out for a public client (PKCE is always used)
+# redirect_url = "https://waf-admin.example.com/api/v1/auth/oidc/callback"
+# allowed_users = ["alice"]                         # who may sign in: these users…
+# allowed_groups = ["waf-admins"]                   # …or members of these groups. At least one of the two is required.
+# user_claim = "preferred_username"                 # the claim that names the user (default)
+# groups_claim = "groups"                           # default
+# scopes = ["openid", "profile", "email"]           # default; some providers need "groups" added
+# name = "Example ID"                               # on the sign-in button
 
 [[site]]
 hosts = ["example.com", "*.example.com"]   # "*" matches any other host

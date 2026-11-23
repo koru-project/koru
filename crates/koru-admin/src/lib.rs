@@ -10,6 +10,7 @@ pub mod api;
 pub mod configedit;
 pub mod ca;
 pub mod db;
+pub mod oidc;
 pub mod tls;
 
 use std::net::SocketAddr;

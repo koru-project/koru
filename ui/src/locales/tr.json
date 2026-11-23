@@ -43,7 +43,12 @@
     "password": "Parola",
     "signIn": "Oturum aç",
     "signingIn": "Oturum açılıyor…",
-    "setup": "Henüz yönetici kullanıcı yok. Sunucuda bir tane oluşturup bu sayfayı yenileyin:"
+    "setup": "Henüz yönetici kullanıcı yok. Sunucuda bir tane oluşturup bu sayfayı yenileyin:",
+    "oidc": "{{name}} ile oturum aç",
+    "orPassword": "Ya da koru kullanıcı adı ve parolasıyla:",
+    "oidc_denied": "Kimlik sağlayıcıda oturum açtınız, ancak hesabınızın koru'yu yönetme izni yok.",
+    "oidc_failed": "Kimlik sağlayıcı üzerinden oturum açılamadı. Yeniden deneyin; nedeni koru günlüğündedir.",
+    "oidc_unavailable": "Kimlik sağlayıcıya şu anda ulaşılamıyor. koru parolasıyla oturum açın ya da daha sonra yeniden deneyin."
   },
   "action": {
     "block": "Engellendi",

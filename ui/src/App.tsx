@@ -32,7 +32,7 @@ export default function App() {
 
   if (auth.isPending) return <p className="empty">{t('common.loading')}</p>
   if (auth.isError) return <p className="empty" role="alert">{t('common.unreachable')}</p>
-  if (!auth.data.user) return <Login setupNeeded={auth.data.setup_needed} />
+  if (!auth.data.user) return <Login setupNeeded={auth.data.setup_needed} oidc={auth.data.oidc} />
 
   return (
     <Shell user={auth.data.user}>

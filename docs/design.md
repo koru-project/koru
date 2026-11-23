@@ -313,6 +313,38 @@ clients behind a VPN or proxy appear where their exit is, and a stale
 database misplaces reassigned networks. Not done: city or network-owner
 (ASN) lookups.
 
+### Signing in through an identity provider (OIDC)
+
+`[admin.oidc]` adds a second way in, beside local passwords: the
+authorization-code flow with PKCE against any OpenID Connect provider
+that publishes a discovery document.
+
+- The provider says who someone is; koru decides whether they may
+  administer it, from `allowed_users` and `allowed_groups`. One of the two
+  is required: without them everyone the provider knows would be an admin.
+- The ID token must be signed by a key the provider publishes (RSA, ECDSA
+  or EdDSA; never a shared secret or "none"), issued by the configured
+  issuer for this client, unexpired, and carry the nonce of this attempt.
+  Names and groups missing from the token are taken from the user-info
+  endpoint, whose subject must match.
+- An attempt lives ten minutes in memory and works once. It is tied to
+  the browser that started it by a cookie scoped to the callback path, so
+  nobody can be signed in to an account someone else chose.
+- `redirect_url` is configuration, not derived from the request, and must
+  be https (plain HTTP only for a provider and interface on this machine).
+- The first sign-in creates a local user without a password; sessions,
+  the audit trail and everything else then work as for any user.
+  Removing someone means removing them at the provider, or from the lists,
+  and ending their sessions (`koru admin user delete`).
+- Local passwords keep working: the WAF's interface must stay reachable
+  when the provider is down, not least because the provider may sit behind
+  the WAF.
+
+Tested by `scripts/oidc-test.sh` against a stand-in provider with a real
+RSA key, not against a real one. Not done: roles (every admin may change
+everything), back-channel logout, and a custom CA for a provider with a
+private certificate (the system's trust store is used).
+
 ## Client certificates (mTLS)
 
 `client_ca` (a PEM file with one or more CA certificates) and optional
@@ -650,8 +682,9 @@ and for differential tests; the engine does not use it.
   external CA that offers it without a CRL. OCSP stapling for server
   certificates is not planned (Let's Encrypt ended OCSP in 2025; browsers
   use their own revocation lists).
-- Admin interface: users are managed only on the command line; there are
-  no roles (every user may change everything) and no second factor. Live
+- Admin interface: local users are managed only on the command line; there
+  are no roles (every user may change everything), and no second factor
+  except what an OIDC provider enforces. Live
   traffic counters reset on restart. Rules from a changed `[[site.rule.when]]`
   list are written back as `[[site.rule.when]]` sections; rewriting a whole
   rule loses comments inside it.

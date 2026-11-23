@@ -46,6 +46,8 @@ export interface User {
 export interface AuthState {
   setup_needed: boolean
   user: User | null
+  /** What the identity provider is called, when signing in through one is possible. */
+  oidc: string | null
 }
 
 export interface SiteStatus {

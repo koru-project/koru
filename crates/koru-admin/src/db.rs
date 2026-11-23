@@ -180,6 +180,14 @@ pub fn set_password(conn: &Connection, name: &str, password: &str) -> Result<()>
     Ok(())
 }
 
+/// The account of someone the identity provider vouched for, created on
+/// their first sign-in. It has no password: `!` is not a hash, so nothing
+/// verifies against it.
+pub fn oidc_user(conn: &Connection, name: &str) -> Result<User> {
+    conn.execute("INSERT OR IGNORE INTO users (name, password, created) VALUES (?1, '!', ?2)", params![name, now_secs()]).map_err(db_err)?;
+    find_user(conn, name)?.map(|(user, _)| user).ok_or_else(|| format!("no user {name:?}"))
+}
+
 pub fn delete_user(conn: &Connection, name: &str) -> Result<()> {
     let n = conn.execute("DELETE FROM users WHERE name = ?1", params![name]).map_err(db_err)?;
     if n == 0 { Err(format!("no user {name:?}")) } else { Ok(()) }

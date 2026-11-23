@@ -36,6 +36,7 @@ uuid = { version = "1", features = ["v4"] }
 argon2 = "0.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 getrandom = "0.3"
+jsonwebtoken = "9"
 base64 = "0.22"
 hickory-resolver = "0.26"
 maxminddb = "0.33"

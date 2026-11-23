@@ -39,6 +39,8 @@ pub struct AppState {
     pub admin_cert: Option<Arc<crate::tls::AdminCert>>,
     /// One configuration change at a time.
     pub(crate) edit: tokio::sync::Mutex<()>,
+    /// Sign-in through an identity provider, when configured.
+    pub(crate) oidc: Option<Arc<crate::oidc::Oidc>>,
     throttle: Mutex<HashMap<IpAddr, (u32, i64)>>,
 }
 
@@ -46,6 +48,7 @@ impl AppState {
     pub fn new(handles: Handles, db: Connection, settings: AdminSettings, dropped: Arc<AtomicU64>, admin_cert: Option<Arc<crate::tls::AdminCert>>) -> Self {
         Self {
             admin_cert,
+            oidc: settings.oidc.clone().map(|o| Arc::new(crate::oidc::Oidc::new(o, handles.http.clone()))),
             handles,
             db: Arc::new(Mutex::new(db)),
             settings,
@@ -140,7 +143,7 @@ impl<St: Send + Sync> FromRequestParts<St> for Client {
     }
 }
 
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -152,7 +155,7 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn session_cookie(value: &str, max_age: i64, secure: bool) -> HeaderValue {
+pub(crate) fn session_cookie(value: &str, max_age: i64, secure: bool) -> HeaderValue {
     let secure = if secure { "; Secure" } else { "" };
     HeaderValue::from_str(&format!("{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}")).unwrap_or(HeaderValue::from_static(""))
 }
@@ -216,13 +219,15 @@ pub struct AuthState {
     /// No user exists yet: create one with `koru admin user add`.
     pub setup_needed: bool,
     pub user: Option<User>,
+    /// What the identity provider is called, when signing in through one is possible.
+    pub oidc: Option<String>,
 }
 
 #[utoipa::path(get, path = "/api/v1/auth/state", tag = "auth", responses((status = 200, body = AuthState)))]
 async fn auth_state(State(s): State<S>, headers: HeaderMap) -> ApiResult<AuthState> {
     let token = cookie(&headers, COOKIE);
     let (count, user) = db(&s, move |c| Ok((db::user_count(c)?, token.map(|t| db::session_user(c, &t)).transpose()?.flatten()))).await?;
-    Ok(Json(AuthState { setup_needed: count == 0, user }))
+    Ok(Json(AuthState { setup_needed: count == 0, user, oidc: s.oidc.as_ref().map(|o| o.settings.name.clone()) }))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -825,7 +830,7 @@ async fn hash_password(_: Authed, Json(body): Json<HashRequest>) -> ApiResult<Ha
     paths(
         auth_state, login, logout, change_password, status, traffic, requests, events, event, event_stats, detectors,
         config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, hash_password, history, history_entry, users, audit,
-        crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke
+        crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke
     ),
     tags(
         (name = "auth", description = "Sessions. Mutating requests need the header `X-Koru: 1`."),
@@ -898,6 +903,8 @@ pub fn router(state: S) -> Router {
         .route("/events/stats", get(event_stats))
         .route("/events/{id}", get(event))
         .route("/requests", get(requests))
+        .route("/auth/oidc/login", get(crate::oidc::login))
+        .route("/auth/oidc/callback", get(crate::oidc::callback))
         .route("/detectors", get(detectors))
         .route("/config/hash-password", post(hash_password))
         .route("/config", get(config_get).put(config_put))

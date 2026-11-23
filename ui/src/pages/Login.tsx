@@ -1,11 +1,17 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Shield } from 'lucide-react'
+import { LogIn, Shield } from 'lucide-react'
 import { api } from '../api'
 import { Notice, errorText } from '../components/ui'
 
-export default function Login({ setupNeeded }: { setupNeeded: boolean }) {
+/** Why the identity provider's sign-in did not happen, from the address it sent us back to. */
+function oidcError(): string | null {
+  const code = new URLSearchParams(window.location.search).get('oidc_error')
+  return code && ['denied', 'failed', 'unavailable'].includes(code) ? code : null
+}
+
+export default function Login({ setupNeeded, oidc }: { setupNeeded: boolean; oidc: string | null }) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const [username, setUsername] = useState('')
@@ -27,6 +33,16 @@ export default function Login({ setupNeeded }: { setupNeeded: boolean }) {
           koru
         </div>
         <h1>{t('login.title')}</h1>
+        {oidcError() && <Notice kind="error">{t(`login.oidc_${oidcError()}`)}</Notice>}
+        {oidc && (
+          <p>
+            <a className="btn primary" href="/api/v1/auth/oidc/login">
+              <LogIn size={16} aria-hidden />
+              {t('login.oidc', { name: oidc })}
+            </a>
+          </p>
+        )}
+        {oidc && !setupNeeded && <p className="small muted">{t('login.orPassword')}</p>}
         {setupNeeded ? (
           <Notice kind="info">
             <p>{t('login.setup')}</p>

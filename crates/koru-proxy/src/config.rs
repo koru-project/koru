@@ -91,6 +91,101 @@ struct RawAdmin {
     event_retention_days: u32,
     #[serde(default = "default_max_events")]
     max_events: u64,
+    oidc: Option<RawOidc>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOidc {
+    issuer: String,
+    client_id: String,
+    client_secret_file: Option<String>,
+    redirect_url: String,
+    #[serde(default = "default_scopes")]
+    scopes: Vec<String>,
+    #[serde(default = "default_user_claim")]
+    user_claim: String,
+    #[serde(default = "default_groups_claim")]
+    groups_claim: String,
+    #[serde(default)]
+    allowed_users: Vec<String>,
+    #[serde(default)]
+    allowed_groups: Vec<String>,
+    #[serde(default = "default_oidc_name")]
+    name: String,
+}
+
+fn default_scopes() -> Vec<String> {
+    ["openid", "profile", "email"].map(String::from).to_vec()
+}
+fn default_user_claim() -> String {
+    "preferred_username".to_string()
+}
+fn default_groups_claim() -> String {
+    "groups".to_string()
+}
+fn default_oidc_name() -> String {
+    "single sign-on".to_string()
+}
+
+/// The path of the admin interface that the identity provider sends
+/// people back to.
+pub const OIDC_CALLBACK: &str = "/api/v1/auth/oidc/callback";
+
+/// `[admin.oidc]`: sign in to the admin interface through an OpenID
+/// Connect identity provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OidcSettings {
+    /// The provider's issuer URL, without a trailing slash.
+    pub issuer: String,
+    pub client_id: String,
+    /// Where the client secret is kept; a public client (PKCE only) without it.
+    pub client_secret_file: Option<String>,
+    /// This interface's callback address, as registered at the provider.
+    pub redirect_url: String,
+    pub scopes: Vec<String>,
+    /// The claim that names the user.
+    pub user_claim: String,
+    pub groups_claim: String,
+    /// Who may sign in: these users, or members of these groups.
+    pub allowed_users: Vec<String>,
+    pub allowed_groups: Vec<String>,
+    /// What the sign-in button calls the provider.
+    pub name: String,
+}
+
+impl OidcSettings {
+    fn parse(raw: RawOidc) -> Result<Self, String> {
+        let local = |url: &str| ["http://localhost", "http://127.0.0.1", "http://[::1]"].iter().any(|p| url.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/'])));
+        let issuer = raw.issuer.trim_end_matches('/').to_string();
+        if !issuer.starts_with("https://") && !local(&issuer) {
+            return Err("issuer must be an https:// URL".into());
+        }
+        if !raw.redirect_url.starts_with("https://") && !local(&raw.redirect_url) {
+            return Err("redirect_url must be an https:// URL: sign-in must not cross the network in plain text".into());
+        }
+        if !raw.redirect_url.ends_with(OIDC_CALLBACK) {
+            return Err(format!("redirect_url must be this interface's address followed by {OIDC_CALLBACK}"));
+        }
+        if raw.client_id.trim().is_empty() {
+            return Err("client_id must not be empty".into());
+        }
+        if let Some(file) = &raw.client_secret_file
+            && !Path::new(file).is_file()
+        {
+            return Err(format!("client_secret_file: {file} is not a file"));
+        }
+        if !raw.scopes.iter().any(|s| s == "openid") {
+            return Err("scopes must include \"openid\"".into());
+        }
+        if raw.allowed_users.is_empty() && raw.allowed_groups.is_empty() {
+            return Err("give allowed_users or allowed_groups: without them everyone the provider knows could administer koru".into());
+        }
+        if raw.user_claim.is_empty() || raw.groups_claim.is_empty() || raw.name.trim().is_empty() {
+            return Err("user_claim, groups_claim and name must not be empty".into());
+        }
+        Ok(Self { issuer, client_id: raw.client_id, client_secret_file: raw.client_secret_file, redirect_url: raw.redirect_url, scopes: raw.scopes, user_claim: raw.user_claim, groups_claim: raw.groups_claim, allowed_users: raw.allowed_users, allowed_groups: raw.allowed_groups, name: raw.name })
+    }
 }
 
 fn default_retention_days() -> u32 {
@@ -126,6 +221,7 @@ pub struct AdminSettings {
     pub db: String,
     pub event_retention_days: u32,
     pub max_events: u64,
+    pub oidc: Option<OidcSettings>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -650,7 +746,7 @@ impl Config {
                 if a.insecure_plain_http && admin_tls.is_some() {
                     return invalid("admin: insecure_plain_http and tls contradict each other");
                 }
-                Some(AdminSettings { listen, tls: admin_tls, hosts: a.hosts, client_ca: a.client_ca, client_crl: a.client_crl, db: a.db, event_retention_days: a.event_retention_days, max_events: a.max_events })
+                Some(AdminSettings { listen, tls: admin_tls, hosts: a.hosts, client_ca: a.client_ca, client_crl: a.client_crl, db: a.db, event_retention_days: a.event_retention_days, max_events: a.max_events, oidc: a.oidc.map(OidcSettings::parse).transpose().map_err(|e| ConfigError::Invalid(format!("admin.oidc: {e}")))? })
             }
             None => None,
         };
@@ -1117,6 +1213,25 @@ redirect = "https://a{uri}"
         assert!(matches!(c.admin.unwrap().tls, Some(AdminTls::Acme { .. })));
         assert_eq!((c.tls.len(), c.tls[0].acme), (1, true));
         assert!(err(&with("listen=\"127.0.0.1:9\"\ntls=\"auto\"")).contains("admin.tls must be"));
+    }
+
+    #[test]
+    fn oidc_settings() {
+        let file = |oidc: &str| format!("[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\n[admin]\nlisten=\"127.0.0.1:9\"\ndb=\"x.db\"\n[admin.oidc]\n{oidc}");
+        let base = "issuer=\"https://id.example/\"\nclient_id=\"koru\"\nredirect_url=\"https://waf.example/api/v1/auth/oidc/callback\"\n";
+        let o = Config::parse(&file(&format!("{base}allowed_groups=[\"admins\"]"))).unwrap().admin.unwrap().oidc.unwrap();
+        assert_eq!((o.issuer.as_str(), o.user_claim.as_str(), o.groups_claim.as_str(), o.name.as_str()), ("https://id.example", "preferred_username", "groups", "single sign-on"));
+        assert_eq!(o.scopes, ["openid", "profile", "email"]);
+        assert!(err(&file(base)).contains("allowed_users or allowed_groups"));
+        assert!(err(&file(&base.replace("https://id.example/", "http://id.example"))).contains("issuer must be"));
+        assert!(err(&file(&base.replace("https://waf.example", "http://waf.example"))).contains("redirect_url must be an https"));
+        assert!(err(&file(&base.replace("/api/v1/auth/oidc/callback", "/callback"))).contains("followed by"));
+        assert!(err(&file(&format!("{base}allowed_users=[\"a\"]\nscopes=[\"profile\"]"))).contains("openid"));
+        assert!(err(&file(&format!("{base}allowed_users=[\"a\"]\nclient_secret_file=\"/nonexistent-koru\""))).contains("not a file"));
+        // A provider on this machine may be plain HTTP (development, tests).
+        let local = base.replace("https://id.example/", "http://127.0.0.1:9000").replace("https://waf.example", "http://localhost:9090");
+        assert!(Config::parse(&file(&format!("{local}allowed_users=[\"a\"]"))).is_ok());
+        assert!(err(&file(&format!("{}allowed_users=[\"a\"]", base.replace("https://id.example/", "http://127.0.0.1.evil.example")))).contains("issuer must be"));
     }
 
     #[test]

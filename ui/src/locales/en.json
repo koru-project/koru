@@ -43,7 +43,12 @@
     "password": "Password",
     "signIn": "Sign in",
     "signingIn": "Signing in…",
-    "setup": "No admin user exists yet. Create one on the server, then reload this page:"
+    "setup": "No admin user exists yet. Create one on the server, then reload this page:",
+    "oidc": "Sign in with {{name}}",
+    "orPassword": "Or with a koru user name and password:",
+    "oidc_denied": "You signed in at the identity provider, but your account is not allowed to administer koru.",
+    "oidc_failed": "Signing in through the identity provider did not work. Try again; the koru log has the reason.",
+    "oidc_unavailable": "The identity provider cannot be reached right now. Sign in with a koru password, or try again later."
   },
   "action": {
     "block": "Blocked",

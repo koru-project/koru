@@ -25,9 +25,7 @@ impl EventSink {
     }
 
     pub fn write(&self, mut event: serde_json::Value) {
-        if let Some(map) = event.as_object_mut() {
-            map.insert("time".into(), rfc3339(SystemTime::now()).into());
-        }
+        stamp(&mut event);
         let Some(file) = &self.file else {
             log::warn!(target: "koru::event", "{event}");
             return;
@@ -39,6 +37,15 @@ impl EventSink {
         if let Err(e) = file.write_all(line.as_bytes()) {
             log::error!("event log: {e}; event was {}", line.trim_end());
         }
+    }
+}
+
+/// Give an event its `time`, unless it has one.
+pub fn stamp(event: &mut serde_json::Value) {
+    if let Some(map) = event.as_object_mut()
+        && !map.contains_key("time")
+    {
+        map.insert("time".into(), rfc3339(SystemTime::now()).into());
     }
 }
 

@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 koru-engine = { path = "crates/koru-engine" }
 koru-proxy = { path = "crates/koru-proxy" }
+koru-admin = { path = "crates/koru-admin" }
 aho-corasick = "1"
 anyhow = "1"
 arc-swap = "1"
@@ -30,6 +31,15 @@ x509-parser = "0.16"
 tokio = { version = "1", features = ["signal", "macros"] }
 toml = "0.9"
 uuid = { version = "1", features = ["v4"] }
+# Admin interface.
+argon2 = "0.5"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+getrandom = "0.3"
+rpassword = "7"
+rusqlite = { version = "0.37", features = ["bundled"] }
+sha2 = "0.10"
+toml_edit = "0.23"
+utoipa = "5"
 # Git pin: early_body_buffer (hold the body until the WAF decides) is on main but not in a crates.io release yet (0.9.1 lacks it).
 pingora = { git = "https://github.com/cloudflare/pingora", rev = "3f87e92c982ee27c714506e16ae362776faea4aa", default-features = false, features = ["proxy", "rustls", "early_body_buffer"] }
 

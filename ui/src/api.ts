@@ -1,0 +1,269 @@
+// Typed client for the koru admin API (/api/v1). The server describes it in
+// full at /api/v1/openapi.json.
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {}
+  if (method !== 'GET') headers['X-Koru'] = '1'
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  const res = await fetch(`/api/v1${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: 'same-origin',
+  })
+  if (res.status === 204) return undefined as T
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const message = typeof data?.error === 'string' ? data.error : res.statusText
+    if (res.status === 401) window.dispatchEvent(new Event('koru:signed-out'))
+    throw new ApiError(res.status, message)
+  }
+  return data as T
+}
+
+function query(params: Record<string, string | number | undefined | null>): string {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') q.set(k, String(v))
+  const s = q.toString()
+  return s ? `?${s}` : ''
+}
+
+export interface User {
+  id: number
+  name: string
+  created: number
+}
+
+export interface AuthState {
+  setup_needed: boolean
+  user: User | null
+}
+
+export interface SiteStatus {
+  name: string
+  hosts: string[]
+  upstreams: string[]
+  mode: 'off' | 'detect' | 'block'
+  tls: 'none' | 'files' | 'acme'
+  requests: number
+  blocked: number
+  detected: number
+  logged: number
+}
+
+export interface Certificate {
+  hosts: string[]
+  acme: boolean
+  file: string
+  expires_in: number | null
+  lifetime: number | null
+}
+
+export interface Reload {
+  at: number
+  ok: boolean
+  message: string
+  warnings: string[]
+}
+
+export interface Status {
+  version: string
+  started: number
+  now: number
+  config_path: string | null
+  pending_changes: boolean
+  applied_at: number
+  last_reload: Reload | null
+  listen_http: string[]
+  listen_https: string[]
+  sites: SiteStatus[]
+  certificates: Certificate[]
+  events_dropped: number
+}
+
+export interface MinuteCounts {
+  at: number
+  requests: number
+  blocked: number
+  detected: number
+  logged: number
+}
+
+export interface Finding {
+  category: string
+  severity: number
+  source: string
+  location: string
+  decoded_via: string[]
+  message: string
+  evidence: string
+}
+
+export type Action = 'block' | 'detect' | 'pass' | 'log'
+
+export interface KoruEvent {
+  id: string
+  time: number
+  site: string
+  host: string | null
+  action: Action
+  reason: string
+  score: number
+  client: string | null
+  method: string
+  target: string
+  detectors: string[]
+  findings: Finding[]
+}
+
+export interface EventPage {
+  events: KoruEvent[]
+  next: string | null
+}
+
+export interface EventFilter {
+  site?: string
+  action?: string
+  client?: string
+  detector?: string
+  q?: string
+  since?: number
+}
+
+export interface Bucket {
+  at: number
+  block: number
+  detect: number
+  log: number
+}
+
+export interface Top {
+  key: string
+  count: number
+}
+
+export interface EventStats {
+  hourly: Bucket[]
+  detectors: Top[]
+  sites: Top[]
+  clients: Top[]
+  paths: Top[]
+  total: number
+}
+
+/** A site as written in the configuration file. */
+export interface SiteConfig {
+  hosts: string[]
+  upstreams: string[]
+  mode?: 'off' | 'detect' | 'block'
+  threshold?: number
+  block_status?: number
+  on_error?: 'pass' | 'block'
+  body_inspect_limit?: number
+  oversize_body?: 'pass' | 'reject'
+  body_timeout_secs?: number
+  tls?: 'acme' | { cert: string; key: string }
+  https_redirect?: boolean
+  allowed_methods?: string[]
+  ip_deny?: string[]
+  ip_allow?: string[]
+  ip_trust?: string[]
+  rate_limit?: { requests: number; window_secs: number }
+  exclude?: Exclusion[]
+  rule?: Rule[]
+  [key: string]: unknown
+}
+
+export interface Exclusion {
+  path?: string
+  detectors?: string[]
+  locations?: string[]
+}
+
+export type Test = 'contains' | 'equals' | 'prefix' | 'suffix' | 'regex' | 'exists'
+
+export interface Condition {
+  field: string
+  contains?: string
+  equals?: string
+  prefix?: string
+  suffix?: string
+  regex?: string
+  exists?: boolean
+  not?: boolean
+}
+
+export interface Rule {
+  name: string
+  action: 'block' | 'allow' | 'log'
+  status?: number
+  path?: string
+  methods?: string[]
+  ip?: string[]
+  not_ip?: string[]
+  when?: Condition[]
+}
+
+export interface ConfigView {
+  path: string
+  text: string
+  version: string
+  writable: boolean
+  parsed: { site?: SiteConfig[]; [key: string]: unknown } | null
+}
+
+export interface Saved {
+  version: string
+  changed: boolean
+  message: string
+  warnings: string[]
+}
+
+export interface HistoryEntry {
+  id: number
+  time: number
+  user: string
+  note: string
+}
+
+export interface AuditEntry {
+  id: number
+  time: number
+  user: string
+  client: string | null
+  action: string
+  detail: string
+}
+
+export const api = {
+  authState: () => call<AuthState>('GET', '/auth/state'),
+  login: (username: string, password: string) => call<User>('POST', '/auth/login', { username, password }),
+  logout: () => call<void>('POST', '/auth/logout'),
+  changePassword: (current: string, next: string) => call<void>('POST', '/auth/password', { current, new: next }),
+  status: () => call<Status>('GET', '/status'),
+  traffic: (minutes: number) => call<{ minutes: MinuteCounts[] }>('GET', `/traffic${query({ minutes })}`),
+  events: (f: EventFilter, before?: string | null, limit = 50) => call<EventPage>('GET', `/events${query({ ...f, before, limit })}`),
+  event: (id: string) => call<KoruEvent>('GET', `/events/${encodeURIComponent(id)}`),
+  eventStats: (hours: number) => call<EventStats>('GET', `/events/stats${query({ hours })}`),
+  detectors: () => call<string[]>('GET', '/detectors'),
+  config: () => call<ConfigView>('GET', '/config'),
+  validate: (text: string) => call<{ ok: boolean; error: string | null }>('POST', '/config/validate', { text }),
+  saveConfig: (text: string, version: string, note?: string) => call<Saved>('PUT', '/config', { text, version, note }),
+  reload: () => call<Reload>('POST', '/config/reload'),
+  addSite: (site: SiteConfig, version: string, note?: string) => call<Saved>('POST', '/config/sites', { site, version, note }),
+  saveSite: (index: number, site: SiteConfig, version: string, note?: string) => call<Saved>('PUT', `/config/sites/${index}`, { site, version, note }),
+  removeSite: (index: number, version: string) => call<Saved>('DELETE', `/config/sites/${index}${query({ version })}`),
+  history: () => call<HistoryEntry[]>('GET', '/config/history'),
+  historyText: (id: number) => call<{ text: string }>('GET', `/config/history/${id}`),
+  users: () => call<User[]>('GET', '/users'),
+  audit: (limit = 100) => call<AuditEntry[]>('GET', `/audit${query({ limit })}`),
+}

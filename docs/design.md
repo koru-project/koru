@@ -23,8 +23,13 @@ rule-language interpreter.
 |---|---|
 | `koru-engine` | Parsing, decoding, detectors, rules, scoring. No I/O. |
 | `koru-proxy` | Pingora `ProxyHttp` implementation, config, TLS, logging. |
-| `koru-cli` | The `koru` binary: `run`, `check` (validate config), `inspect` (run the engine on a raw HTTP request file), `bench` (replay a corpus in-process). |
-| `koru-admin` | Later: Axum API + static React UI, following kutup's conventions. |
+| `koru-cli` | The `koru` binary: `run`, `check` (validate config), `admin user …` (admin accounts), `inspect` (run the engine on a raw HTTP request file), `bench` (replay a corpus in-process). |
+| `koru-admin` | Admin API (Axum, OpenAPI via utoipa) and the embedded web interface, in the koru process. SQLite for users, sessions, events, configuration history and the audit trail. |
+
+`ui/` is the web interface: React 18, strict TypeScript, Vite, pnpm, English
+and Turkish, following kutup's frontend conventions. `pnpm --dir ui build`
+writes `ui/dist`, which `koru-admin`'s build script embeds into the binary;
+without it the API still works and `/` says how to build the interface.
 
 `references/` (sibling directory, not in this repository) holds third-party
 clones for study. GPL/AGPL sources there (SafeLine, BlazeHTTP, BunkerWeb) are
@@ -209,6 +214,60 @@ authorities rate-limit failures. Wildcard hosts are refused at config time:
 they need the DNS challenge, which is not implemented. Until a site's first
 certificate arrives, TLS handshakes for it fail.
 
+## Admin interface
+
+Enabled by an `[admin]` section:
+
+```toml
+[admin]
+listen = "127.0.0.1:9090"         # plain HTTP; loopback unless remote = true
+db = "/var/lib/koru/admin.db"     # created with mode 0600
+# event_retention_days = 30
+# max_events = 1000000
+```
+
+It runs as a background service inside the koru process, so it reads live
+counters and applies changes through the same reload as SIGHUP. To reach it
+from elsewhere, publish it through a koru site (`upstreams =
+["http://127.0.0.1:9090"]`), which adds TLS, ACME and inspection; behind
+that, the admin service takes the client address from koru's `X-Real-IP`.
+Users are created on the server: `koru admin user add NAME -c koru.toml`
+(password typed twice, or `KORU_PASSWORD`).
+
+- **The configuration file stays the source of truth.** The interface edits
+  it with `toml_edit`: only the keys that changed are rewritten, so comments,
+  order and layout survive, and a changed value keeps its trailing comment.
+  Every change carries the version (hash) of the file it was based on and is
+  refused if the file changed meanwhile. The new text is validated as
+  `koru check` would, written atomically (same mode and owner), and
+  reloaded; if the reload fails (an event log that cannot be opened, for
+  example) the old file is put back. The previous text is kept in the
+  history for 200 changes. Server-wide settings are edited as raw TOML;
+  sites, rules and exclusions also have forms.
+- **Events** reach the database through a bounded queue and a writer thread
+  that batches inserts; when the queue is full events are dropped and
+  counted rather than slowing the proxy. They are pruned by age and count.
+  Live per-minute counters (requests, blocked, detected) are kept in memory
+  for 24 hours and reset on restart; event statistics come from the
+  database and survive it.
+- **"Ignore here"** on an event writes a `[[site.exclude]]` for that finding,
+  narrowed by default to the exact path, the detector and the location.
+- **Sessions**: a random 256-bit token in an `HttpOnly; SameSite=Strict`
+  cookie (`Secure` when koru forwarded the request over HTTPS); only its
+  SHA-256 is stored. Sessions end after 12 hours idle or 7 days. Passwords
+  are Argon2id, at least 12 characters; unknown users cost as much as wrong
+  passwords. Ten failed sign-ins from one address lock it out for 15
+  minutes. A password change ends the user's other sessions.
+- **Request guards**: mutating requests need `X-Koru: 1` and, when the
+  browser sends `Origin`, the same host; there is no CORS. Every response
+  has a strict CSP (`'self'` only, no inline code), `frame-ancestors 'none'`,
+  `nosniff` and `no-referrer`.
+- Sign-ins, changes, reloads and CLI user management go to an audit trail.
+- The API is described at `/api/v1/openapi.json`.
+- Tests: unit tests in `koru-admin` (database, config editing),
+  `pnpm --dir ui test` (locales complete in both languages, edit helpers),
+  and `scripts/admin-test.sh` end to end.
+
 ## Proxy decisions (Pingora 0.9)
 
 - **Pingora is pinned to a git revision**, not crates.io: `early_body_buffer`
@@ -223,7 +282,8 @@ certificate arrives, TLS handshakes for it fail.
   milestone-1 checks (HTTP/2, upgrade/websocket, reload), fall back to
   BoringSSL; nothing outside `koru-proxy::tls` may depend on the backend.
 - **Config**: `Server::new_with_opt_and_conf`, so Pingora's own YAML is unused.
-- **Storage**: events as JSON lines first; SQLite arrives with `koru-admin`.
+- **Storage**: events as JSON lines (`event_log`) and, with `[admin]`, also in
+  SQLite for the interface.
 
 ## Measuring
 
@@ -330,6 +390,11 @@ and for differential tests; the engine does not use it.
 - Listener addresses only change on restart; everything else reloads on
   SIGHUP.
 - CRS rule conversion and the bot challenge are not started.
+- Admin interface: users are managed only on the command line; there are
+  no roles (every user may change everything) and no second factor. Live
+  traffic counters reset on restart. Rules from a changed `[[site.rule.when]]`
+  list are written back as `[[site.rule.when]]` sections; rewriting a whole
+  rule loses comments inside it.
 - ACME supports the HTTP-01 challenge only: no wildcard certificates, and
   the host must be reachable on port 80 from the authority. It has been
   tested against Pebble (`scripts/acme-test.sh`), not against Let's Encrypt
@@ -351,8 +416,8 @@ and for differential tests; the engine does not use it.
 ## Milestones
 
 Done: 1 (proxy skeleton), 2 (extraction and decoding), 3 (SQLi and XSS),
-the detectors of 4, and the proxy features of 5 except ACME and the bot
-challenge. Not done from 4: CRS conversion.
+the detectors of 4, the proxy features of 5 (ACME included) except the bot
+challenge, and the admin API and interface. Not done from 4: CRS conversion.
 
 ## Robustness
 

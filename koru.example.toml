@@ -24,6 +24,17 @@ listen_http = ["0.0.0.0:8080"]
 # directory = "https://acme-staging-v02.api.letsencrypt.org/directory"   # default: Let's Encrypt production
 # root_cert = "/etc/koru/private-ca.pem"   # only for a private authority
 
+# Admin API and web interface (koru-admin). Create a user first:
+#   koru admin user add admin -c koru.toml
+# It speaks plain HTTP: keep it on loopback and, to reach it from elsewhere,
+# publish it through a site of its own with TLS (upstreams = ["http://127.0.0.1:9090"]).
+# [admin]
+# listen = "127.0.0.1:9090"
+# db = "/var/lib/koru/admin.db"      # users, sessions, events, config history; mode 0600
+# event_retention_days = 30
+# max_events = 1000000
+# remote = true                      # only to listen on a non-loopback address
+
 [[site]]
 hosts = ["example.com", "*.example.com"]   # "*" matches any other host
 upstreams = ["http://127.0.0.1:3000"]      # several entries are used round-robin

@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# End-to-end test of the admin API: users, sign-in, request guards, status,
+# events, configuration edits (comments kept, stale versions refused, bad
+# configurations rolled back) and history.
+#
+# Needs: python3, curl, a release build (cargo build --release).
+set -uo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'kill $up $waf 2>/dev/null; rm -rf "$work"' EXIT
+fail=0
+koru="$root/target/release/koru"
+
+cat > "$work/koru.toml" <<TOML
+# Admin test configuration.
+[server]
+listen_http = ["127.0.0.1:18181"]
+
+[admin]
+listen = "127.0.0.1:18190"
+db = "$work/admin.db"
+
+# The application.
+[[site]]
+hosts = ["app.test"]
+upstreams = ["http://127.0.0.1:19102"]   # the backend
+mode = "block"                           # off | detect | block
+TOML
+
+check() {
+    case "$3" in *"$2"*) echo "ok    $1";; *) echo "FAIL  $1: wanted *$2*, got: $3"; fail=1;; esac
+}
+status() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@"; }
+expect() {
+    local name=$1 want=$2; shift 2
+    local got; got=$(status "$@")
+    if [ "$got" = "$want" ]; then echo "ok    $name ($got)"; else echo "FAIL  $name: wanted $want, got $got"; fail=1; fi
+}
+json() { python3 -c "import sys,json; print(json.load(sys.stdin)$1)"; }
+
+api=http://127.0.0.1:18190/api/v1
+jar="$work/jar"
+post() { curl -s -b "$jar" -c "$jar" -X "$1" -H 'X-Koru: 1' -H 'Content-Type: application/json' "$api$2" ${3:+-d "$3"}; }
+
+KORU_PASSWORD=short "$koru" admin user add admin -c "$work/koru.toml" > /dev/null 2>&1 && { echo "FAIL  short password accepted"; fail=1; }
+KORU_PASSWORD=correct-horse-battery "$koru" admin user add admin -c "$work/koru.toml" > /dev/null || fail=1
+check "cli: user listed" "admin" "$("$koru" admin user list -c "$work/koru.toml")"
+[ "$(stat -c %a "$work/admin.db")" = 600 ] && echo "ok    database readable by owner only" || { echo "FAIL  database mode $(stat -c %a "$work/admin.db")"; fail=1; }
+
+python3 -I -m http.server 19102 --bind 127.0.0.1 > /dev/null 2>&1 & up=$!
+"$koru" run -c "$work/koru.toml" > "$work/koru.log" 2>&1 & waf=$!
+for _ in $(seq 50); do status "$api/auth/state" > /dev/null && break; sleep 0.1; done
+
+expect "attack blocked"                  403 -H 'Host: app.test' "http://127.0.0.1:18181/?id=1%27%20or%20%271%27=%271"
+expect "no session: 401"                 401 "$api/status"
+expect "mutation without X-Koru: 403"    403 -X POST -H 'Content-Type: application/json' -d '{"username":"admin","password":"correct-horse-battery"}' "$api/auth/login"
+expect "cross-origin mutation: 403"      403 -X POST -H 'X-Koru: 1' -H 'Origin: https://evil.example' -H 'Content-Type: application/json' -d '{}' "$api/auth/login"
+check  "wrong password refused"          "wrong user name or password" "$(post POST /auth/login '{"username":"admin","password":"wrong password!!"}')"
+check  "sign in"                         '"name":"admin"' "$(post POST /auth/login '{"username":"admin","password":"correct-horse-battery"}')"
+check  "session cookie is HttpOnly and SameSite" "HttpOnly; SameSite=Strict" "$(curl -s -D - -o /dev/null -X POST -H 'X-Koru: 1' -H 'Content-Type: application/json' -d '{"username":"admin","password":"correct-horse-battery"}' "$api/auth/login")"
+sleep 1.5   # the event writer batches once a second
+check  "status: site counted"            '"blocked":1' "$(curl -s -b "$jar" "$api/status")"
+check  "events: stored with findings"    '"source":"sqli"' "$(curl -s -b "$jar" "$api/events?site=app.test")"
+check  "stats: detector counted"         '"key":"sqli","count":1' "$(curl -s -b "$jar" "$api/events/stats")"
+check  "openapi: served"                 '"/api/v1/config/sites/{index}"' "$(curl -s -b "$jar" "$api/openapi.json")"
+check  "security headers"                "frame-ancestors 'none'" "$(curl -s -D - -o /dev/null http://127.0.0.1:18190/)"
+
+version=$(curl -s -b "$jar" "$api/config" | json '["version"]')
+site='{"hosts":["app.test"],"upstreams":["http://127.0.0.1:19102"],"mode":"detect","exclude":[{"path":"/api/*","detectors":["xss"]}]}'
+check  "site edit applied"               '"changed":true' "$(post PUT /config/sites/0 "{\"version\":\"$version\",\"site\":$site}")"
+check  "comment on edited line kept"     'mode = "detect"                           # off | detect | block' "$(cat "$work/koru.toml")"
+check  "other comments kept"             '# The application.' "$(cat "$work/koru.toml")"
+expect "now detect only: forwarded"      200 -H 'Host: app.test' "http://127.0.0.1:18181/?id=1%27%20or%20%271%27=%271"
+check  "stale version refused"           'has changed since it was loaded' "$(post PUT /config/sites/0 "{\"version\":\"$version\",\"site\":$site}")"
+version=$(curl -s -b "$jar" "$api/config" | json '["version"]')
+check  "invalid site refused"            'must start with http://' "$(post PUT /config/sites/0 "{\"version\":\"$version\",\"site\":{\"hosts\":[\"app.test\"],\"upstreams\":[\"ftp://x\"]}}")"
+before=$(cat "$work/koru.toml")
+body=$(python3 -c 'import json,sys; t=open(sys.argv[1]).read().replace("[server]\n","[server]\nevent_log = \"/nonexistent/e.jsonl\"\n"); print(json.dumps({"version":sys.argv[2],"text":t}))' "$work/koru.toml" "$version")
+check  "unloadable file rolled back"     'the file was put back' "$(post PUT /config "$body")"
+[ "$(cat "$work/koru.toml")" = "$before" ] && echo "ok    file restored byte for byte" || { echo "FAIL  file not restored"; fail=1; }
+check  "history kept"                    '"note":"edit site app.test"' "$(curl -s -b "$jar" "$api/config/history")"
+check  "audit trail"                     '"action":"config"' "$(curl -s -b "$jar" "$api/audit")"
+
+echo '# edited by hand' >> "$work/koru.toml"
+check  "hand edit shows as pending"      '"pending_changes":true' "$(curl -s -b "$jar" "$api/status")"
+check  "apply the file"                  '"ok":true' "$(post POST /config/reload)"
+check  "nothing pending after"           '"pending_changes":false' "$(curl -s -b "$jar" "$api/status")"
+
+check  "password change"                 '' "$(post POST /auth/password '{"current":"correct-horse-battery","new":"another long password"}')"
+check  "old password no longer works"    "wrong user name or password" "$(post POST /auth/login '{"username":"admin","password":"correct-horse-battery"}')"
+post POST /auth/logout > /dev/null
+expect "signed out: 401"                 401 -b "$jar" "$api/status"
+for _ in $(seq 10); do post POST /auth/login '{"username":"admin","password":"wrong password!!"}' > /dev/null; done
+check  "repeated failures throttled"     "too many failed sign-ins" "$(post POST /auth/login '{"username":"admin","password":"another long password"}')"
+
+[ $fail = 0 ] && echo "all passed" || { echo "--- koru log"; tail -15 "$work/koru.log"; }
+exit $fail

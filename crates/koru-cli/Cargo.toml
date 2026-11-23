@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 koru-engine.workspace = true
 koru-proxy.workspace = true
+koru-admin.workspace = true
+rpassword.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 env_logger.workspace = true

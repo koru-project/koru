@@ -19,6 +19,8 @@ use crate::acme::{CHALLENGE_PATH, Challenges};
 use crate::events::EventSink;
 use crate::policy::{self, IpSet};
 use crate::rules;
+use crate::telemetry::{SiteCounters, Telemetry};
+use std::collections::HashMap;
 
 /// Everything a request needs that changes on a config reload.
 pub struct Runtime {
@@ -26,16 +28,24 @@ pub struct Runtime {
     pub trusted_proxies: IpSet,
     pub engine: Engine,
     pub events: EventSink,
+    pub telemetry: Arc<Telemetry>,
+    /// Each site's counters, looked up by site name without a lock.
+    counters: HashMap<String, Arc<SiteCounters>>,
 }
 
 impl Runtime {
     /// Build the runtime for a configuration; opens the event log.
-    pub fn new(config: Config) -> Result<Self, String> {
+    pub fn new(config: Config, telemetry: Arc<Telemetry>) -> Result<Self, String> {
         let events = match &config.event_log {
             Some(path) => EventSink::open(path)?,
             None => EventSink::to_log(),
         };
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events })
+        let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events, telemetry, counters })
+    }
+
+    fn counters(&self, site: &Site) -> Option<&SiteCounters> {
+        self.counters.get(&site.name).map(|c| &**c)
     }
 }
 
@@ -130,7 +140,7 @@ fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, b
     };
     let event_id = new_event_id();
     let reason = if attack { "attack detected" } else { "below threshold" };
-    log_event(&rt.events, site, session, client, Outcome { event_id: &event_id, action, reason, verdict: Some(&verdict) });
+    log_event(rt, site, session, client, Outcome { event_id: &event_id, action, reason, verdict: Some(&verdict) });
     if block { Decision::Block { status: site.block_status, event_id, error: "blocked by koru" } } else { Decision::Forward }
 }
 
@@ -169,7 +179,7 @@ struct Outcome<'a> {
     verdict: Option<&'a Verdict>,
 }
 
-fn log_event(events: &EventSink, site: &Site, session: &Session, client: Option<IpAddr>, outcome: Outcome<'_>) {
+fn log_event(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, outcome: Outcome<'_>) {
     let Outcome { event_id, action, reason, verdict } = outcome;
     let req = session.req_header();
     let findings: Vec<_> = verdict
@@ -200,7 +210,13 @@ fn log_event(events: &EventSink, site: &Site, session: &Session, client: Option<
         "target": String::from_utf8_lossy(req.raw_path()),
         "findings": findings,
     });
-    events.write(event);
+    let mut event = event;
+    crate::events::stamp(&mut event);
+    if let Some(c) = rt.counters(site) {
+        rt.telemetry.action(c, action);
+    }
+    rt.telemetry.tap(&event);
+    rt.events.write(event);
 }
 
 fn new_event_id() -> String {
@@ -210,7 +226,7 @@ fn new_event_id() -> String {
 /// Refuse a request for a policy reason (not an engine verdict).
 async fn refuse(session: &mut Session, rt: &Runtime, site: &Site, client: Option<IpAddr>, status: u16, reason: &str, retry_after: Option<u64>) -> Result<bool> {
     let event_id = new_event_id();
-    log_event(&rt.events, site, session, client, Outcome { event_id: &event_id, action: "block", reason, verdict: None });
+    log_event(rt, site, session, client, Outcome { event_id: &event_id, action: "block", reason, verdict: None });
     let body = serde_json::json!({"error": reason, "event_id": event_id}).to_string();
     let mut resp = ResponseHeader::build(status, Some(4))?;
     resp.insert_header(http::header::CONTENT_TYPE, "application/json")?;
@@ -286,6 +302,9 @@ impl ProxyHttp for KoruProxy {
             return Ok(true);
         };
         ctx.site = Some(site.clone());
+        if let Some(c) = rt.counters(&site) {
+            rt.telemetry.request(c);
+        }
 
         // Access policy first: it is cheap and does not depend on the content.
         let client = client_ip(session, &rt.trusted_proxies);
@@ -341,7 +360,7 @@ impl ProxyHttp for KoruProxy {
             };
             for rule in logged {
                 let reason = format!("rule: {}", rule.name);
-                log_event(&rt.events, &site, session, client, Outcome { event_id: &new_event_id(), action: "log", reason: &reason, verdict: None });
+                log_event(&rt, &site, session, client, Outcome { event_id: &new_event_id(), action: "log", reason: &reason, verdict: None });
             }
             if let Some(rule) = decision {
                 let reason = format!("rule: {}", rule.name);

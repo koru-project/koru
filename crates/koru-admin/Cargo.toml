@@ -1,0 +1,29 @@
+[package]
+name = "koru-admin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+koru-proxy.workspace = true
+koru-engine.workspace = true
+argon2.workspace = true
+arc-swap.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+getrandom.workspace = true
+log.workspace = true
+pingora.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["fs", "net", "rt", "sync", "time"] }
+toml.workspace = true
+toml_edit.workspace = true
+utoipa.workspace = true

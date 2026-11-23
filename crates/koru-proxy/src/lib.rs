@@ -6,10 +6,12 @@ pub mod events;
 pub mod policy;
 pub mod proxy;
 pub mod rules;
+pub mod telemetry;
 pub mod tls;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use pingora::server::configuration::ServerConf;
@@ -17,54 +19,145 @@ use pingora::server::{Server, ShutdownWatch};
 use pingora::services::background::{BackgroundService, background_service};
 
 use arc_swap::ArcSwap;
-use tokio::sync::Notify;
+use serde::Serialize;
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::acme::{AcmeManager, Challenges};
 use crate::config::Config;
-use crate::tls::TlsFiles;
 use crate::proxy::{KoruProxy, Runtime, SharedRuntime};
+use crate::telemetry::Telemetry;
+use crate::tls::TlsFiles;
 use crate::tls::{CertTable, SniResolver};
 
-/// Re-reads the configuration file on SIGHUP.
+/// The outcome of the most recent reload.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReloadStatus {
+    /// Seconds since the epoch.
+    pub at: u64,
+    pub ok: bool,
+    pub message: String,
+    /// Settings that changed in the file but need a restart.
+    pub warnings: Vec<String>,
+}
+
+/// The configuration text the proxy is running, as it was read.
+#[derive(Debug, Clone)]
+pub struct Applied {
+    pub text: String,
+    /// Seconds since the epoch.
+    pub at: u64,
+}
+
+/// What an extension (the admin interface) can see and do while koru runs.
+#[derive(Clone)]
+pub struct Handles {
+    pub config_path: Option<PathBuf>,
+    pub runtime: SharedRuntime,
+    pub telemetry: Arc<Telemetry>,
+    /// Every site's certificate files, as last loaded.
+    pub tls_sites: Arc<ArcSwap<Vec<TlsFiles>>>,
+    /// The text of the configuration in force.
+    pub applied: Arc<ArcSwap<Applied>>,
+    pub last_reload: Arc<Mutex<Option<ReloadStatus>>>,
+    reload: Option<mpsc::Sender<oneshot::Sender<ReloadStatus>>>,
+}
+
+impl Handles {
+    /// Re-read the configuration file and apply it, as SIGHUP does, and
+    /// report the outcome. `None` when koru was started without a file.
+    pub async fn reload(&self) -> Option<ReloadStatus> {
+        let (tx, rx) = oneshot::channel();
+        self.reload.as_ref()?.send(tx).await.ok()?;
+        rx.await.ok()
+    }
+}
+
+/// A background service started next to the proxy, given the handles.
+pub type Extension = Box<dyn FnOnce(Handles) -> Box<dyn BackgroundService + Send + Sync>>;
+
+struct Dyn(Box<dyn BackgroundService + Send + Sync>);
+
+#[async_trait]
+impl BackgroundService for Dyn {
+    async fn start(&self, shutdown: ShutdownWatch) {
+        self.0.start(shutdown).await;
+    }
+}
+
+fn epoch_secs() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// Re-reads the configuration file on SIGHUP or on request.
 struct Reloader {
     path: PathBuf,
     runtime: SharedRuntime,
+    telemetry: Arc<Telemetry>,
     listeners: Vec<String>,
+    admin: Option<config::AdminSettings>,
     certs: Option<Arc<SniResolver>>,
     /// The sites' certificate files, as the ACME manager sees them.
     tls_sites: Arc<ArcSwap<Vec<TlsFiles>>>,
     acme_wake: Arc<Notify>,
+    applied: Arc<ArcSwap<Applied>>,
+    last: Arc<Mutex<Option<ReloadStatus>>>,
+    requests: tokio::sync::Mutex<mpsc::Receiver<oneshot::Sender<ReloadStatus>>>,
 }
 
 impl Reloader {
-    fn reload(&self) {
+    fn reload(&self) -> ReloadStatus {
         // Everything is prepared first and applied only if all of it loads:
         // a bad file must never take a running proxy down or half-apply.
-        let prepared = Config::load(&self.path).map_err(|e| e.to_string()).and_then(|config| {
-            let listeners: Vec<String> = config.listen_http.iter().chain(&config.listen_https).cloned().collect();
-            if listeners != self.listeners {
-                log::warn!("reload: listener addresses changed; they only take effect on restart");
-            }
-            let certs = if self.certs.is_some() { Some(CertTable::load(&config.tls)?) } else { None };
-            let sites = config.sites.len();
-            let tls_sites = config.tls.clone();
-            Ok((Runtime::new(config)?, certs, sites, tls_sites))
-        });
-        match prepared {
-            Ok((runtime, certs, sites, tls_sites)) => {
+        let mut warnings = Vec::new();
+        let prepared = std::fs::read_to_string(&self.path)
+            .map_err(|e| format!("cannot read {}: {e}", self.path.display()))
+            .and_then(|text| Config::parse(&text).map(|c| (c, text)).map_err(|e| describe(&e)))
+            .and_then(|(config, text)| {
+                let listeners: Vec<String> = config.listen_http.iter().chain(&config.listen_https).cloned().collect();
+                if listeners != self.listeners {
+                    warnings.push("listener addresses changed; they take effect on restart".to_string());
+                }
+                if config.admin != self.admin {
+                    warnings.push("[admin] settings changed; they take effect on restart".to_string());
+                }
+                let certs = if self.certs.is_some() { Some(CertTable::load(&config.tls)?) } else { None };
+                let sites = config.sites.len();
+                let tls_sites = config.tls.clone();
+                Ok((Runtime::new(config, self.telemetry.clone())?, certs, sites, tls_sites, text))
+            });
+        let status = match prepared {
+            Ok((runtime, certs, sites, tls_sites, text)) => {
                 match (&self.certs, certs) {
                     (Some(resolver), Some(table)) if !table.is_empty() => resolver.replace(table),
-                    (Some(_), _) => log::warn!("reload: no certificate is loaded for the new configuration yet; keeping the current ones"),
+                    (Some(_), _) => warnings.push("no certificate is loaded for the new configuration yet; keeping the current ones".to_string()),
                     _ => {}
                 }
                 // New `tls = "acme"` sites get their certificate now, not at the next hourly check.
                 self.tls_sites.store(Arc::new(tls_sites));
                 self.acme_wake.notify_one();
                 self.runtime.store(Arc::new(runtime));
+                self.applied.store(Arc::new(Applied { text, at: epoch_secs() }));
+                for w in &warnings {
+                    log::warn!("reload: {w}");
+                }
                 log::info!("reload: configuration applied ({sites} host entries)");
+                ReloadStatus { at: epoch_secs(), ok: true, message: format!("configuration applied ({sites} host entries)"), warnings }
             }
-            Err(e) => log::error!("reload: keeping the current configuration: {e}"),
-        }
+            Err(e) => {
+                log::error!("reload: keeping the current configuration: {e}");
+                ReloadStatus { at: epoch_secs(), ok: false, message: e, warnings }
+            }
+        };
+        *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(status.clone());
+        status
+    }
+}
+
+/// A configuration error with its cause (TOML errors carry line and column).
+pub fn describe(e: &config::ConfigError) -> String {
+    match e {
+        config::ConfigError::Parse(p) => format!("invalid configuration: {}", p.to_string().trim_end()),
+        other => other.to_string(),
     }
 }
 
@@ -78,13 +171,19 @@ impl BackgroundService for Reloader {
                 return;
             }
         };
+        let mut requests = self.requests.lock().await;
         loop {
             tokio::select! {
                 _ = shutdown.changed() => return,
                 got = hangup.recv() => match got {
-                    Some(()) => self.reload(),
+                    Some(()) => {
+                        self.reload();
+                    }
                     None => return,
                 },
+                Some(reply) = requests.recv() => {
+                    let _ = reply.send(self.reload());
+                }
             }
         }
     }
@@ -93,11 +192,15 @@ impl BackgroundService for Reloader {
 /// Start the proxy and serve until the process is signalled. Never returns.
 ///
 /// With `config_path`, SIGHUP re-reads that file and applies it without
-/// dropping connections.
-pub fn run(config: Config, config_path: Option<PathBuf>) -> Result<std::convert::Infallible, String> {
+/// dropping connections. `extensions` run as background services beside it.
+pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extension>) -> Result<std::convert::Infallible, String> {
     // Load certificates before anything is bound, so a bad file is an
     // ordinary start-up error.
     let certs = if config.listen_https.is_empty() { None } else { Some(Arc::new(SniResolver::new(CertTable::load(&config.tls)?))) };
+    let text = match &config_path {
+        Some(p) => std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?,
+        None => String::new(),
+    };
 
     let conf = ServerConf {
         threads: config.threads,
@@ -112,11 +215,13 @@ pub fn run(config: Config, config_path: Option<PathBuf>) -> Result<std::convert:
 
     let listen_http = config.listen_http.clone();
     let listen_https = config.listen_https.clone();
+    let admin = config.admin.clone();
     let tls_sites = Arc::new(ArcSwap::from_pointee(config.tls.clone()));
     let acme_settings = config.acme.clone().filter(|_| config.tls.iter().any(|t| t.acme));
     let challenges = Arc::new(Challenges::default());
     let acme_wake = Arc::new(Notify::new());
-    let proxy = KoruProxy::new(Runtime::new(config)?, challenges.clone());
+    let telemetry = Arc::new(Telemetry::default());
+    let proxy = KoruProxy::new(Runtime::new(config, telemetry.clone())?, challenges.clone());
     let runtime = proxy.handle();
     let mut service = pingora::proxy::http_proxy_service(&server.configuration, proxy);
     for addr in &listen_http {
@@ -133,16 +238,38 @@ pub fn run(config: Config, config_path: Option<PathBuf>) -> Result<std::convert:
         }
     }
     server.add_service(service);
-    if let Some(path) = config_path {
+
+    let applied = Arc::new(ArcSwap::from_pointee(Applied { text, at: epoch_secs() }));
+    let last_reload = Arc::new(Mutex::new(None));
+    let mut reload_tx = None;
+    if let Some(path) = &config_path {
+        let (tx, rx) = mpsc::channel(4);
+        reload_tx = Some(tx);
         let listeners = listen_http.iter().chain(&listen_https).cloned().collect();
         server.add_service(background_service(
             "config reload",
-            Reloader { path, runtime, listeners, certs: certs.clone(), tls_sites: tls_sites.clone(), acme_wake: acme_wake.clone() },
+            Reloader {
+                path: path.clone(),
+                runtime: runtime.clone(),
+                telemetry: telemetry.clone(),
+                listeners,
+                admin,
+                certs: certs.clone(),
+                tls_sites: tls_sites.clone(),
+                acme_wake: acme_wake.clone(),
+                applied: applied.clone(),
+                last: last_reload.clone(),
+                requests: tokio::sync::Mutex::new(rx),
+            },
         ));
     }
     if let (Some(settings), Some(resolver)) = (acme_settings, certs) {
         log::info!("acme: certificates from {} are kept in {}", settings.directory, settings.dir.display());
-        server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites, resolver, challenges, wake: acme_wake }));
+        server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake }));
+    }
+    let handles = Handles { config_path, runtime, telemetry, tls_sites, applied, last_reload, reload: reload_tx };
+    for ext in extensions {
+        server.add_service(background_service("extension", Dyn(ext(handles.clone()))));
     }
     server.run_forever()
 }

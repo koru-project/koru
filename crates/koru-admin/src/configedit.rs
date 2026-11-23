@@ -1,0 +1,334 @@
+//! Edits to the configuration file that keep everything the change does not
+//! touch exactly as it was written: comments, order and layout.
+
+use std::io::Write;
+use std::path::Path;
+
+use koru_proxy::config::Config;
+use serde_json::{Map, Value};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
+
+pub type Result<T> = std::result::Result<T, String>;
+
+/// Identifies a version of the file, for detecting concurrent edits.
+pub fn version(text: &str) -> String {
+    use sha2::Digest;
+    crate::db::hex(&sha2::Sha256::digest(text.as_bytes())[..12])
+}
+
+/// The file as JSON, for the interface.
+pub fn to_json(text: &str) -> Result<Value> {
+    let table: toml::Table = toml::from_str(text).map_err(|e| format!("invalid configuration: {}", e.to_string().trim_end()))?;
+    serde_json::to_value(table).map_err(|e| e.to_string())
+}
+
+/// Parse and check a configuration the way `koru run` would.
+pub fn validate(text: &str) -> Result<Config> {
+    let config = Config::parse(text).map_err(|e| koru_proxy::describe(&e))?;
+    if !config.listen_https.is_empty() {
+        koru_proxy::tls::CertTable::load(&config.tls)?;
+    }
+    Ok(config)
+}
+
+/// Keys in the order new entries are written.
+const SITE_ORDER: &[&str] = &[
+    "hosts",
+    "upstreams",
+    "mode",
+    "threshold",
+    "block_status",
+    "on_error",
+    "body_inspect_limit",
+    "oversize_body",
+    "body_timeout_secs",
+    "tls",
+    "https_redirect",
+    "allowed_methods",
+    "ip_deny",
+    "ip_allow",
+    "ip_trust",
+    "rate_limit",
+    "exclude",
+    "rule",
+    // Inside rules, conditions, exclusions and rate limits.
+    "name",
+    "action",
+    "status",
+    "path",
+    "methods",
+    "ip",
+    "not_ip",
+    "when",
+    "field",
+    "contains",
+    "equals",
+    "prefix",
+    "suffix",
+    "regex",
+    "exists",
+    "not",
+    "detectors",
+    "locations",
+    "requests",
+    "window_secs",
+];
+
+/// Objects written as `[section]` tables rather than inline `{ … }`.
+const TABLE_KEYS: &[&str] = &["rate_limit"];
+
+fn value(v: &Value) -> Result<toml_edit::Value> {
+    Ok(match v {
+        Value::String(s) => s.as_str().into(),
+        Value::Bool(b) => (*b).into(),
+        Value::Number(n) => match (n.as_i64(), n.as_f64()) {
+            (Some(i), _) => i.into(),
+            (None, Some(f)) => f.into(),
+            _ => return Err(format!("number {n} is out of range")),
+        },
+        Value::Array(a) => {
+            let mut arr = toml_edit::Array::new();
+            for x in a {
+                arr.push(value(x)?);
+            }
+            arr.into()
+        }
+        Value::Object(o) => {
+            let mut t = toml_edit::InlineTable::new();
+            for (k, x) in o {
+                if !x.is_null() {
+                    t.insert(k, value(x)?);
+                }
+            }
+            t.into()
+        }
+        Value::Null => return Err("null is not a configuration value".into()),
+    })
+}
+
+fn is_table_list(v: &Value) -> bool {
+    matches!(v, Value::Array(a) if !a.is_empty() && a.iter().all(Value::is_object))
+}
+
+/// The item a JSON value becomes as the value of `key` inside a table.
+fn item(key: &str, v: &Value) -> Result<Item> {
+    match v {
+        Value::Array(a) if is_table_list(v) => {
+            let mut aot = ArrayOfTables::new();
+            for x in a {
+                aot.push(table(x.as_object().into_iter().flatten(), SITE_ORDER)?);
+            }
+            Ok(Item::ArrayOfTables(aot))
+        }
+        Value::Object(o) if TABLE_KEYS.contains(&key) => Ok(Item::Table(table(o.iter(), SITE_ORDER)?)),
+        _ => Ok(Item::Value(value(v)?)),
+    }
+}
+
+fn table<'a>(entries: impl Iterator<Item = (&'a String, &'a Value)>, order: &[&str]) -> Result<Table> {
+    let mut entries: Vec<_> = entries.filter(|(_, v)| !v.is_null()).collect();
+    entries.sort_by_key(|(k, _)| order.iter().position(|o| o == k).unwrap_or(usize::MAX));
+    let mut t = Table::new();
+    for (k, v) in entries {
+        // An empty list of tables is the same as leaving the key out.
+        if matches!(v, Value::Array(a) if a.is_empty()) && matches!(k.as_str(), "exclude" | "rule") {
+            continue;
+        }
+        t.insert(k, item(k, v)?);
+    }
+    Ok(t)
+}
+
+fn parse_doc(text: &str) -> Result<DocumentMut> {
+    text.parse::<DocumentMut>().map_err(|e| format!("invalid configuration: {}", e.to_string().trim_end()))
+}
+
+fn sites_mut(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables> {
+    if !doc.contains_key("site") {
+        doc.insert("site", Item::ArrayOfTables(ArrayOfTables::new()));
+    }
+    doc["site"].as_array_of_tables_mut().ok_or_else(|| "sites must be written as [[site]] sections to be edited here".to_string())
+}
+
+fn site_object(site: &Value) -> Result<&Map<String, Value>> {
+    site.as_object().ok_or_else(|| "a site must be an object".to_string())
+}
+
+/// Replace site `index` with `site`, rewriting only the keys that changed.
+pub fn replace_site(text: &str, index: usize, site: &Value) -> Result<String> {
+    let new = site_object(site)?;
+    let current = to_json(text)?;
+    let old = current.get("site").and_then(|s| s.get(index)).and_then(Value::as_object).ok_or_else(|| format!("there is no site #{index}"))?;
+    let mut doc = parse_doc(text)?;
+    let sites = sites_mut(&mut doc)?;
+    let t = sites.get_mut(index).ok_or_else(|| format!("there is no site #{index}"))?;
+    for k in old.keys() {
+        if new.get(k).is_none_or(Value::is_null) {
+            t.remove(k);
+        }
+    }
+    let mut keys: Vec<&String> = new.keys().collect();
+    keys.sort_by_key(|k| SITE_ORDER.iter().position(|o| o == k).unwrap_or(usize::MAX));
+    for k in keys {
+        let v = &new[k];
+        if v.is_null() || old.get(k) == Some(v) {
+            continue;
+        }
+        if matches!(v, Value::Array(a) if a.is_empty()) && matches!(k.as_str(), "exclude" | "rule") {
+            t.remove(k);
+            continue;
+        }
+        let mut fresh = item(k, v)?;
+        // Keep a trailing comment such as `mode = "detect"   # off | detect | block`.
+        if let (Some(Item::Value(before)), Item::Value(after)) = (t.get(k), &mut fresh) {
+            *after.decor_mut() = before.decor().clone();
+        }
+        t.insert(k, fresh);
+    }
+    Ok(doc.to_string())
+}
+
+/// Append a site.
+pub fn add_site(text: &str, site: &Value) -> Result<String> {
+    let new = site_object(site)?;
+    let mut doc = parse_doc(text)?;
+    let t = table(new.iter(), SITE_ORDER)?;
+    sites_mut(&mut doc)?.push(t);
+    Ok(doc.to_string())
+}
+
+/// Remove site `index`.
+pub fn remove_site(text: &str, index: usize) -> Result<String> {
+    let mut doc = parse_doc(text)?;
+    let sites = sites_mut(&mut doc)?;
+    if index >= sites.len() {
+        return Err(format!("there is no site #{index}"));
+    }
+    sites.remove(index);
+    Ok(doc.to_string())
+}
+
+/// Replace the file so that readers see the old or the new text, never a
+/// mix, keeping its permissions (and owner, when we may).
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let path = std::fs::canonicalize(path)?;
+    let meta = std::fs::metadata(&path)?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.koru-tmp"));
+    let result = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
+        f.set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o7777))?;
+        let _ = std::os::unix::fs::fchown(&f, Some(meta.uid()), Some(meta.gid()));
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const FILE: &str = r#"# koru
+[server]
+listen_http = ["127.0.0.1:8080"]   # where we listen
+
+# The main site.
+[[site]]
+hosts = ["a.example"]
+upstreams = ["http://127.0.0.1:3000"]
+mode = "detect"                     # off | detect | block
+
+[[site.exclude]]
+path = "/api/*"
+detectors = ["xss"]
+
+# Second site.
+[[site]]
+hosts = ["b.example"]
+upstreams = ["http://127.0.0.1:4000"]
+"#;
+
+    #[test]
+    fn edits_keep_the_rest_of_the_file() {
+        let json = to_json(FILE).unwrap();
+        let mut site = json["site"][0].clone();
+        site["mode"] = json!("block");
+        site["rate_limit"] = json!({"requests": 100, "window_secs": 60});
+        let out = replace_site(FILE, 0, &site).unwrap();
+        assert!(out.contains("mode = \"block\"                     # off | detect | block"), "{out}");
+        assert!(out.contains("# The main site.") && out.contains("# Second site.") && out.contains("# where we listen"));
+        assert!(out.contains("[site.rate_limit]\nrequests = 100"), "{out}");
+        assert!(out.contains("[[site.exclude]]\npath = \"/api/*\""));
+        let c = validate(&out).unwrap();
+        assert_eq!(c.site_names, ["a.example", "b.example"]);
+        // Unchanged: byte for byte.
+        assert_eq!(replace_site(FILE, 1, &json["site"][1]).unwrap(), FILE);
+    }
+
+    #[test]
+    fn removing_keys_and_lists() {
+        let json = to_json(FILE).unwrap();
+        let mut site = json["site"][0].clone();
+        site.as_object_mut().unwrap().remove("mode");
+        site["exclude"] = json!([]);
+        let out = replace_site(FILE, 0, &site).unwrap();
+        assert!(!out.contains("mode =") && !out.contains("site.exclude"), "{out}");
+        validate(&out).unwrap();
+    }
+
+    #[test]
+    fn rules_become_nested_sections() {
+        let site = json!({
+            "upstreams": ["http://127.0.0.1:5000"],
+            "hosts": ["c.example"],
+            "rule": [{"name": "ua", "action": "block", "path": "/login", "when": [{"field": "header:user-agent", "regex": "(?i)^curl"}]}],
+            "tls": null
+        });
+        let out = add_site(FILE, &site).unwrap();
+        assert!(out.contains("\n[[site]]\nhosts = [\"c.example\"]\nupstreams"), "{out}");
+        assert!(out.contains("[[site.rule]]\nname = \"ua\""), "{out}");
+        assert!(out.contains("[[site.rule.when]]\nfield = \"header:user-agent\""), "{out}");
+        let c = validate(&out).unwrap();
+        assert_eq!(c.site_names.len(), 3);
+        let out = remove_site(&out, 0).unwrap();
+        assert_eq!(validate(&out).unwrap().site_names, ["b.example", "c.example"]);
+        assert!(out.contains("# where we listen"));
+    }
+
+    #[test]
+    fn bad_edits_are_refused() {
+        assert!(replace_site(FILE, 5, &json!({})).unwrap_err().contains("no site"));
+        assert!(add_site(FILE, &json!([1])).is_err());
+        assert!(add_site(FILE, &json!({"hosts": [null]})).is_err());
+        assert!(remove_site(FILE, 2).is_err());
+        // The edit applies, but validation catches the bad value.
+        let out = add_site(FILE, &json!({"hosts": ["a.example"], "upstreams": ["http://x"]})).unwrap();
+        assert!(validate(&out).unwrap_err().contains("more than one site"));
+        assert!(validate("[server\n").unwrap_err().contains("line 1"));
+    }
+
+    #[test]
+    fn versions_and_atomic_writes() {
+        assert_eq!(version("a"), version("a"));
+        assert_ne!(version("a"), version("b"));
+        let dir = std::env::temp_dir().join(format!("koru-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("koru.toml");
+        std::fs::write(&path, "old").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&path, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

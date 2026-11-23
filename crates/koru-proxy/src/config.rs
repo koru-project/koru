@@ -63,8 +63,39 @@ pub enum OversizeBody {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     server: RawServer,
+    admin: Option<RawAdmin>,
     #[serde(default)]
     site: Vec<RawSite>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAdmin {
+    listen: String,
+    db: String,
+    #[serde(default)]
+    remote: bool,
+    #[serde(default = "default_retention_days")]
+    event_retention_days: u32,
+    #[serde(default = "default_max_events")]
+    max_events: u64,
+}
+
+fn default_retention_days() -> u32 {
+    30
+}
+fn default_max_events() -> u64 {
+    1_000_000
+}
+
+/// `[admin]`: the management API and web interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminSettings {
+    pub listen: std::net::SocketAddr,
+    /// SQLite database: users, sessions, events, configuration history.
+    pub db: String,
+    pub event_retention_days: u32,
+    pub max_events: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -301,6 +332,9 @@ pub struct Config {
     /// File that receives one JSON line per event; the process log if unset.
     pub event_log: Option<String>,
     pub sites: SiteTable,
+    /// Site names in file order.
+    pub site_names: Vec<String>,
+    pub admin: Option<AdminSettings>,
 }
 
 impl Config {
@@ -352,7 +386,28 @@ impl Config {
             None => None,
         };
 
+        let admin = match raw.admin {
+            Some(a) => {
+                let listen: std::net::SocketAddr = a.listen.parse().map_err(|_| ConfigError::Invalid(format!("admin.listen: {:?} is not an ip:port address", a.listen)))?;
+                if !listen.ip().is_loopback() && !a.remote {
+                    return invalid("admin.listen: the admin interface speaks plain HTTP; keep it on a loopback address and publish it through a koru site with TLS, or set remote = true");
+                }
+                if raw.server.listen_http.iter().chain(&raw.server.listen_https).any(|l| l.parse::<std::net::SocketAddr>().ok() == Some(listen)) {
+                    return invalid(format!("admin.listen: {listen} is also a proxy listener"));
+                }
+                if a.db.trim().is_empty() {
+                    return invalid("admin.db must name a file");
+                }
+                if a.event_retention_days == 0 || a.max_events == 0 {
+                    return invalid("admin: event_retention_days and max_events must be at least 1");
+                }
+                Some(AdminSettings { listen, db: a.db, event_retention_days: a.event_retention_days, max_events: a.max_events })
+            }
+            None => None,
+        };
+
         let mut sites = SiteTable::default();
+        let mut site_names = Vec::new();
         let mut tls = Vec::new();
         for (i, rs) in raw.site.into_iter().enumerate() {
             let label = rs.hosts.first().cloned().unwrap_or_else(|| format!("#{}", i + 1));
@@ -423,6 +478,7 @@ impl Config {
                 }
                 exclusions.push(Exclusion { path, detectors: ex.detectors.clone(), locations: ex.locations.clone() });
             }
+            site_names.push(label.clone());
             let site = Arc::new(Site {
                 name: label.clone(),
                 upstreams,
@@ -472,7 +528,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && tls.is_empty() {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, sites })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, sites, site_names, admin })
     }
 }
 

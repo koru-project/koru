@@ -74,11 +74,13 @@ pub struct KoruProxy {
     challenges: Arc<Challenges>,
     /// Upstream host names, resolved and cached.
     resolver: Arc<crate::resolve::Resolver>,
+    /// Connections to forward-authentication services, kept between checks.
+    auth_connector: std::sync::OnceLock<pingora::connectors::http::Connector>,
 }
 
 impl KoruProxy {
     pub fn new(runtime: Runtime, challenges: Arc<Challenges>, resolver: Arc<crate::resolve::Resolver>) -> Self {
-        Self { runtime: Arc::new(ArcSwap::from_pointee(runtime)), challenges, resolver }
+        Self { runtime: Arc::new(ArcSwap::from_pointee(runtime)), challenges, resolver, auth_connector: std::sync::OnceLock::new() }
     }
 
     /// A handle for replacing the running configuration; in-flight requests
@@ -114,6 +116,8 @@ pub struct Ctx {
     body_seen: u64,
     /// Who signed in with basic authentication.
     user: Option<String>,
+    /// Headers the forward-authentication service set for the upstream.
+    auth_headers: Vec<(http::HeaderName, http::HeaderValue)>,
     started: Option<Instant>,
 }
 
@@ -722,8 +726,41 @@ impl ProxyHttp for KoruProxy {
         if self.admit(session, ctx).await? {
             return Ok(true);
         }
-        // Admitted. Files are served here; anything else goes upstream.
         let Some(site) = ctx.site.clone() else { return Ok(false) };
+        // Admitted by koru; now by the site's authentication service, if
+        // it has one. It is asked last so that it only sees requests that
+        // passed inspection.
+        if let Some(auth) = site.forward_auth(ctx.route).cloned() {
+            let verdict = {
+                let req = session.req_header();
+                let host = request_host(session).unwrap_or_default().to_string();
+                let original = crate::forward::Original { method: req.method.as_str(), proto: if ctx.tls { "https" } else { "http" }, host: &host, uri: req.raw_path(), client: ctx.client.map(|ip| ip.to_string()) };
+                let connector = self.auth_connector.get_or_init(|| pingora::connectors::http::Connector::new(None));
+                auth.check(connector, &self.resolver, req, &original).await
+            };
+            match verdict {
+                Ok(crate::forward::Verdict::Allow(headers)) => ctx.auth_headers = headers,
+                Ok(crate::forward::Verdict::Deny { status, headers, body }) => {
+                    let mut resp = ResponseHeader::build(status, Some(headers.len() + 1))?;
+                    for (name, value) in headers {
+                        resp.append_header(name, value)?;
+                    }
+                    resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
+                    session.write_response_header(Box::new(resp), body.is_empty()).await?;
+                    if !body.is_empty() {
+                        session.write_response_body(Some(body), true).await?;
+                    }
+                    return Ok(true);
+                }
+                // Not asked is not allowed.
+                Err(e) => {
+                    log::error!("site {}: the authentication service could not be asked: {e}", site.name);
+                    answer(session, Some(&site), 502, "authentication service unavailable", None, &[]).await?;
+                    return Ok(true);
+                }
+            }
+        }
+        // Files are served here; anything else goes upstream.
         let Some(files) = site.files(ctx.route) else { return Ok(false) };
         serve_files(session, &site, files, ctx).await?;
         Ok(true)
@@ -797,6 +834,20 @@ impl ProxyHttp for KoruProxy {
                 upstream.insert_header("x-remote-user", crate::mtls::header_safe(user))?;
             }
         }
+        // What the authentication service says about the user; never
+        // what the client sent under these names.
+        if let Some(site) = &ctx.site {
+            // Also on a route that opts out of the site's check: the
+            // upstream behind it may well believe these headers too.
+            for auth in site.forward_auth.iter().chain(site.forward_auth(ctx.route)) {
+                for name in &auth.copy_headers {
+                    upstream.remove_header(name);
+                }
+            }
+            for (name, value) in &ctx.auth_headers {
+                upstream.append_header(name.clone(), value.clone())?;
+            }
+        }
         if let Some(target) = &ctx.rewritten {
             upstream.set_raw_path(target)?;
         }
@@ -809,7 +860,19 @@ impl ProxyHttp for KoruProxy {
         Ok(())
     }
 
-    async fn response_filter(&self, _session: &mut Session, response: &mut ResponseHeader, ctx: &mut Self::CTX) -> Result<()> {
+    async fn response_filter(&self, session: &mut Session, response: &mut ResponseHeader, ctx: &mut Self::CTX) -> Result<()> {
+        // A compressor holds data back until it has enough to work on,
+        // which would deliver a stream of events in one piece at its end.
+        let streamed = response.headers.get(http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| {
+            let kind = t.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+            matches!(kind.as_str(), "text/event-stream" | "application/x-ndjson" | "application/jsonl" | "application/stream+json" | "application/grpc") || kind.starts_with("application/grpc")
+        });
+        if streamed
+            && let Some(compression) = session.downstream_modules_ctx.get_mut::<ResponseCompression>()
+            && compression.is_header_phase()
+        {
+            compression.adjust_level(0);
+        }
         if let Some(site) = &ctx.site {
             site.response_headers.apply_response(response)?;
             if let Some(route) = ctx.route.and_then(|i| site.routes.get(i)) {
@@ -942,6 +1005,12 @@ impl ProxyHttp for KoruProxy {
             let mut peer = HttpPeer::new(std::net::SocketAddr::new(ip, up.port), up.tls, up.host.clone())?;
             peer.options.connection_timeout = Some(site.connect_timeout);
             peer.options.total_connection_timeout = Some(site.connect_timeout);
+            if !site.upstream_tls_verify(ctx.route) {
+                // For upstreams with a self-signed certificate: the
+                // connection is encrypted, but not to a proven party.
+                peer.options.verify_cert = false;
+                peer.options.verify_hostname = false;
+            }
             peer.options.read_timeout = site.read_timeout;
             peer.options.write_timeout = site.write_timeout;
             return Ok(Box::new(peer));

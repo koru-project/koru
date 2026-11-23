@@ -211,6 +211,9 @@ struct RawSite {
     #[serde(default)]
     error_pages: std::collections::BTreeMap<String, String>,
     basic_auth: Option<RawBasicAuth>,
+    forward_auth: Option<crate::forward::RawForwardAuth>,
+    #[serde(default = "default_true")]
+    upstream_tls_verify: bool,
     #[serde(default)]
     mode: Mode,
     #[serde(default)]
@@ -254,6 +257,9 @@ fn default_methods() -> Vec<String> {
     ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].map(String::from).to_vec()
 }
 
+fn default_true() -> bool {
+    true
+}
 fn default_connect_timeout() -> u64 {
     5
 }
@@ -306,6 +312,10 @@ pub struct Site {
     pub error_pages: ErrorPages,
     /// User names and passwords asked for before anything is served.
     pub basic_auth: Option<Arc<BasicAuth>>,
+    /// A service asked, per request, whether it may be served.
+    pub forward_auth: Option<Arc<crate::forward::ForwardAuth>>,
+    /// Whether an HTTPS upstream's certificate is checked.
+    pub upstream_tls_verify: bool,
     pub mode: Mode,
     pub on_error: OnError,
     pub body_inspect_limit: usize,
@@ -359,6 +369,19 @@ impl Site {
             Some(r) if r.pool.is_some() => None,
             _ => self.files.as_ref(),
         }
+    }
+
+    /// The forward authentication for route `route`: its own, none when
+    /// the route opts out, or the site's.
+    pub fn forward_auth(&self, route: Option<usize>) -> Option<&Arc<crate::forward::ForwardAuth>> {
+        match route.and_then(|i| self.routes.get(i)).and_then(|r| r.forward_auth.as_ref()) {
+            Some(own) => own.as_ref(),
+            None => self.forward_auth.as_ref(),
+        }
+    }
+
+    pub fn upstream_tls_verify(&self, route: Option<usize>) -> bool {
+        route.and_then(|i| self.routes.get(i)).and_then(|r| r.upstream_tls_verify).unwrap_or(self.upstream_tls_verify)
     }
 
     pub fn basic_auth(&self, route: Option<usize>) -> Option<&Arc<BasicAuth>> {
@@ -624,6 +647,12 @@ impl Config {
                 let own = pool_of(&raw_route.upstreams)?;
                 routes.push(Route::parse(raw_route, own).map_err(at)?);
             }
+            let forward_auth = rs.forward_auth.map(crate::forward::ForwardAuth::parse).transpose().map_err(|e| at(format!("forward_auth: {e}")))?.map(Arc::new);
+            for name in forward_auth.iter().chain(routes.iter().filter_map(|r| r.forward_auth.as_ref()?.as_ref())).filter_map(|a| a.host_name()) {
+                if !upstream_names.iter().any(|n| n == name) {
+                    upstream_names.push(name.to_string());
+                }
+            }
             let request_headers = HeaderOps::parse(&rs.request_headers).map_err(|e| at(format!("request_headers: {e}")))?;
             let response_headers = HeaderOps::parse(&rs.response_headers).map_err(|e| at(format!("response_headers: {e}")))?;
             let ips = |field: &str, list: &[String]| IpSet::parse(list).map_err(|e| ConfigError::Invalid(format!("site {label}: {field}: {e}")));
@@ -722,6 +751,8 @@ impl Config {
                 compress: rs.compress,
                 error_pages,
                 basic_auth,
+                forward_auth,
+                upstream_tls_verify: rs.upstream_tls_verify,
                 mode: rs.mode,
                 on_error: rs.on_error,
                 body_inspect_limit: rs.body_inspect_limit,

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::auth::{BasicAuth, RawBasicAuth};
 use crate::files::Files;
+use crate::forward::{ForwardAuth, RawRouteForwardAuth};
 use crate::upstream::Pool;
 
 /// `[[site.route]]` as written in the file.
@@ -27,6 +28,8 @@ pub struct RawRoute {
     pub index: Option<Vec<String>>,
     pub fallback: Option<String>,
     pub basic_auth: Option<RawBasicAuth>,
+    pub forward_auth: Option<RawRouteForwardAuth>,
+    pub upstream_tls_verify: Option<bool>,
     #[serde(default)]
     pub request_headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -331,6 +334,10 @@ pub struct Route {
     pub files: Option<Files>,
     /// Its own user names and passwords; the site's when absent.
     pub basic_auth: Option<Arc<BasicAuth>>,
+    /// Its own forward authentication: `Some(None)` switches the site's off here.
+    pub forward_auth: Option<Option<Arc<ForwardAuth>>>,
+    /// Whether an HTTPS upstream's certificate is checked; the site's setting when absent.
+    pub upstream_tls_verify: Option<bool>,
     pub rewrite: Rewrite,
     pub redirect: Option<Redirect>,
     pub request_headers: HeaderOps,
@@ -360,6 +367,12 @@ impl Route {
         }
         let files = raw.root.as_deref().map(|root| Files::parse(root, raw.index.as_deref(), raw.fallback.as_deref())).transpose().map_err(at)?;
         let basic_auth = raw.basic_auth.map(BasicAuth::parse).transpose().map_err(|e| at(format!("basic_auth: {e}")))?.map(Arc::new);
+        let forward_auth = match raw.forward_auth {
+            None => None,
+            Some(RawRouteForwardAuth::Switch(false)) => Some(None),
+            Some(RawRouteForwardAuth::Switch(true)) => return Err(at("forward_auth = true says nothing; give it a table with `url`, or leave it out to use the site's".into())),
+            Some(RawRouteForwardAuth::Settings(settings)) => Some(Some(Arc::new(ForwardAuth::parse(settings).map_err(|e| at(format!("forward_auth: {e}")))?))),
+        };
         if let Some(prefix) = &rewrite.strip_prefix
             && !path.covers_prefix(prefix)
         {
@@ -370,6 +383,8 @@ impl Route {
             pool,
             files,
             basic_auth,
+            forward_auth,
+            upstream_tls_verify: raw.upstream_tls_verify,
             rewrite,
             redirect,
             request_headers: HeaderOps::parse(&raw.request_headers).map_err(|e| at(format!("request_headers: {e}")))?,
@@ -485,6 +500,10 @@ mod tests {
         assert!(e("path='/a'\nroot='/nonexistent-koru'").contains("root"));
         assert!(e("path='/a'\nroot='/tmp'\nredirect='/b'").contains("answers by itself"));
         assert!(e("path='/a'\n[basic_auth]\nusers={}").contains("basic_auth"));
+        assert!(e("path='/a'\nforward_auth=true").contains("says nothing"));
+        assert!(e("path='/a'\n[forward_auth]\nurl='nope'").contains("forward_auth"));
+        assert!(matches!(Route::parse(raw("path='/a'\nforward_auth=false\nupstream_tls_verify=false"), None).unwrap(), Route { forward_auth: Some(None), upstream_tls_verify: Some(false), .. }));
+        assert!(matches!(Route::parse(raw("path='/a'\n[forward_auth]\nurl='http://auth/check'"), None).unwrap().forward_auth, Some(Some(_))));
         assert!(Route::parse(raw("path='/a/*'\nroot='/tmp'\nstrip_prefix='/a'"), None).unwrap().files.is_some());
         assert!(Route::parse(raw("path='/a/*'\nroot='/tmp'\nupstreams=['http://x']"), Some(Pool::new(Vec::new()))).unwrap_err().contains("not both"));
         assert!(e("path='/a'\n[request_headers]\nConnection='close'").contains("belongs to the connection"));

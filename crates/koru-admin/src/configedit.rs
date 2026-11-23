@@ -45,6 +45,7 @@ const SITE_ORDER: &[&str] = &[
     "read_timeout_secs",
     "write_timeout_secs",
     "max_body_size",
+    "upstream_tls_verify",
     "mode",
     "threshold",
     "block_status",
@@ -66,6 +67,7 @@ const SITE_ORDER: &[&str] = &[
     "response_headers",
     "error_pages",
     "basic_auth",
+    "forward_auth",
     "route",
     "exclude",
     "rule",
@@ -95,12 +97,13 @@ const SITE_ORDER: &[&str] = &[
 ];
 
 /// Objects written as `[section]` tables rather than inline `{ … }`.
-const TABLE_KEYS: &[&str] = &["rate_limit", "health_check", "request_headers", "response_headers", "error_pages", "basic_auth"];
+const TABLE_KEYS: &[&str] = &["rate_limit", "health_check", "request_headers", "response_headers", "error_pages", "basic_auth", "forward_auth"];
 
 /// Lists of tables that are left out when empty.
 const LIST_KEYS: &[&str] = &["exclude", "rule", "route"];
 
-const ROUTE_ORDER: &[&str] = &["path", "upstreams", "root", "index", "fallback", "strip_prefix", "rewrite", "redirect", "redirect_status", "request_headers", "response_headers", "basic_auth"];
+const ROUTE_ORDER: &[&str] = &["path", "upstreams", "root", "index", "fallback", "strip_prefix", "rewrite", "redirect", "redirect_status", "request_headers", "response_headers", "basic_auth", "forward_auth", "upstream_tls_verify"];
+const FORWARD_ORDER: &[&str] = &["url", "copy_headers", "timeout_secs", "tls_verify"];
 const AUTH_ORDER: &[&str] = &["realm", "users"];
 const HEALTH_ORDER: &[&str] = &["path", "interval_secs", "timeout_secs", "unhealthy_after", "healthy_after"];
 
@@ -110,6 +113,7 @@ fn order_in(key: &str) -> &'static [&'static str] {
         "route" => ROUTE_ORDER,
         "health_check" => HEALTH_ORDER,
         "basic_auth" => AUTH_ORDER,
+        "forward_auth" => FORWARD_ORDER,
         _ => SITE_ORDER,
     }
 }

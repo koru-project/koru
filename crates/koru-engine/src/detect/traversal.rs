@@ -144,7 +144,7 @@ impl ValueDetector for Traversal {
     }
 
     fn applies(&self, kind: Kind) -> bool {
-        kind.is_parameter() || matches!(kind, Kind::Path | Kind::Filename | Kind::QueryName | Kind::FormName)
+        kind.is_parameter() || matches!(kind, Kind::Path | Kind::Filename | Kind::QueryName | Kind::FormName | Kind::Header)
     }
 
     fn detect(&self, bytes: &[u8], kind: Kind) -> Option<Hit> {
@@ -154,6 +154,18 @@ impl ValueDetector for Traversal {
         }
         let norm = normalise(bytes);
         let cat = Category::PathTraversal;
+
+        if kind == Kind::Header {
+            // Headers hold URLs and paths all the time; only a long climb to
+            // a system file is beyond doubt.
+            let c = climb(&norm);
+            let mut probe = b"/".to_vec();
+            probe.extend_from_slice(&norm);
+            if c.dotdots >= 3 && c.escapes && let Some(f) = SENSITIVE_SET.first(&probe) {
+                return hit(cat, Severity::Critical, format!("header value climbs to {f}"));
+            }
+            return None;
+        }
 
         if kind == Kind::Path {
             let c = climb(&norm);

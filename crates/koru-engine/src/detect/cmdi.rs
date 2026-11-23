@@ -328,6 +328,18 @@ impl ValueDetector for CommandInjection {
         if !is_texty(s) {
             return None;
         }
+        // Argument injection: the value becomes an option that makes the
+        // program it is passed to run a command.
+        if t.starts_with(b"-") {
+            const OPTIONS: &[&str] = &[
+                "--open-files-in-pager=", "--checkpoint-action=", "--use-compress-program", "-oproxycommand=", "--upload-pack=",
+                "--receive-pack=", "--to-command=", "--pre-invoke=", "--post-invoke=", "--rsh=", "-e sh", "--exec=", "--ssh=", "-tvtt=",
+                "--config=core.sshcommand", "-c core.sshcommand", "--output-document=", "-oproxycommand ",
+            ];
+            if let Some(o) = OPTIONS.iter().find(|o| t.starts_with(o.as_bytes())) {
+                return hit(cat, Severity::Critical, format!("option `{}` that runs a command (argument injection)", o.trim_end_matches('=')));
+            }
+        }
         let full = kind.is_parameter() || kind.is_name() || matches!(kind, Kind::Filename | Kind::Path);
         // Many line breaks mean a document (code, GraphQL, prose), where a
         // line starting with a command name proves nothing.

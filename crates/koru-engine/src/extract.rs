@@ -458,7 +458,14 @@ pub fn extract(req: &Request<'_>, limits: &Limits) -> Extracted {
                     c.push(Kind::Header, lower, value.to_vec(), vec![]);
                 }
             }
-            h if SKIPPED_HEADERS.contains(&h) || h.starts_with("sec-") => {}
+            h if SKIPPED_HEADERS.contains(&h) || h.starts_with("sec-") => {
+                // These have a fixed, dull grammar; a value outside it is not from a browser.
+                if matches!(h, "accept" | "accept-language" | "accept-encoding" | "accept-charset" | "range" | "te" | "pragma" | "connection" | "dnt")
+                    && (value.windows(2).any(|w| w == b".." || w == b"${" || w == b"{{" || w == b"$(") || value.iter().any(|b| matches!(b, b'<' | b'>' | b'\'' | b'`' | b'\\' | b'|') || *b < 0x20))
+                {
+                    c.push(Kind::Header, lower, value.to_vec(), vec![]);
+                }
+            }
             // Upload endpoints that take the file name in a header.
             "x-filename" | "x-file-name" | "x_filename" | "x.filename" => {
                 c.push(Kind::Filename, lower.clone(), value.to_vec(), vec![]);
@@ -509,6 +516,11 @@ pub fn extract(req: &Request<'_>, limits: &Limits) -> Extracted {
             if !structured && (has(b"xml") || trimmed.starts_with(b"<")) {
                 c.xml(body);
                 structured = true;
+                // Markup that nobody declared as XML may just as well be an
+                // HTML payload; it is also read as one value.
+                if !has(b"xml") && trimmed.len() <= 64 * 1024 && std::str::from_utf8(trimmed).is_ok() {
+                    c.push(Kind::FormValue, String::new(), trimmed.to_vec(), vec![]);
+                }
             }
             if !structured && (has(b"x-www-form-urlencoded") || looks_like_form(trimmed)) {
                 c.pairs(trimmed, Kind::FormName, Kind::FormValue);

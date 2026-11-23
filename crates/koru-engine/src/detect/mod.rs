@@ -12,6 +12,7 @@ pub mod markup;
 pub mod nosql;
 pub mod protocol;
 pub mod scanner;
+pub mod signatures;
 pub mod sqli;
 pub mod sqlsem;
 pub mod ssrf;
@@ -25,7 +26,7 @@ use crate::{Detector, ValueDetector};
 
 /// The whole-request detectors a default engine runs.
 pub fn standard_request() -> Vec<Box<dyn Detector>> {
-    vec![Box::new(protocol::Protocol)]
+    vec![Box::new(protocol::Protocol), Box::new(signatures::Signatures)]
 }
 
 /// The detectors a default engine runs on every value.

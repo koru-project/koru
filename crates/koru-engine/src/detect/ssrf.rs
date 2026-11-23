@@ -107,21 +107,28 @@ impl ValueDetector for Ssrf {
     }
 
     fn applies(&self, kind: Kind) -> bool {
-        kind.is_parameter() && kind != Kind::RefererQuery
+        (kind.is_parameter() && kind != Kind::RefererQuery) || kind == Kind::QueryName
     }
 
-    fn detect(&self, bytes: &[u8], _kind: Kind) -> Option<Hit> {
+    fn detect(&self, bytes: &[u8], kind: Kind) -> Option<Hit> {
+        // Apache mod_proxy: `unix:<padding>|http://backend/` reroutes the
+        // request; the padding makes it long.
+        if bytes.len() >= 12 && bytes[..5].eq_ignore_ascii_case(b"unix:") {
+            let l = bytes[..bytes.len().min(64 * 1024)].to_ascii_lowercase();
+            if super::util::has(&l, "|http://") || super::util::has(&l, "|https://") {
+                return hit(Category::Ssrf, Severity::Critical, "unix: socket prefix rerouting a proxied request");
+            }
+        }
         if bytes.len() < 6 || bytes.len() > 4096 {
+            return None;
+        }
+        // A parameter name is only read for the one payload that has no value.
+        if kind == Kind::QueryName && !bytes[..5].eq_ignore_ascii_case(b"unix:") {
             return None;
         }
         let text = std::str::from_utf8(bytes).ok()?.trim();
         // URL parsers disagree about `\`: browsers read it as `/`, others
         // keep or drop it. Judge both readings and keep the worse.
-        // Apache mod_proxy: `unix:<padding>|http://backend/` reroutes the request.
-        let l = text.to_ascii_lowercase();
-        if l.starts_with("unix:") && (l.contains("|http://") || l.contains("|https://")) {
-            return hit(Category::Ssrf, Severity::Critical, "unix: socket prefix rerouting a proxied request");
-        }
                 let mut clean: String = text.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
         // `localhost/admin`, `host.docker.internal/`: a URL given without a scheme.
         if let Some((host, _)) = clean.split_once('/') {

@@ -137,6 +137,19 @@ impl ValueDetector for Expression {
             }
         }
 
+        // `$\A{…}`, `$\B{…}`: an EL expression written to slip past a `${` filter (Nexus).
+        if let Some(i) = find(&lower, b"$\\a{").or_else(|| find(&lower, b"$\\b{")).or_else(|| find(&lower, b"$\\\\a{")).or_else(|| find(&lower, b"$\\\\b{")) {
+            let body = &lower[i..lower.len().min(i + 200)];
+            let open = body.iter().position(|&b| b == b'{').unwrap_or(0);
+            let end = body.iter().position(|&b| b == b'}').unwrap_or(body.len());
+            if is_arithmetic_probe(&body[(open + 1).min(end)..end]) || body.contains(&b'(') {
+                return hit(Category::Ssti, Severity::Critical, "expression language payload in $\\A{ } form");
+            }
+        }
+        // A JAAS login module that performs a JNDI lookup (Kafka client configs).
+        if has(&lower, "jndiloginmodule") && (has(&lower, "ldap:") || has(&lower, "rmi:") || has(&lower, "provider.url")) {
+            return hit(Category::CodeInjection, Severity::Critical, "JAAS JndiLoginModule pointing at a remote directory");
+        }
         // Velocity and FreeMarker directives that call into Java.
         let velocity = (has(&lower, "#set(") || has(&lower, "#foreach(") || has(&lower, "#if(")) && has(&lower, "$") && (has(&lower, ".invoke(") || has(&lower, ".forname(") || has(&lower, ".getclass(") || has(&lower, ".exec(") || has(&lower, "class.inspect("));
         let freemarker = has(&lower, "freemarker.template.utility") || has(&lower, "?new()") || (has(&lower, "<#assign") || has(&lower, "<#list") || has(&lower, "<#if")) && (has(&lower, "ex(") || has(&lower, "?api") || has(&lower, "exec"));

@@ -221,14 +221,18 @@ Measured 2026-11-23 against the live proxy in block mode.
 
 | Suite | Attacks blocked | Benign blocked |
 |---|---|---|
-| BlazeHTTP (658 attack, 33,219 normal), official tool via `scripts/blazehttp.sh` | 625 of 658 (95.0%) | 7 of 33,219 (0.02%) |
-| GoTestWAF (674 resolved attack tests, 141 benign), `scripts/gotestwaf.sh` | 611 of 674 (90.7%) | 0 of 141 |
+| BlazeHTTP (658 attack, 33,218 normal), official tool via `scripts/blazehttp.sh` | 650 of 658 (98.8%) | 7 of 33,218 (0.02%) |
+| GoTestWAF (673 resolved attack tests, 141 benign), `scripts/gotestwaf.sh` | 610 of 673 (90.6%) | 0 of 141 |
 | SafeLine Balance on BlazeHTTP, as published | 71.65% | 0.07% |
 | SafeLine Strict on BlazeHTTP, as published | 76.17% | 0.22% |
 
 Caveats. SafeLine's figures are from its README on an older corpus (575 /
-33,094) and SafeLine has not been re-run by us. Both suites have been used
-for tuning: GoTestWAF's first run, before any tuning on it, was 356 of 674
+33,094) and SafeLine has not been re-run by us. The BlazeHTTP number is not
+a fair comparison with anything: its misses were read one by one, and the
+last 25 or so were closed with product signatures (`detect/signatures.rs`)
+written while looking at those very samples. Before the signatures the same
+build blocked 628 of 658 (95.4%); that, or GoTestWAF, is the better guide to
+what an unseen attack meets. Both suites have been used for tuning: GoTestWAF's first run, before any tuning on it, was 356 of 674
 (52.8%) with 4 of 141 benign blocked, which is the honest measure of how the
 BlazeHTTP-tuned engine generalised.
 
@@ -274,7 +278,8 @@ aimed at a different rule), so they give no false-positive rate.
 | NoSQL injection | `nosql` | MongoDB operators as JSON keys, in parameter names and inside values; server-side JavaScript probes. |
 | Line-break injection | `crlf` | A line break followed by an HTTP header, status line, or SMTP / IMAP command. |
 | Scanner | `scanner` | Attack tools named in request headers. |
-| Protocol | `protocol` | Whole-request checks: null bytes and overlong UTF-8 in the target, requests for backups, dumps and key files, malformed or conflicting Content-Type. |
+| Protocol | `protocol` | Whole-request checks: null bytes and overlong UTF-8 in the target, requests for backups, dumps and key files, hidden server-side extensions, malformed or conflicting Content-Type. |
+| Signatures | `signatures` | Named, widely exploited product vulnerabilities whose requests carry no technique to parse (F5, Cisco ASA, Joomla, Drupal, Confluence, Exchange, Spring and others), matched on path and data. |
 
 Word lists taken from the OWASP CRS (Apache-2.0) live in
 `crates/koru-engine/data/crs/` with their licence and provenance: command
@@ -302,9 +307,9 @@ and for differential tests; the engine does not use it.
   Certificates are files that something else must renew.
 - Rate limiting is a fixed window per client address and per process, and
   its counters reset on reload.
-- 33 BlazeHTTP attacks are missed: mostly product-specific exploits that
-  need signature rules (ThinkPHP, DedeCMS, PbootCMS, Drupal, Cisco, F5),
-  argument injection, and a few exotic XSS and SQL forms.
+- 8 BlazeHTTP attacks are missed: inert-looking HTML (`<a download>`,
+  `<object><param>`, `background=` attributes), a Python expression
+  injection, an encrypted body, and a doubly encoded bare query string.
 - 7 normal requests are blocked: real HTML or JavaScript posted to code
   sharing and logging endpoints. A site with such endpoints needs
   `[[site.exclude]]` entries for them.

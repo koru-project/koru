@@ -61,6 +61,16 @@ impl Detector for Protocol {
             out.push(finding(Severity::Critical, "path", format!("request for a .{ext} file (backup, dump, source or key material)"), path));
         }
 
+        // `shell.php.jpg`: a server-side extension hidden before a harmless
+        // one, which some handler mappings still execute.
+        let mut parts = last.split(|&b| b == b'.').skip(1).peekable();
+        while let Some(ext) = parts.next() {
+            if parts.peek().is_some() && [&b"php"[..], b"php5", b"php7", b"phtml", b"phar", b"jsp", b"jspx", b"asp", b"aspx", b"cgi"].contains(&ext) {
+                out.push(finding(Severity::Critical, "path", "file name with a server-side extension before the last one".into(), path));
+                break;
+            }
+        }
+
         // Content-Type: one media type, then parameters.
         let types: Vec<&[u8]> = req.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("content-type")).map(|(_, v)| *v).collect();
         if types.len() > 1 && types.iter().any(|t| *t != types[0]) {
@@ -109,6 +119,7 @@ mod tests {
         assert_eq!(score("/index.php~", &[]), 5);
         assert_eq!(score("/site/backup.sql", &[]), 5);
         assert_eq!(score("/config.php.bak?x=1", &[]), 5);
+        assert_eq!(score("/uploadfiles/apache.php.jpeg", &[]), 5);
         assert_eq!(score("/", &[("Content-Type", "%{(#nike='multipart/form-data').(#dm=@ognl.OgnlContext@DEFAULT_MEMBER_ACCESS)}")]), 5);
         assert_eq!(score("/", &[("Content-Type", "text/xml; blah")]), 0);
         assert_eq!(score("/", &[("Content-Type", "application")]), 4);
@@ -118,6 +129,8 @@ mod tests {
     fn ordinary() {
         assert_eq!(score("/a/b.html?x=1&y=%20%C3%A9", &[("Content-Type", "application/json; charset=utf-8")]), 0);
         assert_eq!(score("/~user/index.html", &[]), 0);
+        assert_eq!(score("/static/jquery.min.js", &[]), 0);
+        assert_eq!(score("/index.php/news/article.html", &[]), 0);
         assert_eq!(score("/api/folders/~/projects", &[("Content-Type", "application/json, application/json")]), 0);
         assert_eq!(score("/v1.2/items", &[("Content-Type", "multipart/form-data; boundary=----x")]), 0);
         assert_eq!(score("/download/report.tar.gz", &[("content-type", "application/vnd.api+json")]), 0);

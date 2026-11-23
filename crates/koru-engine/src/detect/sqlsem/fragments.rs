@@ -13,10 +13,18 @@ fn flatten(value: &[u8]) -> Vec<u8> {
     let mut i = 0;
     while i < value.len() {
         if value[i..].starts_with(b"/*") {
-            i = find(&value[i + 2..], b"*/").map_or(value.len(), |e| i + 2 + e + 2);
+            let end = find(&value[i + 2..], b"*/").map_or(value.len(), |e| i + 2 + e + 2);
             if !out.ends_with(b" ") {
                 out.push(b' ');
             }
+            // MySQL runs what is inside `/*! … */` and `/*!50000 … */`.
+            if value[i..].starts_with(b"/*!") {
+                let inner = &value[i + 3..end.saturating_sub(2).max(i + 3)];
+                let skip = inner.iter().take_while(|b| b.is_ascii_digit()).count();
+                out.extend(inner[skip..].iter().map(u8::to_ascii_lowercase));
+                out.push(b' ');
+            }
+            i = end;
             continue;
         }
         let b = value[i];
@@ -119,6 +127,24 @@ pub fn detect(value: &[u8]) -> Option<(Severity, String)> {
         }
     }
 
+    // PostgreSQL: run a program from SQL, or define a function to do it.
+    if let Some(i) = find(s, b"copy ")
+        && has(&s[i..], " to program ")
+    {
+        return Some((Severity::Critical, "PostgreSQL COPY … TO PROGRAM".into()));
+    }
+    if (has(s, "create or replace function") || has(s, "create function")) && (has(s, " returns ") || has(s, "language ")) && (has(s, "$$") || has(s, " as '")) {
+        return Some((Severity::Critical, "defines a database function".into()));
+    }
+    // `2=1e1union all select`: a number glued to UNION, which only a
+    // database tokenizer splits.
+    let mut from = 0;
+    while let Some(u) = find(&s[from..], b"union").map(|p| p + from) {
+        from = u + 5;
+        if u > 0 && s[u - 1].is_ascii_digit() && union_select(&s[u..]) {
+            return Some((Severity::Critical, "UNION SELECT glued to a number".into()));
+        }
+    }
     // benchmark(N, md5(…)): the MySQL timing probe, complete or not.
     if let Some(i) = find(s, b"benchmark(") {
         let args = &s[i + 10..s.len().min(i + 90)];
@@ -270,6 +296,7 @@ mod tests {
             "from information_schema.tables where table_schema=database() limit",
             "concat(0x223e3c62723e,version(),0x3c696d67207372633d22)",
             "mod(1,1);SET @a = X'5345542040747066'",
+            "0' || 2=1e1union all /*!select*/ {a 1}, 2#",
         ] {
             assert!(detect(v.as_bytes()).is_some(), "{v}");
         }

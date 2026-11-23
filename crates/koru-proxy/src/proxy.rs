@@ -362,6 +362,16 @@ impl KoruProxy {
             if !site.ip_allow.is_empty() && !site.ip_allow.contains(ip) {
                 return refuse(session, &rt, &site, client, 403, "client address is not on the allow list", None).await;
             }
+            if !site.country_deny.is_empty() || !site.country_allow.is_empty() {
+                let country = rt.country(client);
+                if country.as_ref().is_some_and(|c| site.country_deny.contains(c)) {
+                    return refuse(session, &rt, &site, client, 403, "client country is denied", None).await;
+                }
+                // An address the database does not know is in no allowed country.
+                if !site.country_allow.is_empty() && !country.is_some_and(|c| site.country_allow.contains(&c)) {
+                    return refuse(session, &rt, &site, client, 403, "client country is not on the allow list", None).await;
+                }
+            }
         }
         if site.https_redirect && !ctx.tls {
             let host = crate::config::normalize_host(request_host(session).unwrap_or_default());
@@ -469,6 +479,7 @@ impl KoruProxy {
         }
         // The site's own rules, in order; the first block or allow decides.
         if !site.rules.is_empty() && !trusted {
+            let country = if site.rules.iter().any(rules::Rule::uses_country) { rt.country(client) } else { None };
             let (decision, logged) = {
                 let header = session.req_header();
                 let view = rules::View {
@@ -478,6 +489,7 @@ impl KoruProxy {
                     headers: &header.headers,
                     body: session.get_buffered_body().map_or(&[][..], |b| b.as_ref()),
                     client,
+                    country: country.as_deref(),
                 };
                 let mut logged = Vec::new();
                 let decision = rules::evaluate(&site.rules, &view, |r| logged.push(r));

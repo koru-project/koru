@@ -311,7 +311,14 @@
     "authAdd": "Kullanıcı ekle",
     "authRemove": "{{user}} kullanıcısını kaldır",
     "authRealm": "Oturum açma penceresinde gösterilen ad",
-    "authRealmHint": "İsteğe bağlı. Parolalar özetlenerek saklanır; değiştirmek için kullanıcıyı kaldırıp yeniden ekleyin."
+    "authRealmHint": "İsteğe bağlı. Parolalar özetlenerek saklanır; değiştirmek için kullanıcıyı kaldırıp yeniden ekleyin.",
+    "countryDeny": "Reddedilen ülkeler",
+    "countryHint": "TR ya da DE gibi iki harfli kodlar, her satıra bir tane.",
+    "countryAllow": "Yalnızca bu ülkeler",
+    "countryAllowHint": "Ayarlanırsa veritabanının yerini bulamadığı adresler dahil geri kalan herkes reddedilir. Güvenilen adresler bunun dışındadır.",
+    "countryNeedsDb": "Ülkeye göre izin vermek ya da reddetmek için bir GeoIP veritabanı gerekir: sunucu ayarlarında geoip_db belirleyin.",
+    "ruleCountry": "Şu ülkelerden",
+    "ruleNotCountry": "Şu ülkelerden değil"
   },
   "config": {
     "title": "Yapılandırma dosyası",

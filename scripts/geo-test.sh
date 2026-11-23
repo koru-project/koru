@@ -98,6 +98,46 @@ check "requests: only newer ones"        "1" "$(get "/requests?after=$seq" | cou
 check "requests: record has the fields"  '"upstream":"127.0.0.1:19221"' "$(get '/requests?q=/later')"
 check "requests: need a session"         "401" "$(curl -s -o /dev/null -w '%{http_code}' "$api/requests")"
 
+# Blocking by country: a deny list, an allow list, and a rule.
+cat >> "$work/koru.toml" <<TOML
+country_deny = ["de"]
+
+[[site.rule]]
+name = "admin only from home"
+action = "block"
+status = 404
+path = "/admin/*"
+not_country = ["TR"]
+
+[[site]]
+hosts = ["home.test"]
+upstreams = ["http://127.0.0.1:19221"]
+country_allow = ["TR"]
+ip_trust = ["10.1.2.3"]
+TOML
+kill -HUP $waf; sleep 1
+code() { local host=$1 ip=$2; shift 2; curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: $host" -H "X-Forwarded-For: $ip" "$@"; }
+check "deny list: refused"               "403" "$(code app.test 198.51.100.7 "$url/")"
+check "deny list: others pass"           "200" "$(code app.test 203.0.113.9 "$url/")"
+check "deny list: unknown address passes" "200" "$(code app.test 10.9.9.9 "$url/")"
+check "rule: other countries"            "404" "$(code app.test 192.0.2.1 "$url/admin/users")"
+check "rule: unknown address"            "404" "$(code app.test 10.9.9.9 "$url/admin/users")"
+check "rule: the listed country"         "200" "$(code app.test 203.0.113.9 "$url/admin/users")"
+check "allow list: its country"          "200" "$(code home.test 203.0.113.9 "$url/")"
+check "allow list: another country"      "403" "$(code home.test 192.0.2.1 "$url/")"
+check "allow list: unknown address"      "403" "$(code home.test 10.9.9.9 "$url/")"
+check "allow list: trusted address"      "200" "$(code home.test 10.1.2.3 "$url/")"
+check "refusals are events"              '"reason":"client country is denied"' "$(grep -m1 'country is denied' "$work/events.jsonl")"
+check "… with the country"               '"country":"DE"' "$(grep -m1 'country is denied' "$work/events.jsonl")"
+check "allow-list refusals too"          '"reason":"client country is not on the allow list"' "$(grep -m1 'not on the allow list' "$work/events.jsonl")"
+
+# Country lists without a database are a configuration error, and a
+# reload that would lose the database keeps the running configuration.
+sed -i '/^geoip_db/d' "$work/koru.toml"
+check "lists need the database"          "need server.geoip_db" "$("$koru" check -c "$work/koru.toml" 2>&1)"
+kill -HUP $waf; sleep 1
+check "bad reload keeps blocking"        "403" "$(code app.test 198.51.100.7 "$url/")"
+
 # Without a database nothing changes: no country anywhere.
 config ""
 kill -HUP $waf; sleep 1

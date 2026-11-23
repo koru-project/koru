@@ -19,6 +19,16 @@ struct Place<'a> {
     iso_code: Option<&'a str>,
 }
 
+/// Check a list of two-letter country codes; they are stored upper-case.
+pub fn parse_countries(list: &[String]) -> Result<Vec<String>, String> {
+    list.iter()
+        .map(|c| {
+            let code = c.trim().to_ascii_uppercase();
+            if code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) { Ok(code) } else { Err(format!("{c:?} is not a two-letter country code such as \"TR\"")) }
+        })
+        .collect()
+}
+
 pub struct GeoIp {
     reader: maxminddb::Reader<Vec<u8>>,
     /// What the file says it is, for the log.
@@ -73,6 +83,13 @@ mod tests {
         assert_eq!(country("127.0.0.1"), None);
         assert_eq!(country("203.0.114.1"), None);
         assert_eq!(country("2001:db9::1"), None);
+    }
+
+    #[test]
+    fn country_lists() {
+        assert_eq!(parse_countries(&["tr".into(), " De ".into()]).unwrap(), ["TR", "DE"]);
+        assert!(parse_countries(&["Turkey".into()]).unwrap_err().contains("two-letter"));
+        assert!(parse_countries(&["T1".into()]).is_err());
     }
 
     #[test]

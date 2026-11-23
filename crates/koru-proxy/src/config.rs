@@ -233,6 +233,10 @@ struct RawSite {
     ip_allow: Vec<String>,
     #[serde(default)]
     ip_trust: Vec<String>,
+    #[serde(default)]
+    country_deny: Vec<String>,
+    #[serde(default)]
+    country_allow: Vec<String>,
     rate_limit: Option<RawRateLimit>,
     #[serde(default)]
     exclude: Vec<RawExclusion>,
@@ -318,6 +322,10 @@ pub struct Site {
     pub ip_allow: IpSet,
     /// Clients that are neither inspected nor rate limited.
     pub ip_trust: IpSet,
+    /// Two-letter codes of countries whose clients are refused.
+    pub country_deny: Vec<String>,
+    /// When not empty, the only countries let in.
+    pub country_allow: Vec<String>,
     pub rate_limit: Option<RateLimit>,
     pub exclusions: Vec<Exclusion>,
     /// Answer plain-HTTP requests with a redirect to HTTPS.
@@ -681,6 +689,11 @@ impl Config {
             for raw_rule in rs.rule {
                 rules.push(Rule::parse(raw_rule, |s| (400..600).contains(&s)).map_err(|e| ConfigError::Invalid(format!("site {label}: {e}")))?);
             }
+            let country_deny = crate::geo::parse_countries(&rs.country_deny).map_err(|e| at(format!("country_deny: {e}")))?;
+            let country_allow = crate::geo::parse_countries(&rs.country_allow).map_err(|e| at(format!("country_allow: {e}")))?;
+            if geoip.is_none() && (!country_deny.is_empty() || !country_allow.is_empty() || rules.iter().any(Rule::uses_country)) {
+                return invalid(format!("site {label}: country_deny, country_allow and country rules need server.geoip_db, the database that says where an address is"));
+            }
             let mut exclusions = Vec::new();
             for ex in &rs.exclude {
                 let path = ex.path.as_deref().map(PathPattern::parse).transpose().map_err(|e| ConfigError::Invalid(format!("site {label}: exclude: {e}")))?;
@@ -720,6 +733,8 @@ impl Config {
                 ip_deny: ips("ip_deny", &rs.ip_deny)?,
                 ip_allow: ips("ip_allow", &rs.ip_allow)?,
                 ip_trust: ips("ip_trust", &rs.ip_trust)?,
+                country_deny,
+                country_allow,
                 rate_limit,
                 exclusions,
                 https_redirect: rs.https_redirect,
@@ -933,6 +948,21 @@ redirect = "https://a{uri}"
         assert!(err(&site(&format!("{up}[[site.route]]\npath=\"api\"\n"))).contains("must start with /"));
         assert!(err(&site(&format!("{up}[[site.route]]\npath=\"/a\"\nupstreams=[\"ftp://x\"]\n"))).contains("http://"));
         assert!(Config::parse(&site(&format!("{up}max_body_size=0\n"))).unwrap().sites.lookup("a").unwrap().max_body_size.is_none());
+    }
+
+    #[test]
+    fn countries() {
+        let db = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/test-country.mmdb");
+        let file = |server: &str, site: &str| format!("[server]\nlisten_http=[\"127.0.0.1:1\"]\n{server}\n[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\n{site}");
+        let geo = format!("geoip_db=\"{db}\"");
+        let c = Config::parse(&file(&geo, "country_deny=[\"ru\"]\ncountry_allow=[\"TR\",\"de\"]\n")).unwrap();
+        let a = c.sites.lookup("a").unwrap();
+        assert_eq!((a.country_deny.clone(), a.country_allow.clone()), (vec!["RU".to_string()], vec!["TR".to_string(), "DE".to_string()]));
+        assert!(c.geoip.is_some());
+        assert!(err(&file("", "country_deny=[\"RU\"]\n")).contains("need server.geoip_db"));
+        assert!(err(&file("", "[[site.rule]]\nname=\"x\"\naction=\"block\"\ncountry=[\"RU\"]\n")).contains("need server.geoip_db"));
+        assert!(Config::parse(&file(&geo, "[[site.rule]]\nname=\"x\"\naction=\"block\"\ncountry=[\"RU\"]\n")).is_ok());
+        assert!(err(&file(&geo, "country_allow=[\"Turkey\"]\n")).contains("country_allow"));
     }
 
     #[test]

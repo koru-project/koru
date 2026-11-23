@@ -300,8 +300,18 @@ memory when the admin interface is running, and `GET /api/v1/requests`
 filters them by site, status, country or text. They are not stored;
 `server.access_log` is the permanent record.
 
-Not done: rules or access lists by country (the data is there to build
-them on), and city or network-owner (ASN) lookups.
+Blocking by country builds on the same lookup: a site's `country_deny`
+and `country_allow` are checked with the address lists (403, an event,
+`ip_trust` exempt), and rules take `country` and `not_country` next to
+`ip` and `not_ip`. An address the database cannot place is in no
+country: it passes a deny list, fails an allow list, and matches
+`not_country`. Using any of these without `server.geoip_db` is a
+configuration error rather than a silently open site.
+
+Country blocking is only as good as the database and the address:
+clients behind a VPN or proxy appear where their exit is, and a stale
+database misplaces reassigned networks. Not done: city or network-owner
+(ASN) lookups.
 
 ## Client certificates (mTLS)
 

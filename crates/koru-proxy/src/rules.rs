@@ -37,6 +37,10 @@ pub struct RawRule {
     #[serde(default)]
     not_ip: Vec<String>,
     #[serde(default)]
+    country: Vec<String>,
+    #[serde(default)]
+    not_country: Vec<String>,
+    #[serde(default)]
     when: Vec<RawWhen>,
 }
 
@@ -124,6 +128,10 @@ pub struct Rule {
     methods: Vec<String>,
     ip: IpSet,
     not_ip: IpSet,
+    /// Two-letter codes; the client must be in one of these countries.
+    country: Vec<String>,
+    /// The client must not be in any of these countries.
+    not_country: Vec<String>,
     when: Vec<When>,
 }
 
@@ -137,6 +145,8 @@ pub struct View<'a> {
     /// The buffered part of the body; empty for bodies that are streamed.
     pub body: &'a [u8],
     pub client: Option<IpAddr>,
+    /// The client's country, when it is known.
+    pub country: Option<&'a str>,
 }
 
 /// The path as the server behind us is likely to resolve it: decoded,
@@ -271,6 +281,8 @@ impl Rule {
         let methods: Vec<String> = raw.methods.iter().map(|m| m.to_ascii_uppercase()).collect();
         let ip = IpSet::parse(&raw.ip).map_err(|e| err(format!("ip: {e}")))?;
         let not_ip = IpSet::parse(&raw.not_ip).map_err(|e| err(format!("not_ip: {e}")))?;
+        let country = crate::geo::parse_countries(&raw.country).map_err(|e| err(format!("country: {e}")))?;
+        let not_country = crate::geo::parse_countries(&raw.not_country).map_err(|e| err(format!("not_country: {e}")))?;
         let mut when = Vec::new();
         for w in raw.when {
             let field = Field::parse(&w.field).map_err(err)?;
@@ -289,10 +301,15 @@ impl Rule {
             }
             when.push(When { field, test: tests.remove(0), negate: w.not });
         }
-        if path.is_none() && methods.is_empty() && ip.is_empty() && not_ip.is_empty() && when.is_empty() {
+        if path.is_none() && methods.is_empty() && ip.is_empty() && not_ip.is_empty() && country.is_empty() && not_country.is_empty() && when.is_empty() {
             return Err(err("has no conditions and would match every request".into()));
         }
-        Ok(Self { name, action: raw.action, status: raw.status, path, path_loose, methods, ip, not_ip, when })
+        Ok(Self { name, action: raw.action, status: raw.status, path, path_loose, methods, ip, not_ip, country, not_country, when })
+    }
+
+    /// Whether the rule needs to know where clients are.
+    pub fn uses_country(&self) -> bool {
+        !self.country.is_empty() || !self.not_country.is_empty()
     }
 
     pub fn matches(&self, view: &View<'_>) -> bool {
@@ -321,6 +338,13 @@ impl Rule {
             return false;
         }
         if view.client.is_some_and(|ip| self.not_ip.contains(ip)) {
+            return false;
+        }
+        // A client whose country is unknown is in no country.
+        if !self.country.is_empty() && !view.country.is_some_and(|c| self.country.iter().any(|x| x == c)) {
+            return false;
+        }
+        if view.country.is_some_and(|c| self.not_country.iter().any(|x| x == c)) {
             return false;
         }
         let path_for_fields: &[u8] = if self.action == Action::Allow { raw_path } else { &normal };
@@ -355,7 +379,7 @@ mod tests {
     }
 
     fn view<'a>(method: &'a str, target: &'a str, headers: &'a http::HeaderMap, body: &'a [u8], client: &str) -> View<'a> {
-        View { method, target: target.as_bytes(), host: "example.com", headers, body, client: client.parse().ok() }
+        View { method, target: target.as_bytes(), host: "example.com", headers, body, client: client.parse().ok(), country: None }
     }
 
     fn decide(rules: &[Rule], v: &View<'_>) -> Option<(Action, String)> {
@@ -472,6 +496,26 @@ contains = "EXPORT_ALL"
         let d = evaluate(&r, &view("POST", "/x", &browser, b"mode=export_all", "1.1.1.1"), |rule| logged.push(rule.name.clone()));
         assert!(d.is_none());
         assert_eq!(logged, ["legacy export"]);
+    }
+
+    #[test]
+    fn countries() {
+        let r = rules("[[rule]]\nname='abroad'\naction='block'\npath='/admin/*'\nnot_country=['tr','DE']\n[[rule]]\nname='watch'\naction='block'\ncountry=['RU']\n");
+        assert!(r[0].uses_country());
+        let h = http::HeaderMap::new();
+        let from = |target: &'static str, country: Option<&'static str>| {
+            let mut v = view("GET", target, &h, b"", "203.0.113.9");
+            v.country = country;
+            decide(&r, &v).map(|d| d.1)
+        };
+        assert_eq!(from("/admin/x", Some("US")).as_deref(), Some("abroad"));
+        assert_eq!(from("/admin/x", Some("TR")), None);
+        assert_eq!(from("/admin/x", None).as_deref(), Some("abroad"), "an unknown country is not one of the listed ones");
+        assert_eq!(from("/", Some("RU")).as_deref(), Some("watch"));
+        assert_eq!(from("/", Some("US")), None);
+        assert_eq!(from("/", None), None);
+        let bad: RawRule = toml::from_str("name='x'\naction='block'\ncountry=['Russia']").unwrap();
+        assert!(Rule::parse(bad, |_| true).unwrap_err().contains("two-letter"));
     }
 
     #[test]

@@ -179,9 +179,9 @@ export function tidy(site: SiteConfig): SiteConfig {
   }
   if (site.route?.length) out.route = site.route.map(tidyRoute)
   else delete out.route
-  for (const k of ['allowed_methods', 'ip_deny', 'ip_allow', 'ip_trust', 'client_crl'] as const) {
+  for (const k of ['allowed_methods', 'ip_deny', 'ip_allow', 'ip_trust', 'country_deny', 'country_allow', 'client_crl'] as const) {
     const v = clean(out[k])
-    if (v.length) out[k] = k === 'allowed_methods' ? v.map((m) => m.toUpperCase()) : v
+    if (v.length) out[k] = k === 'allowed_methods' || k.startsWith('country') ? v.map((m) => m.toUpperCase()) : v
     else delete out[k]
   }
   for (const [k, v] of Object.entries(out)) if (v === undefined || v === '') delete out[k]
@@ -193,6 +193,8 @@ export function tidy(site: SiteConfig): SiteConfig {
     if (methods.length) rule.methods = methods
     if (clean(r.ip).length) rule.ip = clean(r.ip)
     if (clean(r.not_ip).length) rule.not_ip = clean(r.not_ip)
+    if (clean(r.country).length) rule.country = clean(r.country).map((c) => c.toUpperCase())
+    if (clean(r.not_country).length) rule.not_country = clean(r.not_country).map((c) => c.toUpperCase())
     if (r.when?.length) rule.when = r.when
     return rule
   })
@@ -217,6 +219,7 @@ export default function SiteEditor() {
   const config = useQuery({ queryKey: ['config'], queryFn: api.config })
   const detectors = useQuery({ queryKey: ['detectors'], queryFn: api.detectors, staleTime: Infinity })
   const authorities = useQuery({ queryKey: ['authorities'], queryFn: api.authorities })
+  const status = useQuery({ queryKey: ['status'], queryFn: api.status })
   const original = isNew ? NEW_SITE : config.data?.parsed?.site?.[index]
   const [draft, setDraft] = useState<SiteConfig | null>(null)
   const [note, setNote] = useState('')
@@ -266,6 +269,7 @@ export default function SiteEditor() {
   if (!draft) return null
 
   const ro = !config.data.writable
+  const geoip = status.data?.geoip ?? false
   const set = (patch: Partial<SiteConfig>) => setDraft({ ...draft, ...patch })
   const rules = draft.rule ?? []
   const setRules = (r: Rule[]) => set({ rule: r })
@@ -579,7 +583,18 @@ export default function SiteEditor() {
             <Field label={t('site.ipTrust')} htmlFor={`${id}-trust`} hint={t('site.ipTrustHint')}>
               <LinesInput id={`${id}-trust`} value={draft.ip_trust ?? []} onChange={(v) => set({ ip_trust: v })} />
             </Field>
+            {(geoip || draft.country_deny?.length || draft.country_allow?.length) && (
+              <>
+                <Field label={t('site.countryDeny')} htmlFor={`${id}-cd`} hint={t('site.countryHint')}>
+                  <LinesInput id={`${id}-cd`} value={draft.country_deny ?? []} onChange={(v) => set({ country_deny: v })} placeholder="RU" />
+                </Field>
+                <Field label={t('site.countryAllow')} htmlFor={`${id}-ca`} hint={t('site.countryAllowHint')}>
+                  <LinesInput id={`${id}-ca`} value={draft.country_allow ?? []} onChange={(v) => set({ country_allow: v })} />
+                </Field>
+              </>
+            )}
           </div>
+          {!geoip && <p className="small muted">{t('site.countryNeedsDb')}</p>}
           <label className="check" style={{ marginTop: 12 }}>
             <input type="checkbox" checked={!!draft.rate_limit} onChange={(e) => set({ rate_limit: e.target.checked ? { requests: 300, window_secs: 60 } : undefined })} />
             {t('site.rateLimit')}
@@ -665,6 +680,16 @@ export default function SiteEditor() {
                     <Field label={t('site.ruleNotIp')} htmlFor={`${rid}-nip`}>
                       <LinesInput id={`${rid}-nip`} rows={2} value={r.not_ip ?? []} onChange={(v) => upd({ not_ip: v })} />
                     </Field>
+                    {(geoip || r.country?.length || r.not_country?.length) && (
+                      <>
+                        <Field label={t('site.ruleCountry')} htmlFor={`${rid}-co`} hint={t('site.countryHint')}>
+                          <LinesInput id={`${rid}-co`} rows={2} value={r.country ?? []} onChange={(v) => upd({ country: v })} />
+                        </Field>
+                        <Field label={t('site.ruleNotCountry')} htmlFor={`${rid}-nco`}>
+                          <LinesInput id={`${rid}-nco`} rows={2} value={r.not_country ?? []} onChange={(v) => upd({ not_country: v })} />
+                        </Field>
+                      </>
+                    )}
                   </div>
                   <h3 style={{ margin: '14px 0 6px' }}>{t('site.conditions')}</h3>
                   {conds.length === 0 && <p className="small muted">{t('site.noConditions')}</p>}

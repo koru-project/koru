@@ -113,6 +113,25 @@ describe('tidy: files and passwords', () => {
   })
 })
 
+describe('tidy: countries', () => {
+  it('writes country codes in upper case and drops empty lists', () => {
+    const out = tidy({
+      hosts: ['a'],
+      upstreams: ['http://x'],
+      country_deny: ['ru', ' kp ', ''],
+      country_allow: [''],
+      rule: [{ name: 'abroad', action: 'block', path: '/admin/*', not_country: ['tr'], country: [] }],
+    })
+    expect(out).toEqual({
+      hosts: ['a'],
+      upstreams: ['http://x'],
+      country_deny: ['RU', 'KP'],
+      rule: [{ name: 'abroad', action: 'block', path: '/admin/*', not_country: ['TR'] }],
+      exclude: [],
+    })
+  })
+})
+
 describe('header lines', () => {
   it('reads Name: value lines; a name alone removes the header', () => {
     const headers = parseHeaders('X-Env: prod\nServer:\n\nX-Frame-Options:DENY\nVia')

@@ -233,6 +233,9 @@ export interface SiteConfig {
   ip_deny?: string[]
   ip_allow?: string[]
   ip_trust?: string[]
+  /** Two-letter country codes; need a GeoIP database. */
+  country_deny?: string[]
+  country_allow?: string[]
   rate_limit?: { requests: number; window_secs: number }
   exclude?: Exclusion[]
   rule?: Rule[]
@@ -299,6 +302,8 @@ export interface Rule {
   methods?: string[]
   ip?: string[]
   not_ip?: string[]
+  country?: string[]
+  not_country?: string[]
   when?: Condition[]
 }
 

@@ -311,7 +311,14 @@
     "authAdd": "Add user",
     "authRemove": "Remove {{user}}",
     "authRealm": "Name shown in the sign-in prompt",
-    "authRealmHint": "Optional. Passwords are stored hashed; to change one, remove the user and add it again."
+    "authRealmHint": "Optional. Passwords are stored hashed; to change one, remove the user and add it again.",
+    "countryDeny": "Refused countries",
+    "countryHint": "Two-letter codes such as TR or DE, one per line.",
+    "countryAllow": "Only these countries",
+    "countryAllowHint": "When set, everyone else is refused, including addresses the database cannot place. Trusted addresses are exempt.",
+    "countryNeedsDb": "Allowing or refusing by country needs a GeoIP database: set geoip_db in the server settings.",
+    "ruleCountry": "From countries",
+    "ruleNotCountry": "Not from countries"
   },
   "config": {
     "title": "Configuration file",

@@ -102,6 +102,9 @@ body_timeout_secs = 10
 # ip_deny  = ["203.0.113.0/24"]            # refused with 403
 # ip_allow = ["192.0.2.0/24"]              # when set, everyone else is refused
 # ip_trust = ["10.0.0.5"]                  # not inspected, not rate limited
+# By country (two-letter codes; needs server.geoip_db). ip_trust is exempt.
+# country_deny  = ["KP"]                   # refused with 403
+# country_allow = ["TR", "DE"]             # when set, everyone else is refused, addresses of unknown country included
 
 # At most this many requests per client address in each window; then 429.
 # [site.rate_limit]
@@ -176,6 +179,8 @@ body_timeout_secs = 10
 #   action   block (status optional) | allow (forward without inspection) | log
 #   path     exact, or a prefix when it ends in `*`
 #   methods, ip, not_ip
+#   country, not_country   two-letter codes (needs server.geoip_db); an
+#            address of unknown country is in none of them
 #   when     field = path | query | query:<name> | header:<name> | cookie:<name> | host | body
 #            with one of: contains, equals, prefix, suffix (ignore case), regex, exists
 #            and optionally `not = true`

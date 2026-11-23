@@ -182,7 +182,7 @@ pub struct Engine {
 impl Engine {
     /// The engine with the standard detector set.
     pub fn new() -> Self {
-        Self { value_detectors: detect::standard(), ..Self::default() }
+        Self { request_detectors: detect::standard_request(), value_detectors: detect::standard(), ..Self::default() }
     }
 
     /// An engine with exactly these detectors, for tests and experiments.

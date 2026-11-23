@@ -10,6 +10,7 @@ pub mod htmlxss;
 pub mod ldap;
 pub mod markup;
 pub mod nosql;
+pub mod protocol;
 pub mod scanner;
 pub mod sqli;
 pub mod sqlsem;
@@ -20,7 +21,12 @@ pub mod util;
 pub mod xss;
 pub mod xxe;
 
-use crate::ValueDetector;
+use crate::{Detector, ValueDetector};
+
+/// The whole-request detectors a default engine runs.
+pub fn standard_request() -> Vec<Box<dyn Detector>> {
+    vec![Box::new(protocol::Protocol)]
+}
 
 /// The detectors a default engine runs on every value.
 pub fn standard() -> Vec<Box<dyn ValueDetector>> {

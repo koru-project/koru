@@ -52,6 +52,12 @@ impl KoruProxy {
 #[derive(Default)]
 pub struct Ctx {
     site: Option<Arc<Site>>,
+    /// The address the request is attributed to.
+    client: Option<IpAddr>,
+    /// The TCP peer is one of our trusted proxies.
+    via_trusted_proxy: bool,
+    /// The client connection is TLS.
+    tls: bool,
 }
 
 fn request_host(session: &Session) -> Option<&str> {
@@ -185,6 +191,9 @@ impl ProxyHttp for KoruProxy {
 
         // Access policy first: it is cheap and does not depend on the content.
         let client = client_ip(session, &rt.trusted_proxies);
+        ctx.client = client;
+        ctx.via_trusted_proxy = peer_ip(session).is_some_and(|ip| rt.trusted_proxies.contains(ip));
+        ctx.tls = session.digest().is_some_and(|d| d.ssl_digest.is_some());
         let trusted = client.is_some_and(|ip| site.ip_trust.contains(ip));
         if let Some(ip) = client
             && !trusted
@@ -195,6 +204,17 @@ impl ProxyHttp for KoruProxy {
             if !site.ip_allow.is_empty() && !site.ip_allow.contains(ip) {
                 return refuse(session, &site, client, 403, "client address is not on the allow list", None).await;
             }
+        }
+        if site.https_redirect && !ctx.tls {
+            let host = crate::config::normalize_host(request_host(session).unwrap_or_default());
+            let header = session.req_header();
+            let target = header.uri.path_and_query().map_or("/", |p| p.as_str());
+            let location = if host.contains(':') { format!("https://[{host}]{target}") } else { format!("https://{host}{target}") };
+            let mut resp = ResponseHeader::build(308, Some(3))?;
+            resp.insert_header(http::header::LOCATION, location)?;
+            resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
+            session.write_response_header(Box::new(resp), true).await?;
+            return Ok(true);
         }
         let method = session.req_header().method.as_str();
         if !site.allowed_methods.iter().any(|m| m == method) {
@@ -264,6 +284,29 @@ impl ProxyHttp for KoruProxy {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Tell the upstream who the client is. Values a client could have
+    /// forged are replaced unless they arrived through a trusted proxy.
+    async fn upstream_request_filter(&self, session: &mut Session, upstream: &mut pingora::http::RequestHeader, ctx: &mut Self::CTX) -> Result<()> {
+        let peer = peer_ip(session).map(|ip| ip.to_string());
+        let inherited = |name: &str| if ctx.via_trusted_proxy { session.req_header().headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string) } else { None };
+        if let Some(peer) = &peer {
+            let chain = match inherited("x-forwarded-for") {
+                Some(prev) if !prev.trim().is_empty() => format!("{prev}, {peer}"),
+                _ => peer.clone(),
+            };
+            upstream.insert_header("x-forwarded-for", chain)?;
+        }
+        if let Some(client) = ctx.client {
+            upstream.insert_header("x-real-ip", client.to_string())?;
+        }
+        let proto = inherited("x-forwarded-proto").unwrap_or_else(|| if ctx.tls { "https" } else { "http" }.to_string());
+        upstream.insert_header("x-forwarded-proto", proto)?;
+        if let Some(host) = inherited("x-forwarded-host").or_else(|| request_host(session).map(str::to_string)) {
+            upstream.insert_header("x-forwarded-host", host)?;
+        }
+        Ok(())
     }
 
     async fn upstream_peer(&self, _session: &mut Session, ctx: &mut Self::CTX) -> Result<Box<HttpPeer>> {

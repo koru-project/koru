@@ -2,7 +2,7 @@
 # End-to-end smoke test of the proxy: blocking, access policy, rate limiting,
 # exclusions and configuration reload, against a throwaway upstream.
 #
-# Needs: python3, curl, a release build (cargo build --release).
+# Needs: python3, curl, openssl, a release build (cargo build --release).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -17,8 +17,12 @@ class H(BaseHTTPRequestHandler):
     def _do(self):
         n = int(self.headers.get('Content-Length') or 0)
         if n: self.rfile.read(n)
-        self.send_response(200); self.send_header('Content-Length', '3'); self.end_headers()
-        if self.command != 'HEAD': self.wfile.write(b'ok\n')
+        body = b'ok\n'
+        if self.path.startswith('/echo'):
+            # Report the forwarding headers the proxy added.
+            body = '|'.join(f"{k}={self.headers.get(k)}" for k in ('X-Forwarded-For', 'X-Real-IP', 'X-Forwarded-Proto', 'X-Forwarded-Host')).encode() + b'\n'
+        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers()
+        if self.command != 'HEAD': self.wfile.write(body)
     do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = do_OPTIONS = do_PATCH = _do
     def log_message(self, *a): pass
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
@@ -28,6 +32,7 @@ write_config() {
 cat > "$work/koru.toml" <<TOML
 [server]
 listen_http = ["127.0.0.1:18081"]
+listen_https = ["127.0.0.1:18444"]
 trusted_proxies = ["127.0.0.1"]
 
 [[site]]
@@ -45,6 +50,7 @@ detectors = ["xss"]
 [[site]]
 hosts = ["detect.test"]
 upstreams = ["http://127.0.0.1:19002"]
+tls = { cert = "$work/detect.crt", key = "$work/detect.key" }
 
 [[site]]
 hosts = ["limited.test"]
@@ -59,6 +65,13 @@ window_secs = 60
 hosts = ["private.test"]
 upstreams = ["http://127.0.0.1:19002"]
 ip_allow = ["192.0.2.0/24"]
+
+[[site]]
+hosts = ["secure.test", "*.secure.test"]
+upstreams = ["http://127.0.0.1:19002"]
+mode = "block"
+https_redirect = true
+tls = { cert = "$work/secure.crt", key = "$work/secure.key" }
 TOML
 }
 
@@ -69,7 +82,23 @@ expect() {
     got=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@")
     if [ "$got" = "$want" ]; then echo "ok    $name ($got)"; else echo "FAIL  $name: wanted $want, got $got"; fail=1; fi
 }
+# check <name> <wanted substring> <actual>
+check() {
+    case "$3" in *"$2"*) echo "ok    $1";; *) echo "FAIL  $1: wanted *$2*, got: $3"; fail=1;; esac
+}
 url=http://127.0.0.1:18081
+tls="--cacert $work/ca.crt --resolve secure.test:18444:127.0.0.1 --resolve www.secure.test:18444:127.0.0.1 --resolve detect.test:18444:127.0.0.1"
+
+# A throwaway CA and one certificate per site.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=koru smoke CA" \
+    -keyout "$work/ca.key" -out "$work/ca.crt" 2>/dev/null
+for site in secure detect; do
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$site.test" \
+        -keyout "$work/$site.key" -out "$work/$site.csr" 2>/dev/null
+    printf 'subjectAltName=DNS:%s.test,DNS:*.%s.test\n' $site $site > "$work/$site.ext"
+    openssl x509 -req -in "$work/$site.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -CAcreateserial -days 2 \
+        -extfile "$work/$site.ext" -out "$work/$site.crt" 2>/dev/null
+done
 
 write_config ""
 python3 -I "$work/up.py" 19002 & up=$!
@@ -92,6 +121,19 @@ expect "exclusion: no path tricks"       403 -H 'Host: block.test' -d 'c=<script
 for i in 1 2 3; do expect "rate limit: request $i"  200 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/"; done
 expect "rate limit: request 4"           429 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/"
 expect "rate limit: another client"      200 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.51' "$url/"
+
+# TLS: the certificate follows the requested name; HTTP/2 is offered.
+expect "https: clean request"            200 $tls "https://secure.test:18444/?q=hello"
+expect "https: wildcard host"            200 $tls "https://www.secure.test:18444/"
+expect "https: second site's own cert"   200 $tls "https://detect.test:18444/"
+expect "https: attack is blocked"        403 $tls "https://secure.test:18444/?id=1%27%20or%20%271%27=%271"
+check  "https: HTTP/2 negotiated"        "2" "$(curl -s -o /dev/null -w '%{http_version}' $tls https://secure.test:18444/)"
+expect "http is redirected to https"     308 -H 'Host: secure.test' "$url/a?b=1"
+check  "redirect target"                 "https://secure.test/a?b=1" "$(curl -s -o /dev/null -w '%{redirect_url}' -H 'Host: secure.test' "$url/a?b=1")"
+# Forwarding headers: a trusted proxy's chain is extended, the scheme is reported.
+check  "forwarded: chain through proxy"  "X-Forwarded-For=198.51.100.9, 127.0.0.1|X-Real-IP=198.51.100.9|X-Forwarded-Proto=http|X-Forwarded-Host=detect.test" \
+    "$(curl -s -H 'Host: detect.test' -H 'X-Forwarded-For: 198.51.100.9' "$url/echo")"
+check  "forwarded: https scheme"         "X-Forwarded-Proto=https|X-Forwarded-Host=secure.test" "$(curl -s $tls https://secure.test:18444/echo)"
 
 # Reload: trust the client that was being blocked.
 write_config 'ip_trust = ["198.51.100.9"]'

@@ -3,6 +3,7 @@
 pub mod config;
 pub mod policy;
 pub mod proxy;
+pub mod tls;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,20 +15,34 @@ use pingora::services::background::{BackgroundService, background_service};
 
 use crate::config::Config;
 use crate::proxy::{KoruProxy, Runtime, SharedRuntime};
+use crate::tls::{CertTable, SniResolver};
 
 /// Re-reads the configuration file on SIGHUP.
 struct Reloader {
     path: PathBuf,
     runtime: SharedRuntime,
-    listen_http: Vec<String>,
+    listeners: Vec<String>,
+    certs: Option<Arc<SniResolver>>,
 }
 
 impl Reloader {
     fn reload(&self) {
         match Config::load(&self.path) {
             Ok(config) => {
-                if config.listen_http != self.listen_http {
-                    log::warn!("reload: server.listen_http changed; listeners only change on restart");
+                let listeners: Vec<String> = config.listen_http.iter().chain(&config.listen_https).cloned().collect();
+                if listeners != self.listeners {
+                    log::warn!("reload: listener addresses changed; they only take effect on restart");
+                }
+                // Certificates first: if they do not load, nothing changes.
+                if let Some(resolver) = &self.certs {
+                    match CertTable::load(&config.tls) {
+                        Ok(table) if !table.is_empty() => resolver.replace(table),
+                        Ok(_) => log::warn!("reload: no site has certificates any more; keeping the loaded ones"),
+                        Err(e) => {
+                            log::error!("reload: keeping the current configuration: {e}");
+                            return;
+                        }
+                    }
                 }
                 let sites = config.sites.len();
                 self.runtime.store(Arc::new(Runtime::new(config)));
@@ -65,7 +80,11 @@ impl BackgroundService for Reloader {
 ///
 /// With `config_path`, SIGHUP re-reads that file and applies it without
 /// dropping connections.
-pub fn run(config: Config, config_path: Option<PathBuf>) -> ! {
+pub fn run(config: Config, config_path: Option<PathBuf>) -> Result<std::convert::Infallible, String> {
+    // Load certificates before anything is bound, so a bad file is an
+    // ordinary start-up error.
+    let certs = if config.listen_https.is_empty() { None } else { Some(Arc::new(SniResolver::new(CertTable::load(&config.tls)?))) };
+
     let conf = ServerConf {
         threads: config.threads,
         // On SIGTERM: stop accepting at once, then give in-flight requests
@@ -78,6 +97,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>) -> ! {
     server.bootstrap();
 
     let listen_http = config.listen_http.clone();
+    let listen_https = config.listen_https.clone();
     let proxy = KoruProxy::new(Runtime::new(config));
     let runtime = proxy.handle();
     let mut service = pingora::proxy::http_proxy_service(&server.configuration, proxy);
@@ -85,9 +105,19 @@ pub fn run(config: Config, config_path: Option<PathBuf>) -> ! {
         log::info!("listening on http://{addr}");
         service.add_tcp(addr);
     }
+    if let Some(resolver) = &certs {
+        for addr in &listen_https {
+            let mut settings = pingora::listeners::tls::TlsSettings::intermediate("", "").map_err(|e| e.to_string())?;
+            settings.set_cert_resolver(resolver.clone());
+            settings.enable_h2();
+            log::info!("listening on https://{addr}");
+            service.add_tls_with_settings(addr, None, settings);
+        }
+    }
     server.add_service(service);
     if let Some(path) = config_path {
-        server.add_service(background_service("config reload", Reloader { path, runtime, listen_http }));
+        let listeners = listen_http.iter().chain(&listen_https).cloned().collect();
+        server.add_service(background_service("config reload", Reloader { path, runtime, listeners, certs }));
     }
     server.run_forever()
 }

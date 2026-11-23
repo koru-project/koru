@@ -169,7 +169,17 @@ and swaps it with `arc-swap`; in-flight requests finish on the old one. A
 file that fails validation is rejected, logged, and the old configuration
 stays. Listener changes need a restart.
 
-Still planned: `listen_https` with per-site certificates and ACME.
+TLS: `listen_https` plus `tls = { cert, key }` on a site. The certificate is
+picked by SNI with the same host matching as routing (exact, then longest
+wildcard, then the `*` site or the first certificate); HTTP/2 is offered.
+`https_redirect = true` answers plain HTTP with a 308. Certificates are
+re-read on SIGHUP, and a file that does not load leaves everything as it was.
+
+The upstream receives `X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Proto` and
+`X-Forwarded-Host`. Values sent by the client are replaced unless the request
+came through a trusted proxy, in which case the chain is extended.
+
+Still planned: ACME.
 
 ## Proxy decisions (Pingora 0.9)
 
@@ -281,8 +291,8 @@ and for differential tests; the engine does not use it.
   needs a hook in Pingora or a fork.
 - Listener addresses only change on restart; everything else reloads on
   SIGHUP.
-- TLS termination, ACME, CRS rule conversion and the bot challenge are not
-  started.
+- ACME, CRS rule conversion and the bot challenge are not started.
+  Certificates are files that something else must renew.
 - Rate limiting is a fixed window per client address and per process, and
   its counters reset on reload.
 - 33 BlazeHTTP attacks are missed: mostly product-specific exploits that

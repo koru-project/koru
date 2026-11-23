@@ -78,10 +78,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Run { config } => {
             let cfg = Config::load(&config)?;
-            koru_proxy::run(cfg, Some(config))
+            match koru_proxy::run(cfg, Some(config)) {
+                Ok(never) => match never {},
+                Err(e) => anyhow::bail!(e),
+            }
         }
         Command::Check { config } => {
             let cfg = Config::load(&config)?;
+            koru_proxy::tls::CertTable::load(&cfg.tls).map_err(anyhow::Error::msg)?;
             println!(
                 "{}: ok ({} host entries, {} listener(s), {} thread(s))",
                 config.display(),

@@ -4,6 +4,7 @@
 
 [server]
 listen_http = ["0.0.0.0:8080"]
+# listen_https = ["0.0.0.0:8443"]  # needs `tls` on at least one site; HTTP/2 is offered
 # threads = 4                     # default: one per CPU
 # Proxies or load balancers in front of koru. Only for requests arriving
 # from these is X-Forwarded-For believed when working out the client address.
@@ -19,6 +20,11 @@ on_error = "pass"                          # pass | block, when the engine itsel
 body_inspect_limit = 1048576               # bytes of body held and inspected
 oversize_body = "pass"                     # pass (forward uninspected) | reject (413)
 body_timeout_secs = 10
+
+# Certificate (full chain) and private key, PEM. The certificate is chosen by
+# the host name the client asks for; SIGHUP re-reads the files.
+# tls = { cert = "/etc/koru/example.com.crt", key = "/etc/koru/example.com.key" }
+# https_redirect = true                    # answer plain HTTP with a 308 to https://
 
 # Access policy. Addresses are single IPs or CIDR blocks.
 # allowed_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]   # others get 405

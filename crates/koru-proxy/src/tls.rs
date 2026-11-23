@@ -1,0 +1,110 @@
+//! TLS termination: one certificate per site, chosen by the name the client
+//! asks for (SNI), replaceable while running.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use pingora::tls::sign::CertifiedKey;
+use pingora::tls::{ClientHello, CryptoProvider, ResolvesServerCert};
+
+use crate::config::normalize_host;
+
+/// Certificate and key files for one site, as named in the configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsFiles {
+    pub hosts: Vec<String>,
+    pub cert: String,
+    pub key: String,
+}
+
+/// Loaded certificates, indexed the way hosts are routed.
+#[derive(Default)]
+pub struct CertTable {
+    exact: HashMap<String, Arc<CertifiedKey>>,
+    /// `(".example.com", key)` for `*.example.com`.
+    wildcard: Vec<(String, Arc<CertifiedKey>)>,
+    /// For `*` sites and for clients that send no name.
+    fallback: Option<Arc<CertifiedKey>>,
+}
+
+impl fmt::Debug for CertTable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CertTable({} exact, {} wildcard)", self.exact.len(), self.wildcard.len())
+    }
+}
+
+fn load_one(files: &TlsFiles) -> Result<Arc<CertifiedKey>, String> {
+    pingora::tls::install_default_crypto_provider();
+    let (certs, key) = pingora::tls::load_certs_and_key_files(&files.cert, &files.key)
+        .map_err(|e| format!("cannot read {} / {}: {e}", files.cert, files.key))?
+        .ok_or_else(|| format!("{} holds no certificate, or {} holds no private key", files.cert, files.key))?;
+    let provider = CryptoProvider::get_default().ok_or("no TLS crypto provider is installed")?;
+    let signing = provider.key_provider.load_private_key(key).map_err(|e| format!("{}: unusable private key: {e}", files.key))?;
+    let certified = CertifiedKey::new(certs, signing);
+    certified.keys_match().map_err(|e| format!("{} and {} do not belong together: {e}", files.cert, files.key))?;
+    Ok(Arc::new(certified))
+}
+
+impl CertTable {
+    pub fn load(sites: &[TlsFiles]) -> Result<Self, String> {
+        let mut table = Self::default();
+        for files in sites {
+            let key = load_one(files)?;
+            // The first certificate also answers clients that send no name.
+            table.fallback.get_or_insert_with(|| key.clone());
+            for host in &files.hosts {
+                if host == "*" {
+                    table.fallback = Some(key.clone());
+                } else if let Some(suffix) = host.strip_prefix("*.") {
+                    table.wildcard.push((format!(".{}", suffix.to_ascii_lowercase()), key.clone()));
+                } else {
+                    table.exact.insert(normalize_host(host), key.clone());
+                }
+            }
+        }
+        Ok(table)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fallback.is_none()
+    }
+
+    fn find(&self, name: Option<&str>) -> Option<Arc<CertifiedKey>> {
+        let Some(name) = name else { return self.fallback.clone() };
+        let name = normalize_host(name);
+        if let Some(k) = self.exact.get(&name) {
+            return Some(k.clone());
+        }
+        self.wildcard
+            .iter()
+            .filter(|(suffix, _)| name.len() > suffix.len() && name.ends_with(suffix.as_str()))
+            .max_by_key(|(suffix, _)| suffix.len())
+            .map(|(_, k)| k.clone())
+            .or_else(|| self.fallback.clone())
+    }
+}
+
+/// Picks the certificate for each handshake from the current table.
+#[derive(Debug)]
+pub struct SniResolver {
+    table: ArcSwap<CertTable>,
+}
+
+impl SniResolver {
+    pub fn new(table: CertTable) -> Self {
+        Self { table: ArcSwap::from_pointee(table) }
+    }
+
+    /// Use new certificates for handshakes from now on.
+    pub fn replace(&self, table: CertTable) {
+        self.table.store(Arc::new(table));
+    }
+}
+
+impl ResolvesServerCert for SniResolver {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.table.load().find(hello.server_name())
+    }
+}

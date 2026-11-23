@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::Deserialize;
 
 use crate::policy::{Exclusion, IpSet, PathPattern, RateLimit};
+use crate::tls::TlsFiles;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -67,10 +68,20 @@ struct RawConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawServer {
+    #[serde(default)]
     listen_http: Vec<String>,
+    #[serde(default)]
+    listen_https: Vec<String>,
     threads: Option<usize>,
     #[serde(default)]
     trusted_proxies: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTls {
+    cert: String,
+    key: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,6 +131,9 @@ struct RawSite {
     rate_limit: Option<RawRateLimit>,
     #[serde(default)]
     exclude: Vec<RawExclusion>,
+    tls: Option<RawTls>,
+    #[serde(default)]
+    https_redirect: bool,
 }
 
 fn default_methods() -> Vec<String> {
@@ -190,6 +204,8 @@ pub struct Site {
     pub ip_trust: IpSet,
     pub rate_limit: Option<RateLimit>,
     pub exclusions: Vec<Exclusion>,
+    /// Answer plain-HTTP requests with a redirect to HTTPS.
+    pub https_redirect: bool,
     next: AtomicUsize,
 }
 
@@ -253,6 +269,9 @@ pub fn normalize_host(host: &str) -> String {
 #[derive(Debug)]
 pub struct Config {
     pub listen_http: Vec<String>,
+    pub listen_https: Vec<String>,
+    /// Certificate files of the sites that have them.
+    pub tls: Vec<TlsFiles>,
     pub threads: usize,
     /// Proxies in front of koru whose `X-Forwarded-For` is believed.
     pub trusted_proxies: IpSet,
@@ -269,13 +288,18 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let raw: RawConfig = toml::from_str(text)?;
 
-        if raw.server.listen_http.is_empty() {
-            return invalid("server.listen_http: at least one address is required");
+        if raw.server.listen_http.is_empty() && raw.server.listen_https.is_empty() {
+            return invalid("server: at least one address is required in listen_http or listen_https");
         }
-        for addr in &raw.server.listen_http {
-            if addr.parse::<std::net::SocketAddr>().is_err() {
-                return invalid(format!("server.listen_http: {addr:?} is not an ip:port address"));
+        for (field, list) in [("listen_http", &raw.server.listen_http), ("listen_https", &raw.server.listen_https)] {
+            for addr in list {
+                if addr.parse::<std::net::SocketAddr>().is_err() {
+                    return invalid(format!("server.{field}: {addr:?} is not an ip:port address"));
+                }
             }
+        }
+        if let Some(dup) = raw.server.listen_http.iter().find(|a| raw.server.listen_https.contains(a)) {
+            return invalid(format!("server: {dup} is listed for both HTTP and HTTPS"));
         }
         let threads = match raw.server.threads {
             Some(0) => return invalid("server.threads: must be at least 1"),
@@ -290,6 +314,7 @@ impl Config {
         let known = koru_engine::Engine::new().detector_names();
 
         let mut sites = SiteTable::default();
+        let mut tls = Vec::new();
         for (i, rs) in raw.site.into_iter().enumerate() {
             let label = rs.hosts.first().cloned().unwrap_or_else(|| format!("#{}", i + 1));
             if rs.hosts.is_empty() {
@@ -321,6 +346,12 @@ impl Config {
                 Some(r) => Some(RateLimit::new(r.requests, r.window_secs)),
                 None => None,
             };
+            if let Some(t) = &rs.tls {
+                tls.push(TlsFiles { hosts: rs.hosts.clone(), cert: t.cert.clone(), key: t.key.clone() });
+            }
+            if rs.https_redirect && raw.server.listen_https.is_empty() {
+                return invalid(format!("site {label}: https_redirect needs server.listen_https"));
+            }
             let mut exclusions = Vec::new();
             for ex in &rs.exclude {
                 let path = ex.path.as_deref().map(PathPattern::parse).transpose().map_err(|e| ConfigError::Invalid(format!("site {label}: exclude: {e}")))?;
@@ -348,6 +379,7 @@ impl Config {
                 ip_trust: ips("ip_trust", &rs.ip_trust)?,
                 rate_limit,
                 exclusions,
+                https_redirect: rs.https_redirect,
                 next: AtomicUsize::new(0),
             });
             for h in &rs.hosts {
@@ -376,7 +408,10 @@ impl Config {
             }
         }
 
-        Ok(Self { listen_http: raw.server.listen_http, threads, trusted_proxies, sites })
+        if !raw.server.listen_https.is_empty() && tls.is_empty() {
+            return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
+        }
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, threads, trusted_proxies, sites })
     }
 }
 
@@ -486,6 +521,8 @@ upstreams = ["http://b"]
     #[test]
     fn rejects_bad_configs() {
         assert!(err("[server]\nlisten_http=[]\n").contains("at least one address"));
+        assert!(err("[server]\nlisten_https=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\n").contains("no site has"));
+        assert!(err("[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\nhttps_redirect=true\n").contains("https_redirect needs"));
         assert!(err("[server]\nlisten_http=[\"localhost\"]\n").contains("ip:port"));
         assert!(err("[server]\nlisten_http=[\"127.0.0.1:1\"]\n").contains("at least one [[site]]"));
         let site = |body: &str| format!("[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[site]]\n{body}");

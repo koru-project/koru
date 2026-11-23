@@ -3,6 +3,7 @@
 pub mod acme;
 pub mod config;
 pub mod events;
+pub mod mtls;
 pub mod policy;
 pub mod proxy;
 pub mod rules;
@@ -96,6 +97,8 @@ struct Reloader {
     listeners: Vec<String>,
     admin: Option<config::AdminSettings>,
     certs: Option<Arc<SniResolver>>,
+    /// Which client certificates the HTTPS listeners ask for.
+    client_certs: Arc<mtls::ListenerVerifier>,
     /// The sites' certificate files, as the ACME manager sees them.
     tls_sites: Arc<ArcSwap<Vec<TlsFiles>>>,
     acme_wake: Arc<Notify>,
@@ -121,12 +124,18 @@ impl Reloader {
                     warnings.push("[admin] settings changed; they take effect on restart".to_string());
                 }
                 let certs = if self.certs.is_some() { Some(CertTable::load(&config.tls)?) } else { None };
+                let client_cas = (config.client_cas.clone(), config.client_cert_required);
                 let sites = config.sites.len();
                 let tls_sites = config.tls.clone();
-                Ok((Runtime::new(config, self.telemetry.clone())?, certs, sites, tls_sites, text))
+                Ok((Runtime::new(config, self.telemetry.clone())?, certs, sites, tls_sites, text, client_cas))
             });
         let status = match prepared {
-            Ok((runtime, certs, sites, tls_sites, text)) => {
+            Ok((runtime, certs, sites, tls_sites, text, client_cas)) => {
+                // Sites check certificates per request against their own
+                // authority, so the listener may change first.
+                if let Err(e) = self.client_certs.set(&client_cas.0, client_cas.1) {
+                    warnings.push(format!("client certificates: {e}"));
+                }
                 match (&self.certs, certs) {
                     (Some(resolver), Some(table)) if !table.is_empty() => resolver.replace(table),
                     (Some(_), _) => warnings.push("no certificate is loaded for the new configuration yet; keeping the current ones".to_string()),
@@ -218,6 +227,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     let listen_http = config.listen_http.clone();
     let listen_https = config.listen_https.clone();
     let admin = config.admin.clone();
+    let client_cas = (config.client_cas.clone(), config.client_cert_required);
     let tls_sites = Arc::new(ArcSwap::from_pointee(config.tls.clone()));
     let acme_settings = config.acme.clone().filter(|_| config.tls.iter().any(|t| t.acme));
     let challenges = Arc::new(Challenges::default());
@@ -230,10 +240,14 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
         log::info!("listening on http://{addr}");
         service.add_tcp(addr);
     }
+    let client_certs = Arc::new(mtls::ListenerVerifier::default());
+    client_certs.set(&client_cas.0, client_cas.1)?;
     if let Some(resolver) = &certs {
         for addr in &listen_https {
-            let mut settings = pingora::listeners::tls::TlsSettings::intermediate("", "").map_err(|e| e.to_string())?;
+            // The callback keeps each client's certificate for the per-site check.
+            let mut settings = pingora::listeners::tls::TlsSettings::with_callbacks(Box::new(mtls::KeepPeerCert)).map_err(|e| e.to_string())?;
             settings.set_cert_resolver(resolver.clone());
+            settings.set_client_cert_verifier(client_certs.clone());
             settings.enable_h2();
             log::info!("listening on https://{addr}");
             service.add_tls_with_settings(addr, None, settings);
@@ -257,6 +271,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
                 listeners,
                 admin,
                 certs: certs.clone(),
+                client_certs: client_certs.clone(),
                 tls_sites: tls_sites.clone(),
                 acme_wake: acme_wake.clone(),
                 applied: applied.clone(),

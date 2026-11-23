@@ -14,8 +14,36 @@ use pingora::tls::{ClientHello, ResolvesServerCert, ServerConfig};
 const SELF_SIGNED_RENEW: i64 = 30 * 86_400;
 const SELF_SIGNED_DAYS: i64 = 397;
 
+/// Client certificates the admin listener requires, re-read when the CA or
+/// revocation list files change.
+struct ClientAuth {
+    verifier: Arc<koru_proxy::mtls::ListenerVerifier>,
+    ca: String,
+    crls: Vec<String>,
+    modified: Mutex<Vec<Option<SystemTime>>>,
+}
+
+impl ClientAuth {
+    fn files(&self) -> Vec<Option<SystemTime>> {
+        std::iter::once(&self.ca).chain(&self.crls).map(|f| mtime(f)).collect()
+    }
+
+    fn refresh(&self) -> Result<bool, String> {
+        let seen = self.files();
+        let mut last = self.modified.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *last == seen {
+            return Ok(false);
+        }
+        let ca = koru_proxy::mtls::ClientCa::load(&self.ca, &self.crls)?;
+        self.verifier.set(&[ca], true)?;
+        *last = seen;
+        Ok(true)
+    }
+}
+
 /// The admin listener's certificate, re-read when its file changes.
 pub struct AdminCert {
+    client: Option<ClientAuth>,
     cert: String,
     key: String,
     /// ACME files may not exist until the first order completes.
@@ -48,7 +76,7 @@ fn mtime(path: &str) -> Option<SystemTime> {
 
 impl AdminCert {
     fn new(cert: String, key: String, may_be_missing: bool) -> Result<Self, String> {
-        let c = Self { cert, key, may_be_missing, current: ArcSwapOption::empty(), modified: Mutex::new(None) };
+        let c = Self { client: None, cert, key, may_be_missing, current: ArcSwapOption::empty(), modified: Mutex::new(None) };
         c.refresh()?;
         Ok(c)
     }
@@ -84,6 +112,13 @@ impl AdminCert {
                 Ok(false) => {}
                 Err(e) => log::error!("admin: keeping the current certificate: {e}"),
             }
+            if let Some(client) = &self.client {
+                match client.refresh() {
+                    Ok(true) => log::info!("admin: client certificate authority {} reloaded", client.ca),
+                    Ok(false) => {}
+                    Err(e) => log::error!("admin: keeping the current client certificate settings: {e}"),
+                }
+            }
         }
     }
 }
@@ -109,8 +144,26 @@ pub fn prepare(settings: &AdminSettings) -> Result<Option<Prepared>, String> {
         }
     };
     pingora::tls::install_default_crypto_provider();
+    let mut cert = cert;
+    // With client_ca, the handshake fails without a certificate from that
+    // authority: nobody else reaches even the sign-in page.
+    let verifier = match &settings.client_ca {
+        Some(ca) => {
+            let client = ClientAuth { verifier: Arc::default(), ca: ca.clone(), crls: settings.client_crl.clone(), modified: Mutex::new(Vec::new()) };
+            client.refresh().map_err(|e| format!("client_ca: {e}"))?;
+            let verifier = client.verifier.clone();
+            cert.client = Some(client);
+            Some(verifier)
+        }
+        None => None,
+    };
     let cert = Arc::new(cert);
-    let mut config = ServerConfig::builder().with_no_client_auth().with_cert_resolver(cert.clone());
+    let builder = ServerConfig::builder();
+    let builder = match verifier {
+        Some(v) => builder.with_client_cert_verifier(v),
+        None => builder.with_no_client_auth(),
+    };
+    let mut config = builder.with_cert_resolver(cert.clone());
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Some((Arc::new(config), cert)))
 }
@@ -222,6 +275,8 @@ mod tests {
             listen: "0.0.0.0:9443".parse().unwrap(),
             tls: Some(AdminTls::SelfSigned),
             hosts: hosts.iter().map(|h| h.to_string()).collect(),
+            client_ca: None,
+            client_crl: vec![],
             db: dir.join("admin.db").display().to_string(),
             event_retention_days: 1,
             max_events: 1,
@@ -262,5 +317,10 @@ mod tests {
         // ACME files appear later; until then nothing is served.
         s.tls = Some(AdminTls::Acme { cert: "/nonexistent/c.pem".into(), key: "/nonexistent/k.pem".into() });
         assert!(!prepare(&s).unwrap().unwrap().1.is_loaded());
+        s.tls = Some(AdminTls::SelfSigned);
+        s.client_ca = Some("/nonexistent/ca.pem".into());
+        s.db = std::env::temp_dir().join(format!("koru-admin-ca-{}/admin.db", std::process::id())).display().to_string();
+        assert!(prepare(&s).unwrap_err().contains("client_ca"));
+        let _ = std::fs::remove_dir_all(Path::new(&s.db).parent().unwrap());
     }
 }

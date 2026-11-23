@@ -244,7 +244,11 @@
     "deleteBody": "{{site}} yapılandırma dosyasından kaldırılacak ve artık sunulmayacak. Önceki dosya geçmişte kalır.",
     "saved": "Kaydedildi ve geçerli.",
     "unchanged": "Hiçbir şey değişmedi.",
-    "reloadFile": "Değişikliklerimi at ve dosyayı yükle"
+    "reloadFile": "Değişikliklerimi at ve dosyayı yükle",
+    "clientCa": "İstemci sertifikası yetkilisi (mTLS)",
+    "clientCaHint": "Bu siteyi kullanabilecek istemci sertifikalarını veren CA'nın PEM dosyası. Diğerleri uygulamaya hiçbir şey ulaşmadan reddedilir. Boşsa istemci sertifikası gerekmez.",
+    "clientCrl": "İptal listeleri",
+    "clientCrlHint": "PEM CRL dosyaları, her satıra bir tane. Yapılandırma uygulandığında yeniden okunur."
   },
   "config": {
     "title": "Yapılandırma dosyası",

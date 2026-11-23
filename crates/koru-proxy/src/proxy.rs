@@ -81,6 +81,8 @@ pub struct Ctx {
     tls: bool,
     /// The start of a streamed body, held back until it has been inspected.
     prefix: Option<Prefix>,
+    /// The verified client certificate: subject and SHA-256 fingerprint.
+    client_cert: Option<(String, String)>,
 }
 
 struct Prefix {
@@ -208,6 +210,7 @@ fn log_event(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr
         "client": client.map(|a| a.to_string()),
         "method": req.method.as_str(),
         "target": String::from_utf8_lossy(req.raw_path()),
+        "client_cert": peer_cert(session).map(|p| serde_json::json!({"subject": p.subject, "fingerprint": p.fingerprint})),
         "findings": findings,
     });
     let mut event = event;
@@ -238,6 +241,16 @@ async fn refuse(session: &mut Session, rt: &Runtime, site: &Site, client: Option
     session.write_response_header(Box::new(resp), false).await?;
     session.write_response_body(Some(Bytes::from(body)), true).await?;
     Ok(true)
+}
+
+/// What the TLS handshake of this connection told us about the client.
+fn tls_client(session: &Session) -> Option<&crate::mtls::TlsClient> {
+    session.digest()?.ssl_digest.as_ref()?.extension.get::<crate::mtls::TlsClient>()
+}
+
+/// The certificate the client presented on this connection, if any.
+fn peer_cert(session: &Session) -> Option<&crate::mtls::PeerCert> {
+    tls_client(session)?.cert.as_ref()
 }
 
 fn peer_ip(session: &Session) -> Option<IpAddr> {
@@ -332,6 +345,27 @@ impl ProxyHttp for KoruProxy {
             resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
             session.write_response_header(Box::new(resp), true).await?;
             return Ok(true);
+        }
+        // Client certificates: checked against this site's own authority.
+        if let Some(ca) = &site.client_ca {
+            let verdict = match peer_cert(session) {
+                Some(p) if ca.accepts(p) => Ok((p.subject.clone(), p.fingerprint.clone())),
+                Some(_) => Err("client certificate not accepted"),
+                None => Err("client certificate required"),
+            };
+            match verdict {
+                Ok(identity) => ctx.client_cert = Some(identity),
+                Err(reason) => {
+                    // A browser may reuse a connection opened for another
+                    // host (HTTP/2 coalescing), on which it offered no
+                    // certificate or one for that host. 421 makes it retry on
+                    // a connection of its own, where it can present the right one.
+                    let opened_for = tls_client(session).and_then(|t| t.server_name.as_deref()).map(crate::config::normalize_host);
+                    let host = request_host(session).map(crate::config::normalize_host);
+                    let status = if opened_for.is_some() && opened_for != host { 421 } else { 403 };
+                    return refuse(session, &rt, &site, client, status, reason, None).await;
+                }
+            }
         }
         let method = session.req_header().method.as_str();
         if !site.allowed_methods.iter().any(|m| m == method) {
@@ -439,6 +473,14 @@ impl ProxyHttp for KoruProxy {
         }
         let proto = inherited("x-forwarded-proto").unwrap_or_else(|| if ctx.tls { "https" } else { "http" }.to_string());
         upstream.insert_header("x-forwarded-proto", proto)?;
+        // Who the client certificate says the client is; never what the
+        // client itself sent under these names.
+        upstream.remove_header("x-client-cert-subject");
+        upstream.remove_header("x-client-cert-fingerprint");
+        if let Some((subject, fingerprint)) = &ctx.client_cert {
+            upstream.insert_header("x-client-cert-subject", crate::mtls::header_safe(subject))?;
+            upstream.insert_header("x-client-cert-fingerprint", fingerprint.as_str())?;
+        }
         if let Some(host) = inherited("x-forwarded-host").or_else(|| request_host(session).map(str::to_string)) {
             upstream.insert_header("x-forwarded-host", host)?;
         }

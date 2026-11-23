@@ -10,6 +10,7 @@ use serde::Deserialize;
 use crate::policy::{Exclusion, IpSet, PathPattern, RateLimit};
 use crate::rules::{RawRule, Rule};
 use crate::acme::{AcmeSettings, LETS_ENCRYPT};
+use crate::mtls::ClientCa;
 use crate::tls::TlsFiles;
 
 #[derive(Debug, thiserror::Error)]
@@ -78,6 +79,9 @@ struct RawAdmin {
     hosts: Vec<String>,
     #[serde(default)]
     insecure_plain_http: bool,
+    client_ca: Option<String>,
+    #[serde(default)]
+    client_crl: Vec<String>,
     #[serde(default = "default_retention_days")]
     event_retention_days: u32,
     #[serde(default = "default_max_events")]
@@ -110,6 +114,9 @@ pub struct AdminSettings {
     pub tls: Option<AdminTls>,
     /// The names the interface is reached by (ACME and self-signed certificates).
     pub hosts: Vec<String>,
+    /// Only clients with a certificate from this authority may connect.
+    pub client_ca: Option<String>,
+    pub client_crl: Vec<String>,
     /// SQLite database: users, sessions, events, configuration history.
     pub db: String,
     pub event_retention_days: u32,
@@ -200,6 +207,9 @@ struct RawSite {
     tls: Option<RawTls>,
     #[serde(default)]
     https_redirect: bool,
+    client_ca: Option<String>,
+    #[serde(default)]
+    client_crl: Vec<String>,
     #[serde(default)]
     rule: Vec<RawRule>,
 }
@@ -220,6 +230,9 @@ fn default_block_status() -> u16 {
 fn default_threshold() -> u32 {
     5
 }
+
+/// A client certificate authority's CA file and revocation list files.
+type CaFiles = (String, Vec<String>);
 
 /// Whether a certificate entry is the admin interface's own.
 fn admin_hosts_only(t: &TlsFiles, admin: &Option<AdminSettings>) -> bool {
@@ -279,6 +292,8 @@ pub struct Site {
     pub exclusions: Vec<Exclusion>,
     /// Answer plain-HTTP requests with a redirect to HTTPS.
     pub https_redirect: bool,
+    /// Only clients with a certificate from this authority get through.
+    pub client_ca: Option<Arc<ClientCa>>,
     /// User-defined rules, in the order they are checked.
     pub rules: Vec<Rule>,
     next: AtomicUsize,
@@ -357,6 +372,10 @@ pub struct Config {
     pub sites: SiteTable,
     /// Site names in file order.
     pub site_names: Vec<String>,
+    /// The authorities sites take client certificates from, for the HTTPS
+    /// listeners to ask for; and whether every site requires one.
+    pub client_cas: Vec<Arc<ClientCa>>,
+    pub client_cert_required: bool,
     pub admin: Option<AdminSettings>,
 }
 
@@ -450,16 +469,28 @@ impl Config {
                     }
                     Some(RawTls::Mode(other)) => return invalid(format!("admin.tls must be \"acme\", \"self-signed\" or {{ cert = \"…\", key = \"…\" }}, not {other:?}")),
                 };
+                if a.client_ca.is_none() && !a.client_crl.is_empty() {
+                    return invalid("admin.client_crl needs admin.client_ca");
+                }
+                if let Some(ca) = &a.client_ca {
+                    if admin_tls.is_none() {
+                        return invalid("admin.client_ca needs admin.tls: client certificates are part of HTTPS");
+                    }
+                    ClientCa::load(ca, &a.client_crl).map_err(|e| ConfigError::Invalid(format!("admin.client_ca: {e}")))?;
+                }
                 if a.insecure_plain_http && admin_tls.is_some() {
                     return invalid("admin: insecure_plain_http and tls contradict each other");
                 }
-                Some(AdminSettings { listen, tls: admin_tls, hosts: a.hosts, db: a.db, event_retention_days: a.event_retention_days, max_events: a.max_events })
+                Some(AdminSettings { listen, tls: admin_tls, hosts: a.hosts, client_ca: a.client_ca, client_crl: a.client_crl, db: a.db, event_retention_days: a.event_retention_days, max_events: a.max_events })
             }
             None => None,
         };
 
         let mut sites = SiteTable::default();
         let mut site_names = Vec::new();
+        // Each authority (CA file and revocation lists) is loaded once.
+        let mut loaded_cas: Vec<(CaFiles, Arc<ClientCa>)> = Vec::new();
+        let mut every_site_requires = true;
         for (i, rs) in raw.site.into_iter().enumerate() {
             let label = rs.hosts.first().cloned().unwrap_or_else(|| format!("#{}", i + 1));
             if rs.hosts.is_empty() {
@@ -511,6 +542,30 @@ impl Config {
                 Some(RawTls::Mode(other)) => return invalid(format!("site {label}: tls must be \"acme\" or {{ cert = \"…\", key = \"…\" }}, not {other:?}")),
                 None => {}
             }
+            if rs.client_ca.is_none() && !rs.client_crl.is_empty() {
+                return invalid(format!("site {label}: client_crl needs client_ca"));
+            }
+            let client_ca = match &rs.client_ca {
+                Some(path) => {
+                    if rs.tls.is_none() || raw.server.listen_https.is_empty() {
+                        return invalid(format!("site {label}: client_ca needs tls on the site and server.listen_https: client certificates are part of HTTPS"));
+                    }
+                    let key = (path.clone(), rs.client_crl.clone());
+                    let ca = match loaded_cas.iter().find(|(k, _)| *k == key) {
+                        Some((_, ca)) => ca.clone(),
+                        None => {
+                            let ca = ClientCa::load(path, &rs.client_crl).map_err(|e| ConfigError::Invalid(format!("site {label}: client_ca: {e}")))?;
+                            loaded_cas.push((key, ca.clone()));
+                            ca
+                        }
+                    };
+                    Some(ca)
+                }
+                None => {
+                    every_site_requires = false;
+                    None
+                }
+            };
             if rs.https_redirect && raw.server.listen_https.is_empty() {
                 return invalid(format!("site {label}: https_redirect needs server.listen_https"));
             }
@@ -547,6 +602,7 @@ impl Config {
                 rate_limit,
                 exclusions,
                 https_redirect: rs.https_redirect,
+                client_ca,
                 rules,
                 next: AtomicUsize::new(0),
             });
@@ -584,7 +640,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, sites, site_names, admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, sites, site_names, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 
@@ -706,6 +762,33 @@ upstreams = ["http://b"]
         assert!(matches!(c.admin.unwrap().tls, Some(AdminTls::Acme { .. })));
         assert_eq!((c.tls.len(), c.tls[0].acme), (1, true));
         assert!(err(&with("listen=\"127.0.0.1:9\"\ntls=\"auto\"")).contains("admin.tls must be"));
+    }
+
+    #[test]
+    fn client_certificates() {
+        let dir = std::env::temp_dir().join(format!("koru-config-mtls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ca = dir.join("ca.pem");
+        std::fs::write(&ca, crate::mtls::testing::authority("staff").pem()).unwrap();
+        let ca = ca.display();
+        let head = "[server]\nlisten_http=[\"127.0.0.1:1\"]\nlisten_https=[\"127.0.0.1:2\"]\n";
+        let site = |host: &str, extra: &str| format!("[[site]]\nhosts=[\"{host}\"]\nupstreams=[\"http://a\"]\ntls={{cert=\"c\",key=\"k\"}}\n{extra}\n");
+        let one = Config::parse(&format!("{head}{}{}", site("a", &format!("client_ca=\"{ca}\"")), site("b", ""))).unwrap();
+        assert_eq!(one.client_cas.len(), 1);
+        assert!(!one.client_cert_required, "site b takes anyone, so the listener cannot insist");
+        assert!(one.sites.lookup("a").unwrap().client_ca.is_some() && one.sites.lookup("b").unwrap().client_ca.is_none());
+        let all = Config::parse(&format!("{head}{}{}", site("a", &format!("client_ca=\"{ca}\"")), site("b", &format!("client_ca=\"{ca}\"")))).unwrap();
+        assert_eq!(all.client_cas.len(), 1, "the same authority is loaded once");
+        assert!(all.client_cert_required);
+        assert!(err(&format!("{head}{}", site("a", "client_crl=[\"x\"]"))).contains("client_crl needs client_ca"));
+        assert!(err(&format!("{head}{}", site("a", "client_ca=\"/nonexistent.pem\""))).contains("cannot read"));
+        let no_tls = format!("{head}[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\nclient_ca=\"{ca}\"\n{}", site("b", ""));
+        assert!(err(&no_tls).contains("client_ca needs tls"));
+        let admin = |extra: &str| format!("[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\n[admin]\nlisten=\"127.0.0.1:9\"\ndb=\"x.db\"\n{extra}");
+        assert!(err(&admin(&format!("client_ca=\"{ca}\""))).contains("needs admin.tls"));
+        let ok = Config::parse(&admin(&format!("tls=\"self-signed\"\nclient_ca=\"{ca}\""))).unwrap();
+        assert_eq!(ok.admin.unwrap().client_ca.as_deref(), Some(ca.to_string().as_str()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn err(text: &str) -> String {

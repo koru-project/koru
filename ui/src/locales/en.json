@@ -244,7 +244,11 @@
     "deleteBody": "{{site}} will be removed from the configuration file and stop being served. The previous file stays in the history.",
     "saved": "Saved and in force.",
     "unchanged": "Nothing changed.",
-    "reloadFile": "Discard my changes and load the file"
+    "reloadFile": "Discard my changes and load the file",
+    "clientCa": "Client certificate authority (mTLS)",
+    "clientCaHint": "PEM file of the CA whose client certificates may use this site. Others are refused before anything reaches the application. Empty: no client certificate needed.",
+    "clientCrl": "Revocation lists",
+    "clientCrlHint": "PEM CRL files, one per line. Re-read when the configuration is applied."
   },
   "config": {
     "title": "Configuration file",

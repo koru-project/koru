@@ -103,16 +103,21 @@ async fn db<T: Send + 'static>(s: &S, f: impl FnOnce(&mut Connection) -> db::Res
 
 // ---------------------------------------------------------------- clients and sessions
 
-/// Marks requests that arrived over the admin listener's own TLS.
-#[derive(Debug, Clone, Copy)]
-pub struct Tls;
+/// Marks requests that arrived over the admin listener's own TLS, with the
+/// subject of the client certificate when one was required.
+#[derive(Debug, Clone)]
+pub struct Tls {
+    pub client_cert: Option<String>,
+}
 
 /// Who is calling: the TCP peer, or, when koru itself forwards the request
 /// from a loopback address, the client it names.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Client {
     pub ip: IpAddr,
     pub https: bool,
+    /// The verified client certificate's subject, over mutual TLS.
+    pub cert: Option<String>,
 }
 
 impl<St: Send + Sync> FromRequestParts<St> for Client {
@@ -121,14 +126,14 @@ impl<St: Send + Sync> FromRequestParts<St> for Client {
     async fn from_request_parts(parts: &mut Parts, _: &St) -> Result<Self, ApiError> {
         let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip()).ok_or_else(|| internal("no peer address"))?;
         let h = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
-        if parts.extensions.get::<Tls>().is_some() {
-            return Ok(Self { ip: peer, https: true });
+        if let Some(tls) = parts.extensions.get::<Tls>() {
+            return Ok(Self { ip: peer, https: true, cert: tls.client_cert.clone() });
         }
         if peer.is_loopback() {
             let ip = h("x-real-ip").and_then(|v| v.trim().parse().ok()).unwrap_or(peer);
-            return Ok(Self { ip, https: h("x-forwarded-proto") == Some("https") });
+            return Ok(Self { ip, https: h("x-forwarded-proto") == Some("https"), cert: None });
         }
-        Ok(Self { ip: peer, https: false })
+        Ok(Self { ip: peer, https: false, cert: None })
     }
 }
 
@@ -249,6 +254,7 @@ async fn login(State(s): State<S>, client: Client, Json(body): Json<Login>) -> R
     }
     let name: String = body.username.chars().take(64).collect();
     let ip = client.ip.to_string();
+    let cert = client.cert.clone().map(|c| format!("client certificate {c}")).unwrap_or_default();
     let found = db(&s, move |c| {
         let found = db::find_user(c, &name)?;
         let ok = match &found {
@@ -261,11 +267,11 @@ async fn login(State(s): State<S>, client: Client, Json(body): Json<Login>) -> R
         match found.filter(|_| ok) {
             Some((user, _)) => {
                 let token = db::create_session(c, user.id)?;
-                db::audit(c, &user.name, Some(&ip), "login", "")?;
+                db::audit(c, &user.name, Some(&ip), "login", &cert)?;
                 Ok(Some((user, token)))
             }
             None => {
-                db::audit(c, &name, Some(&ip), "login failed", "")?;
+                db::audit(c, &name, Some(&ip), "login failed", &cert)?;
                 Ok(None)
             }
         }

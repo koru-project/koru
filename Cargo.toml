@@ -39,6 +39,7 @@ hyper = "1"
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio", "http1", "http2"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 rpassword = "7"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
 time = "0.3"

@@ -278,6 +278,39 @@ Users are created on the server: `koru admin user add NAME -c koru.toml`
   `pnpm --dir ui test` (locales complete in both languages, edit helpers),
   and `scripts/admin-test.sh` end to end.
 
+## Client certificates (mTLS)
+
+`client_ca` (a PEM file with one or more CA certificates) and optional
+`client_crl` (PEM revocation lists) on a site or on `[admin]` admit only
+clients holding a certificate from that authority.
+
+- **Admin listener**: the certificate is required in the TLS handshake;
+  without one nobody reaches even the sign-in page. The CA and CRL files
+  are re-read within a minute of changing. Sign-ins record the certificate
+  subject in the audit trail. Passwords are still required.
+- **Sites**: one HTTPS listener serves many sites and the certificate is
+  asked for once per connection, before the site is known. The listener
+  therefore asks for a certificate from any authority some site trusts
+  (requiring one only when every site has `client_ca`), and checks the
+  presented chain against all of them, revocation included. After the
+  handshake the chain is kept with the connection, and every request is
+  checked against its own site's authority (cached per connection), so a
+  certificate from one site's CA never opens another site. Requests without
+  an acceptable certificate get 403 before rules, inspection or the
+  upstream. A request on a connection opened for another host (HTTP/2
+  coalescing) gets 421 instead, so the browser retries on its own
+  connection where it can present the right certificate.
+- The verified identity is sent upstream as `X-Client-Cert-Subject`
+  (non-printable bytes as `%XX`) and `X-Client-Cert-Fingerprint` (SHA-256 of
+  the leaf); headers of those names from the client are always removed.
+  Events carry `client_cert` (subject and fingerprint).
+- Site CAs and CRLs are re-read on reload; plain HTTP to a site with
+  `client_ca` is refused. Certificates must allow client authentication
+  (extended key usage `clientAuth`) and be valid now.
+- Tested by `scripts/mtls-test.sh` with an openssl CA: valid, revoked,
+  another site's and an unknown authority's certificates, connection reuse,
+  forged identity headers, the admin listener and reloads.
+
 ## Builds and containers
 
 `koru-cli` has one Cargo feature, `admin`, on by default. Without it
@@ -302,8 +335,10 @@ single-file bind mount never shows.
   (`early_request_body_buffer_limit` / `_timeout`, `get_buffered_body`). The
   limit is per HTTP/2 stream, so a concurrency cap and a finite timeout are
   mandatory.
-- **TLS**: rustls (aws-lc-rs, as in kutup), per-SNI certificates through
-  `TlsSettings::set_cert_resolver`, which is also the ACME hook later.
+- **TLS**: rustls with the `ring` crypto provider (what Pingora installs),
+  per-SNI certificates through `TlsSettings::set_cert_resolver`, which is
+  also the ACME hook. TLS 1.2 and 1.3; no post-quantum key exchange (that
+  needs the aws-lc-rs provider).
   Risk: Pingora labels its rustls backend experimental. If it fails our
   milestone-1 checks (HTTP/2, upgrade/websocket, reload), fall back to
   BoringSSL; nothing outside `koru-proxy::tls` may depend on the backend.
@@ -425,6 +460,9 @@ and for differential tests; the engine does not use it.
   with a blocking lookup (fast with Docker's resolver or /etc/hosts, but
   no caching). Use addresses, or expect this to be replaced by a cached
   resolver.
+- mTLS: certificates are checked per host, never per path (TLS cannot ask
+  for one only under `/admin`); koru does not issue client certificates
+  (use your CA, step-ca or openssl); no OCSP, only CRL files.
 - Admin interface: users are managed only on the command line; there are
   no roles (every user may change everything) and no second factor. Live
   traffic counters reset on restart. Rules from a changed `[[site.rule.when]]`

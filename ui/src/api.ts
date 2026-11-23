@@ -173,6 +173,8 @@ export interface SiteConfig {
   body_timeout_secs?: number
   tls?: 'acme' | { cert: string; key: string }
   https_redirect?: boolean
+  client_ca?: string
+  client_crl?: string[]
   allowed_methods?: string[]
   ip_deny?: string[]
   ip_allow?: string[]

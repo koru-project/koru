@@ -127,7 +127,7 @@ async fn serve_tls(listener: tokio::net::TcpListener, config: Arc<pingora::tls::
             }
         };
         let acceptor = acceptor.clone();
-        let app = app.clone().layer(axum::Extension(ConnectInfo(peer))).layer(axum::Extension(api::Tls));
+        let app = app.clone();
         tokio::spawn(async move {
             let stream = match tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await {
                 Ok(Ok(s)) => s,
@@ -137,6 +137,8 @@ async fn serve_tls(listener: tokio::net::TcpListener, config: Arc<pingora::tls::
                 }
                 Err(_) => return,
             };
+            let cert = stream.get_ref().1.peer_certificates().and_then(|c| koru_proxy::mtls::PeerCert::new(c.to_vec())).map(|p| p.subject);
+            let app = app.layer(axum::Extension(ConnectInfo(peer))).layer(axum::Extension(api::Tls { client_cert: cert }));
             let service = hyper_util::service::TowerToHyperService::new(app);
             let builder = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
             if let Err(e) = builder.serve_connection(hyper_util::rt::TokioIo::new(stream), service).await {

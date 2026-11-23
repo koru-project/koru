@@ -44,7 +44,7 @@ function testOf(c: Condition): Test {
 /** Remove empty values so the file only gets the keys that mean something. */
 export function tidy(site: SiteConfig): SiteConfig {
   const out: SiteConfig = { ...site, hosts: clean(site.hosts), upstreams: clean(site.upstreams) }
-  for (const k of ['allowed_methods', 'ip_deny', 'ip_allow', 'ip_trust'] as const) {
+  for (const k of ['allowed_methods', 'ip_deny', 'ip_allow', 'ip_trust', 'client_crl'] as const) {
     const v = clean(out[k])
     if (v.length) out[k] = k === 'allowed_methods' ? v.map((m) => m.toUpperCase()) : v
     else delete out[k]
@@ -217,6 +217,18 @@ export default function SiteEditor() {
             )}
           </div>
           {tlsKind === 'acme' && <p className="small muted">{t('site.acmeHint')}</p>}
+          {tlsKind !== 'none' && (
+            <div className="grid-2" style={{ marginTop: 12 }}>
+              <Field label={t('site.clientCa')} htmlFor={`${id}-cca`} hint={t('site.clientCaHint')}>
+                <input id={`${id}-cca`} type="text" className="mono" placeholder="/etc/koru/staff-ca.pem" value={draft.client_ca ?? ''} onChange={(e) => set({ client_ca: e.target.value })} />
+              </Field>
+              {draft.client_ca && (
+                <Field label={t('site.clientCrl')} htmlFor={`${id}-crl`} hint={t('site.clientCrlHint')}>
+                  <LinesInput id={`${id}-crl`} rows={2} value={draft.client_crl ?? []} onChange={(v) => set({ client_crl: v })} />
+                </Field>
+              )}
+            </div>
+          )}
           <label className="check">
             <input type="checkbox" checked={draft.https_redirect ?? false} onChange={(e) => set({ https_redirect: e.target.checked || undefined })} />
             {t('site.httpsRedirect')}

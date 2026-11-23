@@ -39,6 +39,8 @@ listen_http = ["0.0.0.0:8080"]
 # tls = "acme"                        # needs [server.acme], listen_http on port 80, and hosts
 # hosts = ["waf-admin.example.com"]   # names for "acme" and "self-signed"
 # insecure_plain_http = true          # plain HTTP on a non-loopback address: only on a trusted network
+# client_ca = "/etc/koru/staff-ca.pem"   # mTLS: only devices with a certificate from this CA can connect
+# client_crl = ["/etc/koru/staff-ca.crl"]
 
 [[site]]
 hosts = ["example.com", "*.example.com"]   # "*" matches any other host
@@ -57,6 +59,11 @@ body_timeout_secs = 10
 # the host name the client asks for; SIGHUP re-reads the files.
 # tls = { cert = "/etc/koru/example.com.crt", key = "/etc/koru/example.com.key" }
 # https_redirect = true                    # answer plain HTTP with a 308 to https://
+# Client certificates (mTLS): only clients holding a certificate from this
+# CA get through; the application receives X-Client-Cert-Subject and
+# X-Client-Cert-Fingerprint. Revocation lists are re-read on SIGHUP.
+# client_ca = "/etc/koru/staff-ca.pem"
+# client_crl = ["/etc/koru/staff-ca.crl"]
 
 # Access policy. Addresses are single IPs or CIDR blocks.
 # allowed_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]   # others get 405

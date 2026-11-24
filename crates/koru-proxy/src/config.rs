@@ -1310,7 +1310,7 @@ upstreams = ["http://[::1]:9001"]
         assert_eq!(s.mode, Mode::Block);
         assert_eq!(s.threshold, 5);
         let pool = s.pool(None).unwrap();
-        assert_eq!(*pool.upstream(1), Upstream { host: "backend.internal".into(), port: 443, tls: true, ip: None });
+        assert_eq!(*pool.upstream(1), Upstream { host: "backend.internal".into(), port: 443, tls: true, http2: false, ip: None });
         assert_eq!(pool.upstream(0).ip, Some("127.0.0.1".parse().unwrap()));
         assert_eq!(c.sites.iter().count(), 2);
         assert_eq!(c.upstream_names, ["backend.internal"]);

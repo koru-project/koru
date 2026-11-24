@@ -29,7 +29,7 @@ or only logs them while you find out what your traffic looks like.
 
 **Reverse proxy**
 
-- HTTP/1.1, HTTP/2, WebSocket, streaming responses.
+- HTTP/1.1, HTTP/2, WebSocket, streaming responses, gRPC.
 - Automatic certificates (ACME): HTTP-01, or DNS-01 through Cloudflare for
   wildcards and internal names. Or your own certificate files.
 - On-demand TLS: certificates fetched for your users' own domains on their
@@ -327,6 +327,7 @@ scripts/stream-test.sh           # TCP pass-through by server name
 scripts/proxyproto-test.sh       # the PROXY protocol from a load balancer
 scripts/ports-test.sh            # TCP and UDP ports
 scripts/listeners-test.sh        # ports added, removed and moved by a reload
+scripts/grpc-test.sh             # gRPC, every shape of call (needs Docker)
 scripts/geo-test.sh              # countries, request log
 scripts/admin-test.sh            # admin API
 scripts/oidc-test.sh             # OIDC sign-in

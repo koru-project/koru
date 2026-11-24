@@ -561,6 +561,18 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   would be by the HTTP listener's. `idle_timeout_secs` closes a quiet
   stream (nginx's `proxy_timeout`).
 
+- **gRPC.** Needs HTTP/2 to the upstream: `h2c://` (prior knowledge,
+  without TLS) and `h2://` (ALPN, with TLS) as upstream schemes set the
+  peer's HTTP version; `http://` and `https://` stay HTTP/1.1. And a gRPC
+  body cannot be held for inspection: it is a stream that may never end
+  while the client waits for answers (reflection, any two-way stream), so
+  holding it ran into `body_timeout_secs` and answered 408. A request with
+  `Content-Type: application/grpc…` is therefore never held and its body
+  never inspected (the engine could not read protobuf anyway); its path
+  and headers are. Tested by `scripts/grpc-test.sh` against grpcbin with
+  grpcurl: unary, both one-way streams, a two-way stream, an error status
+  in trailers.
+
 - **Listeners that follow the configuration** (`listeners.rs`). Pingora's
   listening service binds once, at start; nginx, Caddy and HAProxy all
   open a new port on reload, and koru should not be the one that needs a

@@ -27,6 +27,9 @@ pub struct Upstream {
     pub host: String,
     pub port: u16,
     pub tls: bool,
+    /// Spoken to in HTTP/2 (`h2c://` without TLS, `h2://` with): what gRPC
+    /// needs. Otherwise HTTP/1.1.
+    pub http2: bool,
     /// The address, when the upstream is given as one; names are resolved
     /// when used (see `resolve`).
     pub ip: Option<IpAddr>,
@@ -35,10 +38,12 @@ pub struct Upstream {
 impl Upstream {
     pub fn parse(s: &str) -> Result<Self, String> {
         let uri: http::Uri = s.parse().map_err(|e| format!("upstream {s:?}: {e}"))?;
-        let tls = match uri.scheme_str() {
-            Some("http") => false,
-            Some("https") => true,
-            _ => return Err(format!("upstream {s:?}: must start with http:// or https://")),
+        let (tls, http2) = match uri.scheme_str() {
+            Some("http") => (false, false),
+            Some("https") => (true, false),
+            Some("h2c") => (false, true),
+            Some("h2") => (true, true),
+            _ => return Err(format!("upstream {s:?}: must start with http:// or https:// (or h2c:// or h2:// for HTTP/2, as gRPC needs)")),
         };
         let Some(host) = uri.host() else {
             return Err(format!("upstream {s:?}: missing host"));
@@ -48,7 +53,7 @@ impl Upstream {
         }
         let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
         let host = host.trim_matches(['[', ']']).to_string();
-        Ok(Self { ip: host.parse().ok(), host, port, tls })
+        Ok(Self { ip: host.parse().ok(), host, port, tls, http2 })
     }
 
     /// `host:port`, as in a `Host` header.
@@ -59,7 +64,13 @@ impl Upstream {
 
 impl std::fmt::Display for Upstream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}://{}", if self.tls { "https" } else { "http" }, self.authority())
+        let scheme = match (self.tls, self.http2) {
+            (false, false) => "http",
+            (true, false) => "https",
+            (false, true) => "h2c",
+            (true, true) => "h2",
+        };
+        write!(f, "{scheme}://{}", self.authority())
     }
 }
 
@@ -253,6 +264,9 @@ async fn probe(connector: &Connector, resolver: &Arc<Resolver>, upstream: &Upstr
     let mut peer = HttpPeer::new(SocketAddr::new(ip, upstream.port), upstream.tls, upstream.host.clone()).map_err(|e| e.to_string())?;
     peer.options.connection_timeout = Some(check.timeout);
     peer.options.total_connection_timeout = Some(check.timeout);
+    if upstream.http2 {
+        peer.options.set_http_version(2, 2);
+    }
     let exchange = async {
         let (mut session, _) = connector.get_http_session(&peer).await?;
         let mut req = RequestHeader::build("GET", check.path.as_bytes(), Some(3))?;

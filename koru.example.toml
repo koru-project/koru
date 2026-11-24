@@ -135,6 +135,10 @@ listen_http = ["0.0.0.0:8080"]
 [[site]]
 hosts = ["example.com", "*.example.com"]   # "*" matches any other host
 upstreams = ["http://127.0.0.1:3000"]      # several entries are used in turn; host names are resolved and cached by TTL
+# For gRPC, speak HTTP/2 to the upstream: "h2c://host:port" (without TLS, as
+# most gRPC servers listen) or "h2://host:port" (with TLS). gRPC bodies are
+# streams of binary messages: they pass through uninspected, like
+# inspect_body = false; paths and headers are inspected as always.
 mode = "detect"                            # off | detect (log only) | block
 threshold = 5                              # anomaly score at which a request is an attack
 block_status = 403                         # status sent for a blocked request

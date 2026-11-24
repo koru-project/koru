@@ -258,6 +258,14 @@ fn declared_length(session: &Session) -> Option<usize> {
         .and_then(|v| v.trim().parse().ok())
 }
 
+/// A gRPC call (`Content-Type: application/grpc…`). Its body is a stream
+/// of binary messages that may never end while the client waits for
+/// answers, and that the engine could not read anyway: never held back,
+/// never inspected. The path and headers are, as for any request.
+fn is_grpc(session: &Session) -> bool {
+    session.req_header().headers.get(http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("application/grpc"))
+}
+
 /// A stable word for what an answer of koru's own means, for clients that
 /// act on it (`"code"` in the JSON body): the text in `"error"` may change.
 fn error_code(status: u16, error: &str) -> &'static str {
@@ -690,7 +698,7 @@ impl KoruProxy {
 
         // A body too large to hold is forwarded as a stream; its first
         // part is inspected on the way (see `request_body_filter`).
-        let inspect_body = site.inspect_body(ctx.route);
+        let inspect_body = site.inspect_body(ctx.route) && !is_grpc(session);
         let buffered = session.get_buffered_body().is_some();
         let streamed = inspect_body && !buffered && declared_length(session).is_some_and(|n| n > site.body_inspect_limit);
         if streamed {
@@ -844,7 +852,7 @@ impl ProxyHttp for KoruProxy {
         let route = site.route_for(path_and_query(session.req_header()).0);
         // Nothing is held back where bodies are not inspected: uploads and
         // the like go straight through, at any size.
-        if site.mode(route) == Mode::Off || !site.inspect_body(route) || client_ip(session, &rt.trusted_proxies).is_some_and(|ip| site.ip_trust.contains(ip)) {
+        if site.mode(route) == Mode::Off || !site.inspect_body(route) || is_grpc(session) || client_ip(session, &rt.trusted_proxies).is_some_and(|ip| site.ip_trust.contains(ip)) {
             return None;
         }
         let oversize = declared_length(session).is_some_and(|n| n > site.body_inspect_limit);
@@ -1244,6 +1252,10 @@ impl ProxyHttp for KoruProxy {
             // The name, not the address, is what the upstream's certificate and
             // virtual hosting expect.
             let mut peer = HttpPeer::new(std::net::SocketAddr::new(ip, up.port), up.tls, up.host.clone())?;
+            if up.http2 {
+                // HTTP/2 only: prior knowledge without TLS, ALPN with it.
+                peer.options.set_http_version(2, 2);
+            }
             peer.options.connection_timeout = Some(site.connect_timeout(ctx.route));
             peer.options.total_connection_timeout = Some(site.connect_timeout(ctx.route));
             if !site.upstream_tls_verify(ctx.route) {

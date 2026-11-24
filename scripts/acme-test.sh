@@ -10,7 +10,7 @@ set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 cleanup() {
-    kill $up $waf 2>/dev/null
+    kill $up $waf $notice 2>/dev/null
     docker rm -f koru-pebble koru-challtestsrv >/dev/null 2>&1
     rm -rf "$work"
 }
@@ -54,6 +54,10 @@ dir = "$work/acme"
 email = "ops@acme.test"
 directory = "https://localhost:14000/dir"
 root_cert = "$work/pebble-root.pem"
+# For other services that use these certificates.
+file_mode = "0640"
+hook = ["$work/hook.sh", "arg one"]
+notify = "http://127.0.0.1:19005/certificates"
 
 [admin]
 listen = "127.0.0.1:18492"
@@ -73,6 +77,24 @@ check() {
     case "$3" in *"$2"*) echo "ok    $1";; *) echo "FAIL  $1: wanted *$2*, got: $3"; fail=1;; esac
 }
 
+# What a renewal hook is given, and a listener for the notice.
+cat > "$work/hook.sh" <<SH
+#!/bin/sh
+echo "\$KORU_CERT_EVENT hosts=\$KORU_CERT_HOSTS cert=\$KORU_CERT_FILE key=\$KORU_KEY_FILE arg=\$1" >> "$work/hook.log"
+SH
+chmod +x "$work/hook.sh"
+cat > "$work/notice.py" <<'PY'
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode()
+        with open(sys.argv[2], 'a') as f: f.write(f"{self.path} {body}\n")
+        self.send_response(204); self.end_headers()
+    def log_message(self, *a): pass
+ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
+PY
+python3 -I "$work/notice.py" 19005 "$work/notice.log" 2>/dev/null & notice=$!
 python3 -I "$work/up.py" 19004 2>/dev/null & up=$!
 "$root/target/release/koru" run -c "$work/koru.toml" > "$work/koru.log" 2>&1 & waf=$!
 
@@ -85,7 +107,11 @@ sleep 1
 resolve="--resolve acme.test:18445:127.0.0.1 --resolve www.acme.test:18445:127.0.0.1"
 
 check "certificate was issued"        "BEGIN CERTIFICATE" "$(head -1 "$work/acme/certs/acme.test.crt" 2>/dev/null)"
-check "key is private"                "600" "$(stat -c %a "$work/acme/certs/acme.test.key" 2>/dev/null)"
+check "key has the mode asked for"    "640" "$(stat -c %a "$work/acme/certs/acme.test.key" 2>/dev/null)"
+check "the account key stays private" "600" "$(stat -c %a "$work"/acme/account-*.json 2>/dev/null)"
+check "hook: ran, told what is new"   "issued hosts=acme.test,www.acme.test cert=$work/acme/certs/acme.test.crt key=$work/acme/certs/acme.test.key arg=arg one" "$(cat "$work/hook.log" 2>/dev/null)"
+check "notice: posted"                '/certificates {"cert_file":' "$(cat "$work/notice.log" 2>/dev/null)"
+check "notice: says which"            '"event":"issued","hosts":["acme.test","www.acme.test"]' "$(cat "$work/notice.log" 2>/dev/null)"
 check "account was saved"             "account-" "$(ls "$work/acme" 2>/dev/null | tr '\n' ' ')"
 names=$(openssl x509 -in "$work/acme/certs/acme.test.crt" -noout -ext subjectAltName 2>/dev/null | tr -d '\n')
 check "covers the first name"         "DNS:acme.test" "$names"
@@ -98,7 +124,10 @@ admin=$(echo | openssl s_client -connect 127.0.0.1:18492 2>/dev/null | openssl x
 check "admin interface: own certificate" "DNS:admin.acme.test" "$admin"
 check "admin interface: from the authority" "Pebble" "$admin"
 check "admin interface: answers"      "200" "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:18492/api/v1/auth/state)"
-check "challenge path is closed again" "308" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: acme.test' http://127.0.0.1:5002/.well-known/acme-challenge/nope)"
+# A token that is not koru's goes to the application, not to HTTPS: it may
+# be another service's ACME client being checked.
+check "others' challenges reach the application" "200" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: acme.test' http://127.0.0.1:5002/.well-known/acme-challenge/nope)"
+check "everything else is still redirected" "308" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: acme.test' http://127.0.0.1:5002/.well-known/other)"
 
 # A restart must reuse the stored certificate, not order another.
 serial=$(openssl x509 -in "$work/acme/certs/acme.test.crt" -noout -serial)
@@ -125,6 +154,7 @@ done
 sleep 1
 check "expiring certificate is renewed" "1" "$(grep -c 'requesting a certificate' "$work/koru3.log")"
 check "renewed one is from the authority" "Pebble" "$(openssl x509 -in "$work/acme/certs/acme.test.crt" -noout -issuer)"
+check "hook: told it was a renewal"   "renewed hosts=acme.test,www.acme.test" "$(tail -1 "$work/hook.log")"
 after=$(echo | openssl s_client -connect 127.0.0.1:18445 -servername acme.test 2>/dev/null | openssl x509 -noout -issuer 2>/dev/null)
 check "renewed one is served without a restart" "Pebble" "$after"
 

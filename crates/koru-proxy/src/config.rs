@@ -268,6 +268,12 @@ struct RawAcme {
     #[serde(default)]
     certificate: Vec<RawAcmeCertificate>,
     on_demand: Option<RawOnDemand>,
+    /// For other services that use the certificates koru keeps.
+    file_mode: Option<String>,
+    group: Option<toml::Value>,
+    #[serde(default)]
+    hook: Vec<String>,
+    notify: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -916,7 +922,20 @@ impl Config {
                 };
                 acme_certificates = a.certificate;
                 let on_demand = a.on_demand.map(RawOnDemand::build).transpose().map_err(ConfigError::Invalid)?;
-                Some(AcmeSettings { dir: a.dir.into(), email: a.email, directory, root_cert: a.root_cert, dns, on_demand })
+                let group = match &a.group {
+                    None => None,
+                    Some(toml::Value::String(g)) => Some(g.clone()),
+                    Some(toml::Value::Integer(n)) => Some(n.to_string()),
+                    Some(_) => return invalid("server.acme.group must be a group name or number"),
+                };
+                let files = crate::acme::FilePerms::parse(a.file_mode.as_deref(), group.as_deref()).map_err(|e| ConfigError::Invalid(format!("server.acme: {e}")))?;
+                if a.hook.first().is_some_and(|p| p.trim().is_empty()) {
+                    return invalid("server.acme.hook: the first entry is the program to run");
+                }
+                if a.notify.as_deref().is_some_and(|u| !(u.starts_with("http://") || u.starts_with("https://"))) {
+                    return invalid("server.acme.notify must be an http:// or https:// URL");
+                }
+                Some(AcmeSettings { dir: a.dir.into(), email: a.email, directory, root_cert: a.root_cert, dns, on_demand, files, hook: a.hook, notify: a.notify })
             }
             None => None,
         };

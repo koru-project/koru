@@ -61,6 +61,15 @@ listen_http = ["0.0.0.0:8080"]
 # cloudflare_token_file = "/etc/koru/cloudflare-token"   # or CLOUDFLARE_API_TOKEN in the environment
 # dns_resolvers = ["1.1.1.1:53", "8.8.8.8:53"]           # asked whether the record is visible (default)
 #
+# For other services that use these certificates (a mail server, a TURN
+# relay): who may read the files, and how they learn of a new one. They
+# are in <dir>/certs/<first name>.crt and .key.
+# file_mode = "0640"                   # default "0600": koru only
+# group = "ssl-cert"                   # a group koru's user belongs to (name or number)
+# hook = ["/usr/local/bin/reload-mail"]   # run after each issue or renewal, without a shell; gets
+#                                      # KORU_CERT_EVENT (issued|renewed), KORU_CERT_HOSTS, KORU_CERT_FILE, KORU_KEY_FILE
+# notify = "http://mail:8080/tls-renewed" # or told: a POST of {event, hosts, cert_file, key_file, not_after}
+#
 # A certificate of its own, used by every site its names cover; those
 # sites need no `tls` of their own.
 # [[server.acme.certificate]]
@@ -157,7 +166,7 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # Certificate (full chain) and private key, PEM. The certificate is chosen by
 # the host name the client asks for; SIGHUP re-reads the files.
 # tls = { cert = "/etc/koru/example.com.crt", key = "/etc/koru/example.com.key" }
-# https_redirect = true                    # answer plain HTTP with a 308 to https://
+# https_redirect = true                    # answer plain HTTP with a 308 to https:// (except /.well-known/acme-challenge/, for an ACME client behind a route)
 # Client certificates (mTLS): only clients holding a certificate from this
 # CA get through (your own CA, or one made by `koru ca init DIR --name …`,
 # which issues .p12 files with `koru ca issue DIR NAME`); the application receives X-Client-Cert-Subject and

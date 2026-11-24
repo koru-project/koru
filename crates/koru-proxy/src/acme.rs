@@ -48,6 +48,57 @@ pub struct AcmeSettings {
     pub dns: Option<crate::dns01::DnsSettings>,
     /// Certificates for names not in the configuration (`tls = "on-demand"`).
     pub on_demand: Option<crate::ondemand::OnDemandSettings>,
+    /// Who may read the certificate and key files, for other services
+    /// that use them: the mode (0600 unless set) and a group.
+    pub files: FilePerms,
+    /// Run after a certificate is issued or renewed, without a shell.
+    pub hook: Vec<String>,
+    /// Told (a POST with JSON) after a certificate is issued or renewed.
+    pub notify: Option<String>,
+}
+
+/// The mode and group of the certificate and key files koru writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilePerms {
+    pub mode: u32,
+    pub group: Option<u32>,
+}
+
+impl Default for FilePerms {
+    fn default() -> Self {
+        Self { mode: 0o600, group: None }
+    }
+}
+
+impl FilePerms {
+    /// From `file_mode` (octal, such as "0640") and `group` (a name from
+    /// /etc/group, or a number).
+    pub fn parse(mode: Option<&str>, group: Option<&str>) -> Result<Self, String> {
+        let mode = match mode {
+            None => 0o600,
+            Some(m) => {
+                let n = u32::from_str_radix(m.trim_start_matches("0o"), 8).map_err(|_| format!("file_mode {m:?} must be octal, such as \"0640\""))?;
+                if n & !0o777 != 0 || n & 0o600 != 0o600 || n & 0o111 != 0 {
+                    return Err(format!("file_mode {m:?}: the owner must be able to read and write, and nothing is executable (0600, 0640, 0644)"));
+                }
+                n
+            }
+        };
+        let group = match group {
+            None => None,
+            Some(g) => Some(match g.parse::<u32>() {
+                Ok(id) => id,
+                Err(_) => std::fs::read_to_string("/etc/group")
+                    .ok()
+                    .and_then(|text| text.lines().find_map(|l| {
+                        let mut f = l.split(':');
+                        (f.next() == Some(g)).then(|| f.nth(1).and_then(|id| id.parse().ok())).flatten()
+                    }))
+                    .ok_or_else(|| format!("group {g:?} is not in /etc/group; give its number"))?,
+            }),
+        };
+        Ok(Self { mode, group })
+    }
 }
 
 impl AcmeSettings {
@@ -105,8 +156,13 @@ pub fn due_for_renewal(left: i64, lifetime: i64) -> bool {
 
 /// Write a file so that readers never see half of it, readable by us only.
 pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    write_with(path, contents, FilePerms::default())
+}
+
+/// The same, with the mode and group other services need to read it.
+pub fn write_with(path: &Path, contents: &[u8], perms: FilePerms) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -114,6 +170,14 @@ pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
     f.write_all(contents)?;
     f.sync_all()?;
+    // The group first, then the mode that lets it read: never readable by
+    // a group it was not meant for. (The umask does not apply to chmod.)
+    if let Some(gid) = perms.group {
+        std::os::unix::fs::chown(&tmp, None, Some(gid))?;
+    }
+    if perms.mode != 0o600 {
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(perms.mode))?;
+    }
     std::fs::rename(&tmp, path)
 }
 
@@ -128,6 +192,8 @@ pub struct AcmeManager {
     pub wake: Arc<Notify>,
     /// Where DNS-01 records are published; HTTP-01 is used without it.
     pub dns: Option<crate::dns01::Cloudflare>,
+    /// For `notify`.
+    pub http: Arc<crate::client::Client>,
 }
 
 impl AcmeManager {
@@ -221,9 +287,46 @@ impl AcmeManager {
         }
         let (chain_pem, key_pem) = outcome?;
         // Key first: a certificate without its key would be picked up as broken.
-        write_private(Path::new(&site.key), key_pem.as_bytes()).map_err(|e| format!("{}: {e}", site.key))?;
-        write_private(Path::new(&site.cert), chain_pem.as_bytes()).map_err(|e| format!("{}: {e}", site.cert))?;
+        write_with(Path::new(&site.key), key_pem.as_bytes(), self.settings.files).map_err(|e| format!("{}: {e}", site.key))?;
+        write_with(Path::new(&site.cert), chain_pem.as_bytes(), self.settings.files).map_err(|e| format!("{}: {e}", site.cert))?;
         Ok(())
+    }
+
+    /// Tell whoever else uses the certificate that it is new: the hook
+    /// command and the notify URL. In the background: neither holds up
+    /// the next certificate, and a failure of either is only logged.
+    fn announce(&self, site: &TlsFiles, event: &'static str) {
+        let not_after = validity(&site.cert).map(|(left, _)| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + left);
+        if let Some((program, args)) = self.settings.hook.split_first() {
+            let mut command = std::process::Command::new(program);
+            command
+                .args(args)
+                .env("KORU_CERT_EVENT", event)
+                .env("KORU_CERT_HOSTS", site.hosts.join(","))
+                .env("KORU_CERT_FILE", &site.cert)
+                .env("KORU_KEY_FILE", &site.key)
+                .stdin(std::process::Stdio::null());
+            let shown = self.settings.hook.join(" ");
+            tokio::task::spawn_blocking(move || match command.status() {
+                Ok(s) if s.success() => log::info!("acme: hook `{shown}` ran"),
+                Ok(s) => log::warn!("acme: hook `{shown}` ended with {s}"),
+                Err(e) => log::warn!("acme: hook `{shown}` did not start: {e}"),
+            });
+        }
+        if let Some(url) = self.settings.notify.clone() {
+            let body = serde_json::json!({ "event": event, "hosts": site.hosts, "cert_file": site.cert, "key_file": site.key, "not_after": not_after });
+            let http = self.http.clone();
+            tokio::spawn(async move {
+                for attempt in 1..=3u64 {
+                    match http.send("POST", &url, &[("Content-Type", "application/json".to_string())], Some(body.to_string().into()), Duration::from_secs(5)).await {
+                        Ok(a) if a.status < 300 => return,
+                        Ok(a) => log::warn!("acme: notify {url}: status {}", a.status),
+                        Err(e) => log::warn!("acme: notify {url}: {e}"),
+                    }
+                    tokio::time::sleep(Duration::from_secs(5 * attempt)).await;
+                }
+            });
+        }
     }
 
     /// One pass over all sites. Returns whether any certificate changed.
@@ -252,11 +355,13 @@ impl AcmeManager {
                 Some((left, lifetime)) => log::info!("acme: requesting a certificate for {names} (the current one has {} of {} days left)", left / 86_400, lifetime / 86_400),
                 None => log::info!("acme: requesting a certificate for {names} (none stored yet)"),
             }
+            let renewing = validity(&site.cert).is_some();
             match self.issue(&account, site).await {
                 Ok(()) => {
                     backoff.remove(&site.cert);
                     changed = true;
                     log::info!("acme: certificate for {names} stored in {}", site.cert);
+                    self.announce(site, if renewing { "renewed" } else { "issued" });
                 }
                 Err(e) => {
                     // Authorities rate-limit failed validations; back off
@@ -425,11 +530,32 @@ mod tests {
 
     #[test]
     fn file_names_are_safe() {
-        let s = AcmeSettings { dir: "/var/lib/koru/acme".into(), email: None, directory: LETS_ENCRYPT.into(), root_cert: None, dns: None, on_demand: None };
+        let s = AcmeSettings { dir: "/var/lib/koru/acme".into(), email: None, directory: LETS_ENCRYPT.into(), root_cert: None, dns: None, on_demand: None, files: FilePerms::default(), hook: vec![], notify: None };
         assert_eq!(s.files_for("*.home.example.com").0, "/var/lib/koru/acme/certs/_.home.example.com.crt");
         assert_eq!(s.files_for("Example.com"), ("/var/lib/koru/acme/certs/example.com.crt".into(), "/var/lib/koru/acme/certs/example.com.key".into()));
         assert_eq!(s.files_for("../../etc/x").0, "/var/lib/koru/acme/certs/.._.._etc_x.crt");
         assert_eq!(s.account_file(), PathBuf::from("/var/lib/koru/acme/account-acme-v02.api.letsencrypt.org_directory.json"));
+    }
+
+    #[test]
+    fn file_modes_and_groups() {
+        assert_eq!(FilePerms::parse(None, None), Ok(FilePerms { mode: 0o600, group: None }));
+        assert_eq!(FilePerms::parse(Some("0640"), Some("1001")), Ok(FilePerms { mode: 0o640, group: Some(1001) }));
+        assert_eq!(FilePerms::parse(Some("644"), None).unwrap().mode, 0o644);
+        assert!(FilePerms::parse(Some("0400"), None).is_err(), "koru must be able to replace it");
+        assert!(FilePerms::parse(Some("0750"), None).is_err(), "nothing executable");
+        assert!(FilePerms::parse(Some("rw-r-----"), None).is_err());
+        assert_eq!(FilePerms::parse(None, Some("root")).unwrap().group, Some(0));
+        assert!(FilePerms::parse(None, Some("no-such-group-koru")).unwrap_err().contains("/etc/group"));
+        // Written with the mode asked for, whatever the umask.
+        let dir = std::env::temp_dir().join(format!("koru-perms-{}", std::process::id()));
+        let file = dir.join("x.key");
+        write_with(&file, b"k", FilePerms { mode: 0o640, group: None }).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
+        write_private(&file, b"k").unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

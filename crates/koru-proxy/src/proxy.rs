@@ -525,7 +525,11 @@ impl KoruProxy {
                 }
             }
         }
-        if site.https_redirect && !ctx.tls {
+        // Not the ACME challenge path: a certificate authority checking a name
+        // for someone else's ACME client (a mail server behind a route here)
+        // comes over plain HTTP and must reach it. koru's own challenges
+        // were answered above.
+        if site.https_redirect && !ctx.tls && !session.req_header().uri.path().starts_with(CHALLENGE_PATH) {
             let host = crate::config::normalize_host(request_host(session).unwrap_or_default());
             let header = session.req_header();
             let target = header.uri.path_and_query().map_or("/", |p| p.as_str());

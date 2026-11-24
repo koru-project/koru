@@ -630,6 +630,21 @@ Tested end to end by `scripts/proxy-test.sh`, `scripts/static-test.sh`,
 Not yet: other load-balancing policies, metrics, FastCGI (as needed).
 Caching and HTTP/3 are out of scope for now.
 
+### Certificates other services use
+
+A mail server or a TURN relay can use the certificates koru keeps, rather
+than run ACME clients of their own (Kutup's lane-2 feedback):
+`[server.acme] file_mode` and `group` make the files readable to them (the
+group is set before the mode, on the temporary file, so a key is never
+readable by a group it was not meant for; the account key stays 0600);
+`hook` runs a command after each issue or renewal, without a shell, with
+the event, names and file paths in its environment; `notify` posts the same
+as JSON. Both run in the background and their failures are only logged.
+They cover configured certificates, not on-demand ones. And for a service
+that does run its own ACME client behind a route: `https_redirect` leaves
+`/.well-known/acme-challenge/` alone, so the authority's check over plain
+HTTP reaches it (koru's own challenges are answered before any of this).
+
 ### On-demand TLS
 
 A certificate fetched during the first handshake for a name that is not in

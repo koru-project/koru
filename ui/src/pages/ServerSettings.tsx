@@ -1,0 +1,90 @@
+import { useId, useState, type FormEvent } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { api, type ConfigView, type ServerSettings as Settings } from '../api'
+import { Field, LinesInput, Notice, errorText } from '../components/ui'
+
+const KEYS = ['block_contact', 'trusted_proxies', 'health_path', 'geoip_db', 'event_log', 'access_log'] as const
+
+function fromFile(config: ConfigView): Settings {
+  const server = (config.parsed?.server ?? {}) as Record<string, unknown>
+  const out: Settings = {}
+  for (const k of KEYS) if (server[k] !== undefined) (out as Record<string, unknown>)[k] = server[k]
+  return out
+}
+
+/** The [server] settings a reload applies, as a form. The rest stays in the file. */
+export default function ServerSettings({ config }: { config: ConfigView }) {
+  const { t } = useTranslation()
+  const client = useQueryClient()
+  const [draft, setDraft] = useState<Settings>(() => fromFile(config))
+  const [from, setFrom] = useState(config.version)
+  // The file changed (here or on disk): start again from it.
+  if (from !== config.version) {
+    setFrom(config.version)
+    setDraft(fromFile(config))
+  }
+  const ids = { contact: useId(), proxies: useId(), health: useId(), geo: useId(), events: useId(), access: useId() }
+  const save = useMutation({
+    mutationFn: () => {
+      const body: Settings = {}
+      for (const k of KEYS) {
+        const v = draft[k]
+        ;(body as Record<string, unknown>)[k] = Array.isArray(v) ? v.map((x) => x.trim()).filter(Boolean) : typeof v === 'string' ? v.trim() : null
+      }
+      return api.saveServer(body, config.version)
+    },
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['config'] })
+      void client.invalidateQueries({ queryKey: ['history'] })
+    },
+  })
+  const text = (k: 'block_contact' | 'health_path' | 'geoip_db' | 'event_log' | 'access_log') => ({
+    value: draft[k] ?? '',
+    onChange: (e: { target: { value: string } }) => setDraft({ ...draft, [k]: e.target.value }),
+  })
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    save.mutate()
+  }
+
+  return (
+    <section className="card">
+      <h2 style={{ marginBottom: 4 }}>{t('server.title')}</h2>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        {t('server.sub')}
+      </p>
+      <form onSubmit={submit} className="stack">
+        {save.isError && <Notice kind="error">{errorText(save.error)}</Notice>}
+        {save.data && <Notice kind={save.data.changed ? 'success' : 'info'}>{save.data.changed ? t('server.saved') : t('server.unchanged')}</Notice>}
+        <div className="grid-2">
+          <Field label={t('site.blockContact')} htmlFor={ids.contact} hint={t('server.contactHint')}>
+            <input id={ids.contact} type="text" autoComplete="off" placeholder="security@example.com" {...text('block_contact')} />
+          </Field>
+          <Field label={t('server.healthPath')} htmlFor={ids.health} hint={t('server.healthPathHint')}>
+            <input id={ids.health} type="text" className="mono" spellCheck={false} placeholder="/healthz" {...text('health_path')} />
+          </Field>
+          <Field label={t('server.trustedProxies')} htmlFor={ids.proxies} hint={t('server.trustedProxiesHint')}>
+            <LinesInput id={ids.proxies} value={draft.trusted_proxies ?? []} onChange={(v) => setDraft({ ...draft, trusted_proxies: v })} placeholder="10.0.0.0/8" rows={2} />
+          </Field>
+          <Field label={t('server.geoipDb')} htmlFor={ids.geo} hint={t('server.geoipDbHint')}>
+            <input id={ids.geo} type="text" className="mono" spellCheck={false} placeholder="/var/lib/koru/country.mmdb" {...text('geoip_db')} />
+          </Field>
+          <Field label={t('server.eventLog')} htmlFor={ids.events} hint={t('server.eventLogHint')}>
+            <input id={ids.events} type="text" className="mono" spellCheck={false} placeholder="/var/log/koru/events.jsonl" {...text('event_log')} />
+          </Field>
+          <Field label={t('server.accessLog')} htmlFor={ids.access} hint={t('server.accessLogHint')}>
+            <input id={ids.access} type="text" className="mono" spellCheck={false} placeholder="/var/log/koru/access.jsonl" {...text('access_log')} />
+          </Field>
+        </div>
+        {config.writable && (
+          <div>
+            <button className="btn primary" type="submit" disabled={save.isPending}>
+              {t('common.save')}
+            </button>
+          </div>
+        )}
+      </form>
+    </section>
+  )
+}

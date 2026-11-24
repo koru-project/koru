@@ -83,6 +83,12 @@ check  "status: upstream health"         '"upstream_health":[{"upstream":"http:/
 version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 check  "stream checked like the file"    'needs server.listen_https' "$(post POST /config/streams "{\"version\":\"$version\",\"stream\":{\"hosts\":[\"turn.test\"],\"upstream\":\"127.0.0.1:3478\"}}")"
 check  "… and not written"               '0' "$(grep -c turn.test "$work/koru.toml")"
+version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+check  "server settings saved"           '"changed":true' "$(post PUT /config/server "{\"version\":\"$version\",\"server\":{\"block_contact\":\"ops@example.com\",\"health_path\":\"/healthz\"}}")"
+check  "… written to [server]"           'block_contact = "ops@example.com"' "$(cat "$work/koru.toml")"
+check  "… and applied"                   '"status":"ok"' "$(curl -s -H 'Host: app.test' http://127.0.0.1:18181/healthz)"
+version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+check  "listeners stay in the file"      'edit the file' "$(post PUT /config/server "{\"version\":\"$version\",\"server\":{\"listen_http\":[\"0.0.0.0:80\"]}}")"
 check  "password hash for basic auth"    '"hash":"$argon2id$' "$(post POST /config/hash-password '{"password":"correct-horse"}')"
 check  "empty password refused"          'must be 1 to 1024' "$(post POST /config/hash-password '{"password":""}')"
 version=$(curl -s -b "$jar" "$api/config" | json '["version"]')

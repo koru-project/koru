@@ -350,6 +350,16 @@ export interface StreamConfig {
   connect_timeout_secs?: number
 }
 
+/** The [server] settings the interface edits. */
+export interface ServerSettings {
+  block_contact?: string | null
+  trusted_proxies?: string[] | null
+  health_path?: string | null
+  geoip_db?: string | null
+  event_log?: string | null
+  access_log?: string | null
+}
+
 export interface ConfigView {
   path: string
   text: string
@@ -429,6 +439,7 @@ export const api = {
   reload: () => call<Reload>('POST', '/config/reload'),
   addSite: (site: SiteConfig, version: string, note?: string) => call<Saved>('POST', '/config/sites', { site, version, note }),
   saveSite: (index: number, site: SiteConfig, version: string, note?: string) => call<Saved>('PUT', `/config/sites/${index}`, { site, version, note }),
+  saveServer: (server: ServerSettings, version: string) => call<Saved>('PUT', '/config/server', { server, version }),
   addStream: (stream: StreamConfig, version: string) => call<Saved>('POST', '/config/streams', { stream, version }),
   saveStream: (index: number, stream: StreamConfig, version: string) => call<Saved>('PUT', `/config/streams/${index}`, { stream, version }),
   removeStream: (index: number, version: string) => call<Saved>('DELETE', `/config/streams/${index}${query({ version })}`),

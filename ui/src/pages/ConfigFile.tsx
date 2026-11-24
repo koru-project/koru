@@ -5,6 +5,7 @@ import { CheckCircle2, History, RotateCcw, Save, Upload } from 'lucide-react'
 import { ApiError, api } from '../api'
 import { Dialog, Empty, Notice, errorText } from '../components/ui'
 import { dateTime } from '../format'
+import ServerSettings from './ServerSettings'
 
 export default function ConfigFile() {
   const { t } = useTranslation()
@@ -17,13 +18,17 @@ export default function ConfigFile() {
   const [note, setNote] = useState('')
   const [viewing, setViewing] = useState<number | null>(null)
 
-  // Start from the file; keep the user's edits across background refetches.
+  // The text as it was loaded, to tell the user's edits from a newer file.
+  const [loaded, setLoaded] = useState<string | null>(null)
+  // Start from the file. When it changes (a form on this page, another
+  // admin, a hand edit) follow it, unless the user has edits of their own.
   useEffect(() => {
-    if (config.data && text === null) {
+    if (config.data && (text === null || (text === loaded && base !== config.data.version))) {
       setText(config.data.text)
+      setLoaded(config.data.text)
       setBase(config.data.version)
     }
-  }, [config.data, text])
+  }, [config.data, text, loaded, base])
 
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ['config'] })
@@ -35,6 +40,7 @@ export default function ConfigFile() {
     mutationFn: () => api.saveConfig(text ?? '', base ?? '', note || undefined),
     onSuccess: (s) => {
       setBase(s.version)
+      setLoaded(text)
       setNote('')
       refresh()
     },
@@ -66,6 +72,7 @@ export default function ConfigFile() {
       </div>
 
       {!config.data.writable && <Notice kind="warning">{t('config.readOnly')}</Notice>}
+      <ServerSettings config={config.data} />
       {reload.data && (
         <Notice kind={reload.data.ok ? 'success' : 'error'}>
           <p>{reload.data.message}</p>
@@ -82,6 +89,7 @@ export default function ConfigFile() {
             className="btn small"
             onClick={() => {
               setText(config.data.text)
+              setLoaded(config.data.text)
               setBase(config.data.version)
               save.reset()
             }}

@@ -812,6 +812,21 @@ async fn stream_delete(State(s): State<S>, Authed(user): Authed, client: Client,
     apply(&s, &user, client, &q.version, format!("remove stream #{}", index + 1), move |t| configedit::remove_entry(t, configedit::List::Stream, index)).await
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct ServerWrite {
+    pub version: String,
+    /// Any of block_contact, trusted_proxies, health_path, geoip_db,
+    /// event_log, access_log; null or empty removes one.
+    #[schema(value_type = Object)]
+    pub server: Value,
+}
+
+#[utoipa::path(put, path = "/api/v1/config/server", tag = "config", request_body = ServerWrite, responses((status = 200, body = Saved), (status = 409, body = ErrorBody), (status = 422, body = ErrorBody)))]
+async fn server_put(State(s): State<S>, Authed(user): Authed, client: Client, Json(body): Json<ServerWrite>) -> ApiResult<Saved> {
+    let server = body.server;
+    apply(&s, &user, client, &body.version, "edit server settings".into(), move |t| configedit::set_server(t, &server)).await
+}
+
 #[utoipa::path(get, path = "/api/v1/config/history", tag = "config", responses((status = 200, body = Vec<db::HistoryEntry>)))]
 async fn history(State(s): State<S>, _: Authed) -> ApiResult<Vec<db::HistoryEntry>> {
     db(&s, |c| db::list_history(c)).await.map(Json)
@@ -937,7 +952,7 @@ async fn hash_password(_: Authed, Json(body): Json<HashRequest>) -> ApiResult<Ha
     info(title = "koru admin API", description = "Manage a running koru: status, events and the configuration file."),
     paths(
         auth_state, login, logout, change_password, status, traffic, requests, events, event, event_stats, detectors,
-        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, stream_add, stream_put, stream_delete, hash_password, history, history_entry, users, user_add, user_password, user_delete, audit,
+        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, stream_add, stream_put, stream_delete, server_put, hash_password, history, history_entry, users, user_add, user_password, user_delete, audit,
         crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke, crate::ca::delete
     ),
     tags(
@@ -1020,6 +1035,7 @@ pub fn router(state: S) -> Router {
         .route("/config/reload", post(config_reload))
         .route("/config/sites", post(site_add))
         .route("/config/sites/{index}", put(site_put).delete(site_delete))
+        .route("/config/server", put(server_put))
         .route("/config/streams", post(stream_add))
         .route("/config/streams/{index}", put(stream_put).delete(stream_delete))
         .route("/config/history", get(history))

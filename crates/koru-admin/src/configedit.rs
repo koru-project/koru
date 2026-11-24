@@ -283,6 +283,46 @@ pub fn remove_entry(text: &str, list: List, index: usize) -> Result<String> {
     Ok(doc.to_string())
 }
 
+/// The `[server]` settings the interface edits: those a reload applies.
+/// Listeners, threads and ACME stay in the file.
+pub const SERVER_KEYS: &[&str] = &["block_contact", "trusted_proxies", "health_path", "geoip_db", "event_log", "access_log"];
+
+/// Set (or, with null or "" or [], remove) some of `[server]`'s settings,
+/// leaving the rest of the section as it is.
+pub fn set_server(text: &str, settings: &Value) -> Result<String> {
+    let new = settings.as_object().ok_or_else(|| "the server settings must be an object".to_string())?;
+    if let Some(k) = new.keys().find(|k| !SERVER_KEYS.contains(&k.as_str())) {
+        return Err(format!("{k} cannot be changed here; edit the file"));
+    }
+    let mut doc = parse_doc(text)?;
+    if !doc.contains_key("server") {
+        doc.insert("server", Item::Table(Table::new()));
+    }
+    let t = doc["server"].as_table_mut().ok_or_else(|| "[server] must be a section to be edited here".to_string())?;
+    for k in SERVER_KEYS {
+        let Some(v) = new.get(*k) else { continue };
+        let empty = match v {
+            Value::Null => true,
+            Value::String(s) => s.trim().is_empty(),
+            Value::Array(a) => a.is_empty(),
+            _ => false,
+        };
+        if empty {
+            t.remove(k);
+            continue;
+        }
+        let mut fresh = Item::Value(value(v)?);
+        if let (Some(Item::Value(before)), Item::Value(after)) = (t.get(k), &mut fresh) {
+            if before.to_string().trim() == after.to_string().trim() {
+                continue;
+            }
+            *after.decor_mut() = before.decor().clone();
+        }
+        t.insert(k, fresh);
+    }
+    Ok(doc.to_string())
+}
+
 pub fn replace_site(text: &str, index: usize, site: &Value) -> Result<String> {
     replace_entry(text, List::Site, index, site)
 }
@@ -376,6 +416,18 @@ upstreams = ["http://127.0.0.1:4000"]
         let removed = remove_entry(&edited, List::Stream, 0).unwrap();
         assert!(!removed.contains("turn.a.example"));
         assert!(remove_entry(&removed, List::Stream, 0).unwrap_err().contains("no stream #0"));
+    }
+
+    #[test]
+    fn server_settings() {
+        let out = set_server(FILE, &json!({"block_contact": "security@a.example", "trusted_proxies": ["10.0.0.1"]})).unwrap();
+        assert!(out.contains("listen_http = [\"127.0.0.1:8080\"]   # where we listen"), "the rest of [server] is kept: {out}");
+        assert!(out.contains("block_contact = \"security@a.example\""), "{out}");
+        validate(&out).unwrap();
+        let cleared = set_server(&out, &json!({"block_contact": "", "trusted_proxies": []})).unwrap();
+        assert!(!cleared.contains("block_contact") && !cleared.contains("trusted_proxies"), "{cleared}");
+        assert!(set_server(FILE, &json!({"listen_http": ["0.0.0.0:80"]})).unwrap_err().contains("edit the file"));
+        assert_eq!(set_server(FILE, &json!({})).unwrap(), FILE, "nothing asked, nothing changed");
     }
 
     #[test]

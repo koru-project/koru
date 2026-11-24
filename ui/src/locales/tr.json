@@ -533,5 +533,22 @@
     "editTitle": "Doğrudan aktarımı düzenle",
     "remove": "{{name}} için doğrudan aktarımı kaldır",
     "removeBody": "Bu adlar için bağlantılar yeniden sitelere gider (ya da hiçbir site bu adları taşımıyorsa reddedilir)."
+  },
+  "server": {
+    "title": "Sunucu",
+    "sub": "Tüm siteler için ayarlar; hemen uygulanır. Dinleyiciler, iş parçacıkları ve sertifikalar aşağıdaki dosyada değiştirilir.",
+    "saved": "Kaydedildi ve uygulandı.",
+    "unchanged": "Değişen bir şey yok.",
+    "contactHint": "Engellenen bir tarayıcının gördüğü sayfada, olay kimliğinin yanında gösterilir. Bir sitenin kendisine ait olabilir.",
+    "healthPath": "Sağlık denetimi yolu",
+    "healthPathHint": "Yük dengeleyiciler ve dağıtım betikleri için her ana makine adında 200 döner. Boşsa kapalı.",
+    "trustedProxies": "Güvenilen vekil sunucular",
+    "trustedProxiesHint": "Her satıra bir adres ya da aralık. Bunların X-Forwarded-For başlığına inanılır; diğerlerininki yok sayılır.",
+    "geoipDb": "Ülke veritabanı",
+    "geoipDbHint": "MaxMind biçiminde bir .mmdb dosyası (GeoLite2-Country ya da DB-IP Lite). Boşsa ülke bilgisi yok.",
+    "eventLog": "Olay günlüğü",
+    "eventLogHint": "Her saldırı ve ret, her biri bir JSON satırı. Boşsa standart hata çıkışı.",
+    "accessLog": "Erişim günlüğü",
+    "accessLogHint": "Her istek, her biri bir JSON satırı. Boşsa kapalı."
   }
 }

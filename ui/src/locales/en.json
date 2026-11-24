@@ -533,5 +533,22 @@
     "editTitle": "Edit pass-through",
     "remove": "Remove pass-through for {{name}}",
     "removeBody": "Connections for these names will go to the sites again (or be refused if no site has them)."
+  },
+  "server": {
+    "title": "Server",
+    "sub": "Settings for every site, applied at once. Listeners, threads and certificates are changed in the file below.",
+    "saved": "Saved and applied.",
+    "unchanged": "Nothing changed.",
+    "contactHint": "Shown on the page a blocked browser gets, beside its event ID. A site can have its own.",
+    "healthPath": "Health check path",
+    "healthPathHint": "Answers 200 on every host, for load balancers and deploy scripts. Empty: off.",
+    "trustedProxies": "Trusted proxies",
+    "trustedProxiesHint": "One address or range per line. Their X-Forwarded-For is believed; everyone else's is ignored.",
+    "geoipDb": "Country database",
+    "geoipDbHint": "A MaxMind-format .mmdb file (GeoLite2-Country or DB-IP Lite). Empty: no countries.",
+    "eventLog": "Event log",
+    "eventLogHint": "Every attack and refusal, one JSON line each. Empty: standard error.",
+    "accessLog": "Access log",
+    "accessLogHint": "Every request, one JSON line each. Empty: off."
   }
 }

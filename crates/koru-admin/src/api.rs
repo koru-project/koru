@@ -436,6 +436,7 @@ async fn status(State(s): State<S>, _: Authed) -> ApiResult<Status> {
                         mode: site.get("mode").and_then(Value::as_str).unwrap_or("detect").to_string(),
                         tls: match site.get("tls") {
                             None => "none",
+                            Some(Value::String(m)) if m == "on-demand" => "on-demand",
                             Some(Value::String(_)) => "acme",
                             Some(_) => "files",
                         }
@@ -584,6 +585,13 @@ async fn events(State(s): State<S>, _: Authed, Query(q): Query<db::EventQuery>) 
 #[utoipa::path(get, path = "/api/v1/events/{id}", tag = "events", params(("id" = String, Path)), responses((status = 200, body = db::Event), (status = 404, body = ErrorBody)))]
 async fn event(State(s): State<S>, _: Authed, Path(id): Path<String>) -> ApiResult<db::Event> {
     db(&s, move |c| db::get_event(c, &id)).await?.map(Json).ok_or_else(|| err(StatusCode::NOT_FOUND, "no such event"))
+}
+
+/// On-demand TLS, when configured: the certificates and the headroom left
+/// under the issuance limits.
+#[utoipa::path(get, path = "/api/v1/tls/on-demand", tag = "tls", responses((status = 200, body = Object, description = "null when on-demand TLS is not configured")))]
+async fn on_demand(State(s): State<S>, _: Authed) -> Json<Option<koru_proxy::ondemand::Snapshot>> {
+    Json(s.handles.on_demand.as_ref().map(|od| od.snapshot()))
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -953,7 +961,7 @@ async fn hash_password(_: Authed, Json(body): Json<HashRequest>) -> ApiResult<Ha
     paths(
         auth_state, login, logout, change_password, status, traffic, requests, events, event, event_stats, detectors,
         config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, stream_add, stream_put, stream_delete, server_put, hash_password, history, history_entry, users, user_add, user_password, user_delete, audit,
-        crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke, crate::ca::delete
+        crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke, crate::ca::delete, on_demand
     ),
     tags(
         (name = "auth", description = "Sessions. Mutating requests need the header `X-Koru: 1`."),
@@ -1021,6 +1029,7 @@ pub fn router(state: S) -> Router {
         .route("/auth/logout", post(logout))
         .route("/auth/password", post(change_password))
         .route("/status", get(status))
+        .route("/tls/on-demand", get(on_demand))
         .route("/traffic", get(traffic))
         .route("/events", get(events))
         .route("/events/stats", get(event_stats))

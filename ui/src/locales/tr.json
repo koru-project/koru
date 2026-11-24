@@ -183,7 +183,8 @@
     "noneFiltered": "Eşleşen site yok.",
     "target": "Hedef",
     "edit": "Düzenle",
-    "view": "Görüntüle"
+    "view": "Görüntüle",
+    "tlsOnDemand": "İstek üzerine"
   },
   "site": {
     "newTitle": "Yeni site",
@@ -365,7 +366,8 @@
     "inspection": "Denetim",
     "inspectionSub": "Güvenlik duvarının istekleri nasıl değerlendirdiği. Kipin kendisi Genel sekmesindedir.",
     "signIn": "Oturum açma",
-    "signInSub": "Herhangi bir şey sunulmadan önce kişinin kim olduğunu sor."
+    "signInSub": "Herhangi bir şey sunulmadan önce kişinin kim olduğunu sor.",
+    "onDemandHint": "Her ad ilk istendiğinde, [server.acme.on_demand] içindeki sorgu adresi izin verirse onun için bir sertifika alınır. Kullanıcılarınızın bu sunucuya yönlendirdiği adlar içindir; onları yakalamak için hosts = [\"*\"] kullanın."
   },
   "config": {
     "title": "Yapılandırma dosyası",
@@ -552,5 +554,22 @@
     "accessLogHint": "Her istek, her biri bir JSON satırı. Boşsa kapalı.",
     "balancers": "Yük dengeleyiciler (PROXY protokolü)",
     "balancersHint": "Her satıra bir adres ya da aralık. Bağlantıları gerçek istemciyi bildiren bir PROXY protokolü başlığıyla başlamalıdır. Başkalarınınki okunmaz."
+  },
+  "onDemand": {
+    "title": "İstek üzerine sertifikalar",
+    "sub": "Adlar istendikçe, sorgu adresi izin verdiğinde alınır. Yalnızca izin sürdükçe yenilenir.",
+    "none": "Henüz istek üzerine sertifika yok.",
+    "name": "Ad",
+    "expires": "Bitiş",
+    "ask": "Son sorgu",
+    "allowed": "izin verildi",
+    "refused": "reddedildi",
+    "problem": "Sorun",
+    "retry": "yeniden deneme {{when}}",
+    "certs": "Sertifikalar",
+    "orders1h": "Bu saatteki siparişler",
+    "orders3h": "3 saatteki siparişler (CA sınırı)",
+    "failures": "Bir ad için bu saatteki en çok başarısız doğrulama (CA sınırı)",
+    "near": "Bir sınıra yakın: yeni sertifikalar bir süre reddedilebilir."
   }
 }

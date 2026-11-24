@@ -571,17 +571,23 @@ Tested end to end by `scripts/proxy-test.sh`, `scripts/static-test.sh`,
 `scripts/gate-test.sh`, `scripts/privacy-test.sh` and
 `scripts/stream-test.sh`.
 
-Not yet: other load-balancing policies, metrics, on-demand TLS (designed
-below), FastCGI (as needed). Caching, TCP/UDP proxying and HTTP/3
-are out of scope for now.
+Not yet: other load-balancing policies, metrics, FastCGI (as needed).
+Caching, TCP/UDP proxying and HTTP/3 are out of scope for now.
 
-### On-demand TLS (designed, not built)
+### On-demand TLS
 
 A certificate fetched during the first handshake for a name that is not in
 the configuration: for services whose users point their own domains at
-them. Agreed with Kutup (November 2026); to be built after the licence
-decision and the first publish. Kutup does not need it yet: none of its
-names are on customers' domains (no MTA-STS, WKD, BIMI or autoconfig there).
+them. Designed with Kutup (November 2026) and built as designed, except as
+noted at the end. Kutup does not need it yet: none of its names are on
+customers' domains (no MTA-STS, WKD, BIMI or autoconfig there).
+
+Code: `ondemand.rs` (names, asking, limits, single-flight orders, the memory
+cache, renewal), `acme::OnDemandIssuer` and `acme::AlpnChallenges` (the
+orders and the TLS-ALPN-01 certificates), `stream::Router` (the work before
+the handshake), `tls::SniResolver` (the lookup during it). Tested by unit
+tests in `ondemand.rs` and end to end by `scripts/ondemand-test.sh`
+against Pebble.
 
 Configuration:
 
@@ -655,7 +661,7 @@ upstreams = ["http://app:3000"]
 - **Host must equal the server name** on on-demand sites, else 421
   Misdirected Request (as client-certificate sites already do): one
   customer's connection cannot be used for another customer's name.
-- **Notifications (optional, low priority).** If `notify` is set, a POST of
+- **Notifications (not built yet; optional, low priority).** If `notify` is set, a POST of
   `{name, event: issued|renewed|dropped|failed, not_after}`, signed with an
   HMAC from `notify_secret_file`, fire-and-forget with a short timeout and
   a few retries, never holding up an issuance. Lets the backend show
@@ -671,6 +677,32 @@ upstreams = ["http://app:3000"]
   random names (ask within its limits, nothing issued, memory bounded); a
   name removed from ask (not renewed); Host different from the server name
   (421).
+
+As built:
+
+- **Concurrent first handshakes share one ask as well as one order.** Found
+  by the end-to-end test: fifty handshakes for a new name from one client
+  each went to ask, and the client's ask limit refused most of them.
+- **Limits** (constants in `ondemand.rs`): 8 ask calls at once, 10 a
+  minute per client address and 120 in all; 10,000 remembered answers; 512
+  certificates in memory. An ask that fails (no answer, a connection error)
+  counts as a refusal for 30 seconds only, so a short outage of the backend
+  does not lock names out for `refusal_cache_secs`.
+- **The TLS-ALPN-01 challenge** is answered by `stream::Router` itself:
+  when a hello offers `acme-tls/1` (only a CA's validator does), it gets a
+  TLS setup of its own with only that protocol and the challenge
+  certificate, and is closed after the handshake. Pingora's acceptor and
+  its ALPN list are untouched, so its client-certificate callback stays.
+- **Events** go to the event log, and so to the admin's Events page, as
+  `tls-issued`, `tls-renewed`, `tls-refused`, `tls-failed`,
+  `tls-rate-limited` and `tls-dropped`. Ask answers are not logged.
+- **The admin** lists on-demand certificates (name, expiry, last ask,
+  last error, retry time) and the headroom on `issue_per_hour`, the CA's
+  300 orders per 3 hours and its 5 failed validations per name per hour,
+  with a warning near a limit; the site editor offers `tls = "on-demand"`.
+- **Not built yet**: notifications; ACME Renewal Information (instant-acme
+  0.8.5 has `renewal_info`; renewal uses the lifetime rule meanwhile); a
+  per-name lock for several instances sharing storage; a second CA.
 
 ## Builds and containers
 

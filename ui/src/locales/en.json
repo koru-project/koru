@@ -183,7 +183,8 @@
     "noneFiltered": "No site matches.",
     "target": "Goes to",
     "edit": "Edit",
-    "view": "View"
+    "view": "View",
+    "tlsOnDemand": "On demand"
   },
   "site": {
     "newTitle": "New site",
@@ -365,7 +366,8 @@
     "inspection": "Inspection",
     "inspectionSub": "How the firewall judges requests. The mode itself is on the General tab.",
     "signIn": "Sign-in",
-    "signInSub": "Ask who someone is before anything is served."
+    "signInSub": "Ask who someone is before anything is served.",
+    "onDemandHint": "A certificate is fetched for each name the first time it is asked for, if the ask URL in [server.acme.on_demand] allows it. For names your users point at this server; use hosts = [\"*\"] to catch them."
   },
   "config": {
     "title": "Configuration file",
@@ -552,5 +554,22 @@
     "accessLogHint": "Every request, one JSON line each. Empty: off.",
     "balancers": "Load balancers (PROXY protocol)",
     "balancersHint": "One address or range per line. Their connections must start with a PROXY protocol header, which names the real client. Nobody else's is read."
+  },
+  "onDemand": {
+    "title": "On-demand certificates",
+    "sub": "Fetched for names as they are asked for, when the ask URL allows them. Renewed only while it still does.",
+    "none": "No on-demand certificates yet.",
+    "name": "Name",
+    "expires": "Expires",
+    "ask": "Last ask",
+    "allowed": "allowed",
+    "refused": "refused",
+    "problem": "Problem",
+    "retry": "retry {{when}}",
+    "certs": "Certificates",
+    "orders1h": "Orders this hour",
+    "orders3h": "Orders in 3 hours (CA limit)",
+    "failures": "Most failed validations for one name this hour (CA limit)",
+    "near": "Close to a limit: new certificates may be refused for a while."
   }
 }

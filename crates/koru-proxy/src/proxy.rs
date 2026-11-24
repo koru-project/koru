@@ -30,6 +30,8 @@ pub struct Runtime {
     pub trusted_proxies: IpSet,
     /// Load balancers whose connections start with a PROXY protocol header.
     pub proxy_protocol_from: IpSet,
+    /// Whether any site has `tls = "on-demand"`.
+    pub on_demand_sites: bool,
     pub engine: Engine,
     pub events: EventSink,
     /// The path that answers "koru is up".
@@ -53,7 +55,8 @@ impl Runtime {
         };
         let access = config.access_log.as_deref().map(EventSink::open).transpose()?;
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, engine: Engine::new(), events, health_path: config.health_path, access, geoip: config.geoip, streams: config.streams, telemetry, counters })
+        let on_demand_sites = config.sites.iter().any(|s| s.on_demand_tls);
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, engine: Engine::new(), events, health_path: config.health_path, access, geoip: config.geoip, streams: config.streams, telemetry, counters })
     }
 
     /// The country of an address, when a GeoIP database is configured.
@@ -508,6 +511,14 @@ impl KoruProxy {
             site.response_headers.apply_response(&mut resp)?;
             session.write_response_header(Box::new(resp), true).await?;
             return Ok(true);
+        }
+        // On-demand certificates cover one customer's name each: a connection
+        // opened for one name must not carry requests for another.
+        if site.on_demand_tls
+            && let Some(opened_for) = tls_client(session).and_then(|t| t.server_name.as_deref()).map(crate::config::normalize_host)
+            && request_host(session).map(crate::config::normalize_host).as_deref() != Some(opened_for.as_str())
+        {
+            return refuse(session, &rt, &site, client, 421, "host differs from the TLS server name", None).await;
         }
         // Client certificates: checked against this site's own authority.
         if let Some(ca) = &site.client_ca {

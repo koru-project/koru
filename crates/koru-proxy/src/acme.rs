@@ -46,6 +46,8 @@ pub struct AcmeSettings {
     pub root_cert: Option<String>,
     /// Prove control of names through DNS instead of over HTTP.
     pub dns: Option<crate::dns01::DnsSettings>,
+    /// Certificates for names not in the configuration (`tls = "on-demand"`).
+    pub on_demand: Option<crate::ondemand::OnDemandSettings>,
 }
 
 impl AcmeSettings {
@@ -102,7 +104,7 @@ pub fn due_for_renewal(left: i64, lifetime: i64) -> bool {
 }
 
 /// Write a file so that readers never see half of it, readable by us only.
-fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
@@ -130,27 +132,38 @@ pub struct AcmeManager {
 
 impl AcmeManager {
     async fn account(&self) -> Result<Account, String> {
-        let builder = || match &self.settings.root_cert {
+        account(&self.settings).await
+    }
+}
+
+/// The ACME account for these settings: restored from its file, or created
+/// (and saved) on first use.
+pub async fn account(settings: &AcmeSettings) -> Result<Account, String> {
+    {
+        let builder = || match &settings.root_cert {
             Some(root) => Account::builder_with_root(root),
             None => Account::builder(),
         };
-        let file = self.settings.account_file();
+        let file = settings.account_file();
         if let Ok(text) = std::fs::read_to_string(&file) {
             let credentials: AccountCredentials = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
             return builder().map_err(|e| e.to_string())?.from_credentials(credentials).await.map_err(|e| format!("restoring the ACME account: {e}"));
         }
-        let contact: Vec<String> = self.settings.email.iter().map(|e| format!("mailto:{e}")).collect();
+        let contact: Vec<String> = settings.email.iter().map(|e| format!("mailto:{e}")).collect();
         let contact: Vec<&str> = contact.iter().map(String::as_str).collect();
         let (account, credentials) = builder()
             .map_err(|e| e.to_string())?
-            .create(&NewAccount { contact: &contact, terms_of_service_agreed: true, only_return_existing: false }, self.settings.directory.clone(), None)
+            .create(&NewAccount { contact: &contact, terms_of_service_agreed: true, only_return_existing: false }, settings.directory.clone(), None)
             .await
             .map_err(|e| format!("creating the ACME account: {e}"))?;
         let json = serde_json::to_vec_pretty(&credentials).map_err(|e| e.to_string())?;
         write_private(&file, &json).map_err(|e| format!("{}: {e}", file.display()))?;
-        log::info!("acme: created an account at {}", self.settings.directory);
+        log::info!("acme: created an account at {}", settings.directory);
         Ok(account)
     }
+}
+
+impl AcmeManager {
 
     /// Order, validate and store one certificate.
     async fn issue(&self, account: &Account, site: &TlsFiles) -> Result<(), String> {
@@ -259,6 +272,133 @@ impl AcmeManager {
     }
 }
 
+/// The ALPN protocol of the TLS-ALPN-01 challenge (RFC 8737).
+pub const ACME_TLS_ALPN: &[u8] = b"acme-tls/1";
+
+/// TLS-ALPN-01 challenge certificates being served right now, by name.
+/// `stream::Router` answers a hello that offers `acme-tls/1` with one of
+/// these, on a TLS setup of its own, and closes.
+#[derive(Default)]
+pub struct AlpnChallenges(Mutex<HashMap<String, Arc<pingora::tls::sign::CertifiedKey>>>);
+
+impl AlpnChallenges {
+    pub fn get(&self, name: &str) -> Option<Arc<pingora::tls::sign::CertifiedKey>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name).cloned()
+    }
+
+    /// The self-signed certificate for `name` carrying the acmeIdentifier
+    /// extension with the key authorization's digest.
+    fn insert(&self, name: &str, digest: &[u8]) -> Result<(), String> {
+        use pingora::tls::{CertificateDer, CryptoProvider, PrivateKeyDer};
+        let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+        let mut params = rcgen::CertificateParams::new(vec![name.to_string()]).map_err(|e| e.to_string())?;
+        params.custom_extensions = vec![rcgen::CustomExtension::new_acme_identifier(digest)];
+        let cert = params.self_signed(&key).map_err(|e| e.to_string())?;
+        pingora::tls::install_default_crypto_provider();
+        let provider = CryptoProvider::get_default().ok_or("no TLS crypto provider is installed")?;
+        let signing = provider.key_provider.load_private_key(PrivateKeyDer::Pkcs8(key.serialize_der().into())).map_err(|e| e.to_string())?;
+        let certified = pingora::tls::sign::CertifiedKey::new(vec![CertificateDer::from(cert.der().to_vec())], signing);
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_string(), Arc::new(certified));
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name);
+    }
+}
+
+/// Orders single-name certificates for on-demand TLS: TLS-ALPN-01 or
+/// HTTP-01, in the order asked, each where koru listens for it.
+pub struct OnDemandIssuer {
+    pub settings: AcmeSettings,
+    pub http: Arc<Challenges>,
+    pub alpn: Arc<AlpnChallenges>,
+    /// Whether koru listens for plain HTTP (HTTP-01) and HTTPS (TLS-ALPN-01).
+    pub http_listening: bool,
+    pub https_listening: bool,
+    pub account: tokio::sync::Mutex<Option<Account>>,
+}
+
+impl OnDemandIssuer {
+    async fn order(&self, account: &Account, name: &str, kind: crate::ondemand::Challenge) -> Result<(String, String), String> {
+        use crate::ondemand::Challenge;
+        let identifiers = [Identifier::Dns(name.to_string())];
+        let mut order = account.new_order(&NewOrder::new(&identifiers)).await.map_err(|e| format!("new order: {e}"))?;
+        let mut token = None;
+        let outcome = async {
+            let mut authorizations = order.authorizations();
+            while let Some(result) = authorizations.next().await {
+                let mut authz = result.map_err(|e| format!("authorization: {e}"))?;
+                match authz.status {
+                    AuthorizationStatus::Pending => {}
+                    AuthorizationStatus::Valid => continue,
+                    other => return Err(format!("authorization is {other:?}")),
+                }
+                let wanted = match kind {
+                    Challenge::TlsAlpn01 => ChallengeType::TlsAlpn01,
+                    Challenge::Http01 => ChallengeType::Http01,
+                };
+                let mut challenge = authz.challenge(wanted.clone()).ok_or_else(|| format!("the authority offered no {wanted:?} challenge"))?;
+                match kind {
+                    Challenge::TlsAlpn01 => self.alpn.insert(name, challenge.key_authorization().digest().as_ref())?,
+                    Challenge::Http01 => {
+                        self.http.insert(challenge.token.clone(), challenge.key_authorization().as_str().to_string());
+                        token = Some(challenge.token.clone());
+                    }
+                }
+                challenge.set_ready().await.map_err(|e| format!("challenge: {e}"))?;
+            }
+            let retries = RetryPolicy::new().timeout(Duration::from_secs(60));
+            match order.poll_ready(&retries).await.map_err(|e| format!("validation: {e}"))? {
+                OrderStatus::Ready => {}
+                other => return Err(format!("validation by {kind:?} ended with the order {other:?}")),
+            }
+            let key_pem = order.finalize().await.map_err(|e| format!("finalize: {e}"))?;
+            let chain_pem = order.poll_certificate(&retries).await.map_err(|e| format!("certificate download: {e}"))?;
+            Ok((chain_pem, key_pem))
+        }
+        .await;
+        self.alpn.remove(name);
+        if let Some(t) = token {
+            self.http.remove(&t);
+        }
+        outcome
+    }
+}
+
+#[async_trait]
+impl crate::ondemand::Issue for OnDemandIssuer {
+    async fn issue(&self, name: &str, challenges: &[crate::ondemand::Challenge]) -> Result<(String, String), String> {
+        use crate::ondemand::Challenge;
+        let account = {
+            let mut cached = self.account.lock().await;
+            match cached.as_ref() {
+                Some(a) => a.clone(),
+                None => {
+                    let a = account(&self.settings).await?;
+                    *cached = Some(a.clone());
+                    a
+                }
+            }
+        };
+        let usable: Vec<Challenge> = challenges.iter().copied().filter(|c| match c {
+            Challenge::TlsAlpn01 => self.https_listening,
+            Challenge::Http01 => self.http_listening,
+        }).collect();
+        if usable.is_empty() {
+            return Err("no challenge koru can answer: TLS-ALPN-01 needs listen_https, HTTP-01 listen_http".into());
+        }
+        let mut errors = Vec::new();
+        for kind in usable {
+            match self.order(&account, name, kind).await {
+                Ok(pem) => return Ok(pem),
+                Err(e) => errors.push(e),
+            }
+        }
+        Err(errors.join("; then "))
+    }
+}
+
 #[async_trait]
 impl BackgroundService for AcmeManager {
     async fn start(&self, mut shutdown: ShutdownWatch) {
@@ -285,7 +425,7 @@ mod tests {
 
     #[test]
     fn file_names_are_safe() {
-        let s = AcmeSettings { dir: "/var/lib/koru/acme".into(), email: None, directory: LETS_ENCRYPT.into(), root_cert: None, dns: None };
+        let s = AcmeSettings { dir: "/var/lib/koru/acme".into(), email: None, directory: LETS_ENCRYPT.into(), root_cert: None, dns: None, on_demand: None };
         assert_eq!(s.files_for("*.home.example.com").0, "/var/lib/koru/acme/certs/_.home.example.com.crt");
         assert_eq!(s.files_for("Example.com"), ("/var/lib/koru/acme/certs/example.com.crt".into(), "/var/lib/koru/acme/certs/example.com.key".into()));
         assert_eq!(s.files_for("../../etc/x").0, "/var/lib/koru/acme/certs/.._.._etc_x.crt");

@@ -263,6 +263,80 @@ struct RawAcme {
     /// Certificates not tied to one site, such as a wildcard many sites share.
     #[serde(default)]
     certificate: Vec<RawAcmeCertificate>,
+    on_demand: Option<RawOnDemand>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOnDemand {
+    ask: String,
+    #[serde(default = "default_ask_timeout")]
+    ask_timeout_secs: u64,
+    #[serde(default)]
+    allowed_suffixes: Vec<String>,
+    #[serde(default = "default_max_certificates")]
+    max_certificates: usize,
+    #[serde(default = "default_max_concurrent_issuance")]
+    max_concurrent_issuance: usize,
+    #[serde(default = "default_issue_per_hour")]
+    issue_per_hour: usize,
+    #[serde(default = "default_refusal_cache")]
+    refusal_cache_secs: u64,
+    #[serde(default = "default_challenges")]
+    challenges: Vec<String>,
+}
+
+fn default_ask_timeout() -> u64 {
+    3
+}
+fn default_max_certificates() -> usize {
+    1000
+}
+fn default_max_concurrent_issuance() -> usize {
+    4
+}
+fn default_issue_per_hour() -> usize {
+    20
+}
+fn default_refusal_cache() -> u64 {
+    600
+}
+fn default_challenges() -> Vec<String> {
+    vec!["tls-alpn-01".into(), "http-01".into()]
+}
+
+impl RawOnDemand {
+    fn build(self) -> Result<crate::ondemand::OnDemandSettings, String> {
+        let at = "server.acme.on_demand";
+        if !(self.ask.starts_with("http://") || self.ask.starts_with("https://")) {
+            return Err(format!("{at}.ask must be an http:// or https:// URL"));
+        }
+        if !(1..=30).contains(&self.ask_timeout_secs) {
+            return Err(format!("{at}.ask_timeout_secs must be 1 to 30"));
+        }
+        if self.max_certificates == 0 || self.max_concurrent_issuance == 0 || self.issue_per_hour == 0 || self.refusal_cache_secs == 0 {
+            return Err(format!("{at}: max_certificates, max_concurrent_issuance, issue_per_hour and refusal_cache_secs must be at least 1"));
+        }
+        let allowed_suffixes = self
+            .allowed_suffixes
+            .iter()
+            .map(|s| crate::ondemand::check_name(s.trim_start_matches('.'), &[]).map_err(|why| format!("{at}.allowed_suffixes: {s:?}: {why}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let challenges = self.challenges.iter().map(|c| crate::ondemand::Challenge::parse(c).ok_or_else(|| format!("{at}.challenges: {c:?} is not \"tls-alpn-01\" or \"http-01\""))).collect::<Result<Vec<_>, _>>()?;
+        if challenges.is_empty() {
+            return Err(format!("{at}.challenges must name at least one"));
+        }
+        Ok(crate::ondemand::OnDemandSettings {
+            ask: self.ask,
+            ask_timeout: Duration::from_secs(self.ask_timeout_secs),
+            allowed_suffixes,
+            max_certificates: self.max_certificates,
+            max_concurrent_issuance: self.max_concurrent_issuance,
+            issue_per_hour: self.issue_per_hour,
+            refusal_cache: Duration::from_secs(self.refusal_cache_secs),
+            challenges,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -482,6 +556,8 @@ pub struct Site {
     pub exclusions: Vec<Exclusion>,
     /// Answer plain-HTTP requests with a redirect to HTTPS.
     pub https_redirect: bool,
+    /// `tls = "on-demand"`: certificates fetched for names as they are asked for.
+    pub on_demand_tls: bool,
     /// Only clients with a certificate from this authority get through.
     pub client_ca: Option<Arc<ClientCa>>,
     /// User-defined rules, in the order they are checked.
@@ -776,7 +852,8 @@ impl Config {
                     Some(other) => return invalid(format!("server.acme.dns: {other:?} is not a supported provider (supported: \"cloudflare\")")),
                 };
                 acme_certificates = a.certificate;
-                Some(AcmeSettings { dir: a.dir.into(), email: a.email, directory, root_cert: a.root_cert, dns })
+                let on_demand = a.on_demand.map(RawOnDemand::build).transpose().map_err(ConfigError::Invalid)?;
+                Some(AcmeSettings { dir: a.dir.into(), email: a.email, directory, root_cert: a.root_cert, dns, on_demand })
             }
             None => None,
         };
@@ -954,7 +1031,15 @@ impl Config {
                     let (cert, key) = settings.files_for(&rs.hosts[0]);
                     tls.push(TlsFiles { hosts: rs.hosts.clone(), cert, key, acme: true });
                 }
-                Some(RawTls::Mode(other)) => return invalid(format!("site {label}: tls must be \"acme\" or {{ cert = \"…\", key = \"…\" }}, not {other:?}")),
+                Some(RawTls::Mode(mode)) if mode == "on-demand" => {
+                    if acme.as_ref().is_none_or(|a| a.on_demand.is_none()) {
+                        return invalid(format!("site {label}: tls = \"on-demand\" needs a [server.acme.on_demand] section with `ask`"));
+                    }
+                    if raw.server.listen_https.is_empty() {
+                        return invalid(format!("site {label}: tls = \"on-demand\" needs server.listen_https"));
+                    }
+                }
+                Some(RawTls::Mode(other)) => return invalid(format!("site {label}: tls must be \"acme\", \"on-demand\" or {{ cert = \"…\", key = \"…\" }}, not {other:?}")),
                 None => {}
             }
             if rs.client_ca.is_none() && !rs.client_crl.is_empty() {
@@ -1043,6 +1128,7 @@ impl Config {
                 rate_limit,
                 exclusions,
                 https_redirect: rs.https_redirect,
+                on_demand_tls: matches!(&rs.tls, Some(RawTls::Mode(m)) if m == "on-demand"),
                 client_ca,
                 rules,
             });
@@ -1086,8 +1172,8 @@ impl Config {
                 upstream_names.push(name.to_string());
             }
         }
-        if !raw.server.listen_https.is_empty() && streams.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) {
-            return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
+        if !raw.server.listen_https.is_empty() && streams.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) && !sites.iter().any(|s| s.on_demand_tls) {
+            return invalid("server.listen_https is set but no site has a `tls = { cert, key }`, \"acme\" or \"on-demand\" entry");
         }
         Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, geoip, sites, site_names, upstream_names, streams, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
@@ -1404,6 +1490,24 @@ redirect = "https://a{uri}"
 
     fn err(text: &str) -> String {
         Config::parse(text).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn on_demand_settings() {
+        let https = "[server]\nlisten_http=[\"127.0.0.1:1\"]\nlisten_https=[\"127.0.0.1:2\"]\n";
+        let site = "[[site]]\nhosts=[\"*\"]\nupstreams=[\"http://a\"]\ntls=\"on-demand\"\n";
+        assert!(err(&format!("{https}{site}")).contains("[server.acme.on_demand]"));
+        let acme = "[server.acme]\ndir=\"/tmp/x\"\n[server.acme.on_demand]\n";
+        let c = Config::parse(&format!("{https}{acme}ask=\"http://backend/ok\"\nallowed_suffixes=[\".Customers.Example\"]\n{site}")).unwrap();
+        let od = c.acme.unwrap().on_demand.unwrap();
+        assert_eq!(od.allowed_suffixes, ["customers.example"]);
+        assert_eq!(od.challenges, [crate::ondemand::Challenge::TlsAlpn01, crate::ondemand::Challenge::Http01]);
+        assert!(c.sites.lookup("anything.example").unwrap().on_demand_tls);
+        assert!(c.tls.is_empty(), "no certificate files for an on-demand site");
+        assert!(err(&format!("{https}{acme}ask=\"ftp://x\"\n{site}")).contains("ask must be"));
+        assert!(err(&format!("{https}{acme}ask=\"http://x\"\nchallenges=[\"dns-01\"]\n{site}")).contains("not \"tls-alpn-01\""));
+        assert!(err(&format!("{https}{acme}ask=\"http://x\"\nallowed_suffixes=[\"10.0.0.1\"]\n{site}")).contains("IP address"));
+        assert!(err(&format!("[server]\nlisten_http=[\"127.0.0.1:1\"]\n{acme}ask=\"http://x\"\n{site}")).contains("needs server.listen_https"));
     }
 
     #[test]

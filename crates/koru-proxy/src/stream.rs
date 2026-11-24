@@ -110,10 +110,23 @@ impl StreamRoute {
     }
 }
 
-/// The server name in a TLS ClientHello, given the whole first record.
-/// `None` for anything else: not TLS, no name, or a hello we cannot read,
-/// all of which are left to the ordinary handshake to deal with.
+/// What koru needs from a ClientHello: the server name, and the ALPN
+/// protocols offered.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Hello {
+    /// Lower-case, without a trailing dot; `None` when absent or not a
+    /// plain host name.
+    pub name: Option<String>,
+    pub alpn: Vec<Vec<u8>>,
+}
+
+/// The server name a ClientHello asks for, from its first TLS record.
 pub fn server_name(record: &[u8]) -> Option<String> {
+    parse_hello(record)?.name
+}
+
+/// The server name and ALPN list of a ClientHello, from its first TLS record.
+pub fn parse_hello(record: &[u8]) -> Option<Hello> {
     fn take<'a>(buf: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
         if buf.len() < n {
             return None;
@@ -146,30 +159,43 @@ pub fn server_name(record: &[u8]) -> Option<String> {
     take(&mut body, n)?; // cipher suites
     let n = len(&mut body, 1)?;
     take(&mut body, n)?; // compression methods
-    let n = len(&mut body, 2)?;
+    let mut out = Hello::default();
+    // No extensions at all: a hello without a name.
+    let Some(n) = len(&mut body, 2) else { return Some(out) };
     let mut extensions = take(&mut body, n)?;
     while !extensions.is_empty() {
         let kind = len(&mut extensions, 2)?;
         let n = len(&mut extensions, 2)?;
         let mut data = take(&mut extensions, n)?;
-        if kind != 0 {
-            continue;
-        }
-        // server_name: a list of (type, name); type 0 is a host name.
-        let n = len(&mut data, 2)?;
-        let mut names = take(&mut data, n)?;
-        while !names.is_empty() {
-            let kind = *take(&mut names, 1)?.first()?;
-            let n = len(&mut names, 2)?;
-            let name = take(&mut names, n)?;
-            if kind == 0 {
-                let name = std::str::from_utf8(name).ok()?.trim_end_matches('.').to_ascii_lowercase();
-                return (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')).then_some(name);
+        match kind {
+            // server_name: a list of (type, name); type 0 is a host name.
+            0 => {
+                let n = len(&mut data, 2)?;
+                let mut names = take(&mut data, n)?;
+                while !names.is_empty() {
+                    let kind = *take(&mut names, 1)?.first()?;
+                    let n = len(&mut names, 2)?;
+                    let name = take(&mut names, n)?;
+                    if kind == 0 {
+                        let name = std::str::from_utf8(name).ok()?.trim_end_matches('.').to_ascii_lowercase();
+                        out.name = (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')).then_some(name);
+                        break;
+                    }
+                }
             }
+            // application_layer_protocol_negotiation: a list of (length, name).
+            16 => {
+                let n = len(&mut data, 2)?;
+                let mut list = take(&mut data, n)?;
+                while !list.is_empty() {
+                    let n = len(&mut list, 1)?;
+                    out.alpn.push(take(&mut list, n)?.to_vec());
+                }
+            }
+            _ => {}
         }
-        return None;
     }
-    None
+    Some(out)
 }
 
 /// The PROXY protocol header announcing `client` (as seen by us on `local`).
@@ -223,6 +249,25 @@ pub struct Router {
     pub acceptor: Option<Acceptor>,
     pub runtime: SharedRuntime,
     pub resolver: Arc<Resolver>,
+    /// The certificates of the configuration, to tell which names need on-demand TLS.
+    pub certs: Option<Arc<crate::tls::SniResolver>>,
+    pub on_demand: Option<Arc<crate::ondemand::OnDemand>>,
+    /// TLS-ALPN-01 challenges being answered.
+    pub alpn: Arc<crate::acme::AlpnChallenges>,
+}
+
+/// A fatal `unrecognized_name` TLS alert: the end of a handshake for a name
+/// koru will not serve, saying nothing about what it does serve.
+const UNRECOGNIZED_NAME: [u8; 7] = [0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x70];
+
+/// Serves one certificate, whatever the hello: a TLS-ALPN-01 challenge.
+#[derive(Debug)]
+struct OneCert(Arc<pingora::tls::sign::CertifiedKey>);
+
+impl pingora::tls::ResolvesServerCert for OneCert {
+    fn resolve(&self, _hello: pingora::tls::ClientHello<'_>) -> Option<Arc<pingora::tls::sign::CertifiedKey>> {
+        Some(self.0.clone())
+    }
 }
 
 /// Record `client` as the connection's peer, so that everything after
@@ -259,6 +304,17 @@ impl Router {
         }
         let mut record = vec![0u8; 5 + n];
         l4.try_peek(&mut record).await.ok()?.then_some(record)
+    }
+
+    /// Complete a TLS-ALPN-01 handshake with the challenge certificate,
+    /// then close: the authority only looks at the certificate.
+    async fn answer_challenge(l4: pingora::protocols::l4::stream::Stream, cert: Arc<pingora::tls::sign::CertifiedKey>) {
+        let mut config = pingora::tls::ServerConfig::builder().with_no_client_auth().with_cert_resolver(Arc::new(OneCert(cert)));
+        config.alpn_protocols = vec![crate::acme::ACME_TLS_ALPN.to_vec()];
+        let acceptor = pingora::tls::TlsAcceptor::from(Arc::new(config));
+        if let Ok(Ok(mut tls)) = tokio::time::timeout(HELLO_WITHIN, acceptor.accept(l4)).await {
+            let _ = tls.shutdown().await;
+        }
     }
 
     /// Carry bytes both ways until either side is done.
@@ -347,15 +403,36 @@ impl ServerApp for Router {
         }
         let Some(acceptor) = &self.acceptor else { return None };
 
-        if !rt.streams.is_empty() {
+        let on_demand = self.on_demand.as_ref().filter(|_| rt.on_demand_sites);
+        if !rt.streams.is_empty() || on_demand.is_some() {
             match tokio::time::timeout(HELLO_WITHIN, Self::peek_hello(&mut l4)).await {
                 // Said nothing in time: not worth a handshake either.
                 Err(_) => return None,
                 Ok(record) => {
-                    if let Some(name) = record.as_deref().and_then(server_name)
-                        && let Some(route) = rt.streams.iter().find(|r| r.matches(&name))
+                    let hello = record.as_deref().and_then(parse_hello).unwrap_or_default();
+                    // A certificate authority checking a TLS-ALPN-01 challenge.
+                    if on_demand.is_some() && hello.alpn.iter().any(|p| p == crate::acme::ACME_TLS_ALPN) {
+                        if let Some(cert) = hello.name.as_deref().and_then(|n| self.alpn.get(n)) {
+                            Self::answer_challenge(*l4, cert).await;
+                        }
+                        return None;
+                    }
+                    if let Some(name) = &hello.name
+                        && let Some(route) = rt.streams.iter().find(|r| r.matches(name))
                     {
-                        self.pass_through(*l4, route, &name, client, local).await;
+                        self.pass_through(*l4, route, name, client, local).await;
+                        return None;
+                    }
+                    // A name for an on-demand site that no configured
+                    // certificate covers: make sure it has one before the
+                    // handshake, or end it.
+                    if let (Some(od), Some(name)) = (on_demand, &hello.name)
+                        && rt.sites.lookup(name).is_some_and(|s| s.on_demand_tls)
+                        && !self.certs.as_ref().is_some_and(|c| c.covers(name))
+                        && let Err(refusal) = od.prepare(name, client.map(|c| c.ip())).await
+                    {
+                        log::info!("on-demand: {name}: {refusal}");
+                        let _ = tokio::io::AsyncWriteExt::write_all(&mut *l4, &UNRECOGNIZED_NAME).await;
                         return None;
                     }
                 }
@@ -381,9 +458,21 @@ pub mod tests {
 
     /// A minimal ClientHello record asking for `name` (none when empty).
     pub fn client_hello(name: &str) -> Vec<u8> {
+        client_hello_alpn(name, &[])
+    }
+
+    /// The same, also offering these ALPN protocols.
+    pub fn client_hello_alpn(name: &str, alpn: &[&[u8]]) -> Vec<u8> {
         let mut extensions = Vec::new();
         // An unrelated extension first: supported_versions.
         extensions.extend_from_slice(&[0, 43, 0, 3, 2, 3, 4]);
+        if !alpn.is_empty() {
+            let list: Vec<u8> = alpn.iter().flat_map(|p| std::iter::once(p.len() as u8).chain(p.iter().copied())).collect();
+            extensions.extend_from_slice(&[0, 16]);
+            extensions.extend_from_slice(&((list.len() + 2) as u16).to_be_bytes());
+            extensions.extend_from_slice(&(list.len() as u16).to_be_bytes());
+            extensions.extend_from_slice(&list);
+        }
         if !name.is_empty() {
             let mut list = vec![0];
             list.extend_from_slice(&(name.len() as u16).to_be_bytes());
@@ -408,6 +497,18 @@ pub mod tests {
         record.extend_from_slice(&(hello.len() as u16).to_be_bytes());
         record.extend_from_slice(&hello);
         record
+    }
+
+    #[test]
+    fn reads_the_alpn_list() {
+        let h = parse_hello(&client_hello_alpn("a.example", &[b"h2", b"acme-tls/1"])).unwrap();
+        assert_eq!(h.name.as_deref(), Some("a.example"));
+        assert_eq!(h.alpn, [b"h2".to_vec(), b"acme-tls/1".to_vec()]);
+        assert_eq!(parse_hello(&client_hello("a.example")).unwrap().alpn, Vec::<Vec<u8>>::new());
+        let whole = client_hello_alpn("a.example", &[b"acme-tls/1"]);
+        for cut in 0..whole.len() {
+            assert!(parse_hello(&whole[..cut]).is_none_or(|h| h.alpn.is_empty()), "cut at {cut}");
+        }
     }
 
     #[test]

@@ -334,7 +334,7 @@ export default function SiteEditor() {
   const check = draft.health_check
   const excl = draft.exclude ?? []
   const setExcl = (e: Exclusion[]) => set({ exclude: e })
-  const tlsKind = draft.tls === undefined ? 'none' : draft.tls === 'acme' ? 'acme' : 'files'
+  const tlsKind = draft.tls === undefined ? 'none' : draft.tls === 'acme' || draft.tls === 'on-demand' ? draft.tls : 'files'
   const conflict = save.error instanceof ApiError && save.error.status === 409
   const title = isNew ? t('site.newTitle') : (original.hosts ?? []).join(', ')
 
@@ -703,11 +703,12 @@ export default function SiteEditor() {
                 value={tlsKind}
                 onChange={(e) => {
                   const v = e.target.value
-                  set({ tls: v === 'none' ? undefined : v === 'acme' ? 'acme' : { cert: '', key: '' } })
+                  set({ tls: v === 'none' ? undefined : v === 'acme' || v === 'on-demand' ? v : { cert: '', key: '' } })
                 }}
               >
                 <option value="none">{t('sites.tlsNone')}</option>
                 <option value="acme">{t('sites.tlsAcme')}</option>
+                <option value="on-demand">{t('sites.tlsOnDemand')}</option>
                 <option value="files">{t('sites.tlsFiles')}</option>
               </select>
             </Field>
@@ -723,6 +724,7 @@ export default function SiteEditor() {
             )}
           </div>
           {tlsKind === 'acme' && <p className="small muted">{t('site.acmeHint')}</p>}
+          {tlsKind === 'on-demand' && <p className="small muted">{t('site.onDemandHint')}</p>}
           {tlsKind !== 'none' && (
             <div className="grid-2" style={{ marginTop: 12 }}>
               <Field label={t('site.clientCa')} htmlFor={`${id}-cca`} hint={t('site.clientCaHint')}>

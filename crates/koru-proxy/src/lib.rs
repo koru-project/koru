@@ -11,6 +11,7 @@ pub mod files;
 pub mod forward;
 pub mod geo;
 pub mod mtls;
+pub mod ondemand;
 pub mod policy;
 pub mod proxy;
 pub mod proxyproto;
@@ -74,6 +75,8 @@ pub struct Handles {
     pub last_reload: Arc<Mutex<Option<ReloadStatus>>>,
     /// For the calls an extension makes itself (an identity provider).
     pub http: Arc<client::Client>,
+    /// On-demand TLS, when configured.
+    pub on_demand: Option<Arc<ondemand::OnDemand>>,
     reload: Option<mpsc::Sender<oneshot::Sender<ReloadStatus>>>,
 }
 
@@ -125,6 +128,7 @@ struct Reloader {
     listeners: Vec<String>,
     admin: Option<config::AdminSettings>,
     certs: Option<Arc<SniResolver>>,
+    on_demand: Option<Arc<ondemand::OnDemand>>,
     /// Which client certificates the HTTPS listeners ask for.
     client_certs: Arc<mtls::ListenerVerifier>,
     /// The sites' certificate files, as the ACME manager sees them.
@@ -152,20 +156,26 @@ impl Reloader {
                     warnings.push("[admin] settings changed; they take effect on restart".to_string());
                 }
                 let certs = if self.certs.is_some() { Some(CertTable::load(&config.tls)?) } else { None };
+                let on_demand_only = config.sites.iter().any(|s| s.on_demand_tls);
+                match (config.acme.as_ref().and_then(|a| a.on_demand.clone()), &self.on_demand) {
+                    (Some(settings), Some(od)) => od.set_settings(settings),
+                    (Some(_), None) => warnings.push("[server.acme.on_demand] was added; it takes effect on restart".to_string()),
+                    _ => {}
+                }
                 let client_cas = (config.client_cas.clone(), config.client_cert_required);
                 let sites = config.sites.len();
                 let tls_sites = config.tls.clone();
-                Ok((Runtime::new(config, self.telemetry.clone())?, certs, sites, tls_sites, text, client_cas))
+                Ok((Runtime::new(config, self.telemetry.clone())?, certs, sites, tls_sites, text, client_cas, on_demand_only))
             });
         let status = match prepared {
-            Ok((runtime, certs, sites, tls_sites, text, client_cas)) => {
+            Ok((runtime, certs, sites, tls_sites, text, client_cas, on_demand_only)) => {
                 // Sites check certificates per request against their own
                 // authority, so the listener may change first.
                 if let Err(e) = self.client_certs.set(&client_cas.0, client_cas.1) {
                     warnings.push(format!("client certificates: {e}"));
                 }
                 match (&self.certs, certs) {
-                    (Some(resolver), Some(table)) if !table.is_empty() => resolver.replace(table),
+                    (Some(resolver), Some(table)) if !table.is_empty() || on_demand_only => resolver.replace(table),
                     (Some(_), _) => warnings.push("no certificate is loaded for the new configuration yet; keeping the current ones".to_string()),
                     _ => {}
                 }
@@ -258,6 +268,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     let client_cas = (config.client_cas.clone(), config.client_cert_required);
     let tls_sites = Arc::new(ArcSwap::from_pointee(config.tls.clone()));
     let acme_settings = config.acme.clone().filter(|_| config.tls.iter().any(|t| t.acme));
+    let on_demand_settings = config.acme.as_ref().and_then(|a| a.on_demand.clone().map(|o| (a.clone(), o)));
     let challenges = Arc::new(Challenges::default());
     let acme_wake = Arc::new(Notify::new());
     let telemetry = Arc::new(Telemetry::default());
@@ -281,7 +292,48 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
         _ => None,
     };
     let https = listen_https.iter().filter_map(|a| a.parse().ok()).collect();
-    let router = stream::Router { http: Arc::new(pingora::proxy::http_proxy(&server.configuration, proxy)), https, acceptor, runtime: runtime.clone(), resolver: resolver.clone() };
+    let http = Arc::new(client::Client::new(resolver.clone()));
+    // On-demand TLS: certificates for names as they are asked for.
+    let alpn = Arc::new(acme::AlpnChallenges::default());
+    let on_demand = match (&on_demand_settings, &certs) {
+        (Some((acme, settings)), Some(sni)) if !listen_https.is_empty() => {
+            let issuer = acme::OnDemandIssuer {
+                settings: acme.clone(),
+                http: challenges.clone(),
+                alpn: alpn.clone(),
+                http_listening: !listen_http.is_empty(),
+                https_listening: true,
+                account: tokio::sync::Mutex::new(None),
+            };
+            // What happened goes to the event log, as `tls-…` events.
+            let events = runtime.clone();
+            let notify: ondemand::Notify = Arc::new(move |what: &str, name: &str, detail: &str| {
+                events.load().events.write(serde_json::json!({
+                    "event_id": uuid::Uuid::new_v4().simple().to_string(),
+                    "action": format!("tls-{what}"),
+                    "site": "on-demand",
+                    "host": name,
+                    "reason": if detail.is_empty() { format!("certificate {what}") } else { detail.to_string() },
+                    "score": 0,
+                }));
+            });
+            let od = ondemand::OnDemand::new(settings.clone(), &acme.dir, Arc::new(ondemand::HttpAsk(http.clone())), Arc::new(issuer), notify);
+            sni.set_on_demand(od.clone());
+            log::info!("on-demand TLS: names are checked with {}; certificates are kept in {}", settings.ask, acme.dir.join("on-demand").display());
+            Some(od)
+        }
+        _ => None,
+    };
+    let router = stream::Router {
+        http: Arc::new(pingora::proxy::http_proxy(&server.configuration, proxy)),
+        https,
+        acceptor,
+        runtime: runtime.clone(),
+        resolver: resolver.clone(),
+        certs: certs.clone(),
+        on_demand: on_demand.clone(),
+        alpn,
+    };
     let mut service = pingora::services::listening::Service::new("koru".to_string(), router);
     for addr in &listen_http {
         log::info!("listening on http://{addr}");
@@ -309,6 +361,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
                 listeners,
                 admin,
                 certs: certs.clone(),
+                on_demand: on_demand.clone(),
                 client_certs: client_certs.clone(),
                 tls_sites: tls_sites.clone(),
                 acme_wake: acme_wake.clone(),
@@ -318,7 +371,9 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
             },
         ));
     }
-    let http = Arc::new(client::Client::new(resolver.clone()));
+    if let Some(od) = &on_demand {
+        server.add_service(background_service("on-demand renewal", ondemand::Renewer(od.clone())));
+    }
     if let (Some(settings), Some(resolver)) = (acme_settings, certs) {
         log::info!("acme: certificates from {} are kept in {}", settings.directory, settings.dir.display());
         let dns = settings.dns.clone().map(|dns| dns01::Cloudflare::new(dns, http.clone()));
@@ -328,7 +383,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     if !upstream_names.is_empty() {
         server.add_service(background_service("dns warm-up", WarmUp { resolver, names: upstream_names }));
     }
-    let handles = Handles { config_path, runtime, telemetry, tls_sites, applied, last_reload, http, reload: reload_tx };
+    let handles = Handles { config_path, runtime, telemetry, tls_sites, applied, last_reload, http, on_demand, reload: reload_tx };
     for ext in extensions {
         server.add_service(background_service("extension", Dyn(ext(handles.clone()))));
     }

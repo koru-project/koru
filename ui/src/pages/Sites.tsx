@@ -6,6 +6,7 @@ import { CornerUpRight, Folder, Lock, Pencil, Plus } from 'lucide-react'
 import { api } from '../api'
 import { Empty, ModeBadge, Notice, errorText } from '../components/ui'
 import Streams from './Streams'
+import OnDemand from './OnDemand'
 
 export default function Sites() {
   const { t } = useTranslation()
@@ -89,7 +90,7 @@ export default function Sites() {
                       {s.tls ? (
                         <span className="badge good">
                           <Lock size={12} aria-hidden />
-                          {s.tls === 'acme' ? t('sites.tlsAcme') : t('sites.tlsFiles')}
+                          {s.tls === 'acme' ? t('sites.tlsAcme') : s.tls === 'on-demand' ? t('sites.tlsOnDemand') : t('sites.tlsFiles')}
                         </span>
                       ) : (
                         <span className="muted small">{t('sites.tlsNone')}</span>
@@ -111,6 +112,7 @@ export default function Sites() {
         )}
       </section>
       {config.data && <Streams config={config.data} />}
+      <OnDemand />
     </>
   )
 }

@@ -32,8 +32,8 @@ maxminddb.workspace = true
 uuid.workspace = true
 rustls.workspace = true
 sha2.workspace = true
+rcgen.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "time", "test-util", "macros"] }
-rcgen.workspace = true
 time.workspace = true

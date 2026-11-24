@@ -61,6 +61,24 @@ listen_http = ["0.0.0.0:8080"]
 # sites need no `tls` of their own.
 # [[server.acme.certificate]]
 # hosts = ["*.home.example.com", "home.example.com"]
+#
+# On-demand TLS: a certificate fetched during the first handshake for a name
+# that is in no configuration, for sites with tls = "on-demand" (usually
+# hosts = ["*"]): names your users point at this server. Before issuing,
+# koru asks `ask` with ?name=<the name>; only a 200 allows, anything else
+# (or no answer) refuses, and a refused handshake ends with
+# unrecognized_name. Answers are cached; asking is rate-limited. Validated
+# with TLS-ALPN-01 on the HTTPS port, then HTTP-01 on port 80. Certificates
+# are kept in <dir>/on-demand and renewed only while ask still allows them.
+# [server.acme.on_demand]
+# ask = "http://backend:3000/api/internal/tls-allowed"
+# ask_timeout_secs = 3
+# allowed_suffixes = []              # when set, only names under these are asked about
+# max_certificates = 1000
+# max_concurrent_issuance = 4        # takes effect on restart
+# issue_per_hour = 20
+# refusal_cache_secs = 600           # doubled for each repeated refusal, up to a day
+# challenges = ["tls-alpn-01", "http-01"]
 
 # Admin API and web interface (full build only; the lite build refuses this
 # section). Create a user first:

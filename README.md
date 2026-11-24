@@ -32,6 +32,8 @@ or only logs them while you find out what your traffic looks like.
 - HTTP/1.1, HTTP/2, WebSocket, streaming responses.
 - Automatic certificates (ACME): HTTP-01, or DNS-01 through Cloudflare for
   wildcards and internal names. Or your own certificate files.
+- On-demand TLS: certificates fetched for your users' own domains on their
+  first visit, when your backend says the name is theirs.
 - Routes by path with their own upstreams, prefix stripping, rewrites,
   redirects and header changes.
 - Several upstreams per site, failover when one refuses connections, and
@@ -324,6 +326,7 @@ scripts/admin-test.sh            # admin API
 scripts/oidc-test.sh             # OIDC sign-in
 scripts/mtls-test.sh scripts/ca-test.sh          # client certificates
 scripts/acme-test.sh scripts/acme-dns-test.sh    # certificates (need Docker, for Pebble)
+scripts/ondemand-test.sh         # on-demand TLS (needs Docker, for Pebble)
 ```
 
 The workspace:

@@ -58,7 +58,7 @@ export interface SiteStatus {
   upstreams: string[]
   upstream_health: { upstream: string; state: 'up' | 'resting' | 'down' }[]
   mode: 'off' | 'detect' | 'block'
-  tls: 'none' | 'files' | 'acme'
+  tls: 'none' | 'files' | 'acme' | 'on-demand'
   requests: number
   blocked: number
   detected: number
@@ -238,7 +238,7 @@ export interface SiteConfig {
   body_inspect_limit?: number
   oversize_body?: 'pass' | 'reject'
   body_timeout_secs?: number
-  tls?: 'acme' | { cert: string; key: string }
+  tls?: 'acme' | 'on-demand' | { cert: string; key: string }
   https_redirect?: boolean
   client_ca?: string
   client_crl?: string[]
@@ -361,6 +361,29 @@ export interface ServerSettings {
   access_log?: string | null
 }
 
+/** On-demand TLS: certificates fetched for names as they are asked for. */
+export interface OnDemandCert {
+  name: string
+  not_before: number | null
+  not_after: number | null
+  last_ask: boolean | null
+  last_ask_at: number | null
+  last_error: string | null
+  retry_at: number | null
+}
+
+export interface OnDemandState {
+  certificates: OnDemandCert[]
+  max_certificates: number
+  orders_3h: number
+  orders_3h_limit: number
+  orders_1h: number
+  issue_per_hour: number
+  failing_names: number
+  most_failures_1h: number
+  failures_1h_limit: number
+}
+
 export interface ConfigView {
   path: string
   text: string
@@ -427,6 +450,7 @@ export const api = {
   logout: () => call<void>('POST', '/auth/logout'),
   changePassword: (current: string, next: string) => call<void>('POST', '/auth/password', { current, new: next }),
   status: () => call<Status>('GET', '/status'),
+  onDemand: () => call<OnDemandState | null>('GET', '/tls/on-demand'),
   traffic: (minutes: number) => call<{ minutes: MinuteCounts[] }>('GET', `/traffic${query({ minutes })}`),
   events: (f: EventFilter, before?: string | null, limit = 50) => call<EventPage>('GET', `/events${query({ ...f, before, limit })}`),
   event: (id: string) => call<KoruEvent>('GET', `/events/${encodeURIComponent(id)}`),

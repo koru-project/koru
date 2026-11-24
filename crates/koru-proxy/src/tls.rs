@@ -83,8 +83,9 @@ impl CertTable {
         self.fallback.is_none()
     }
 
-    fn find(&self, name: Option<&str>) -> Option<Arc<CertifiedKey>> {
-        let Some(name) = name else { return self.fallback.clone() };
+    /// The certificate configured for this very name (exact or wildcard),
+    /// not the fallback.
+    fn find_specific(&self, name: &str) -> Option<Arc<CertifiedKey>> {
         let name = normalize_host(name);
         if let Some(k) = self.exact.get(&name) {
             return Some(k.clone());
@@ -94,19 +95,34 @@ impl CertTable {
             .filter(|(suffix, _)| name.len() > suffix.len() && name.ends_with(suffix.as_str()))
             .max_by_key(|(suffix, _)| suffix.len())
             .map(|(_, k)| k.clone())
-            .or_else(|| self.fallback.clone())
     }
 }
 
 /// Picks the certificate for each handshake from the current table.
-#[derive(Debug)]
 pub struct SniResolver {
     table: ArcSwap<CertTable>,
+    /// Certificates fetched for names as they are asked for.
+    on_demand: std::sync::OnceLock<Arc<crate::ondemand::OnDemand>>,
+}
+
+impl fmt::Debug for SniResolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SniResolver({:?})", self.table.load())
+    }
 }
 
 impl SniResolver {
     pub fn new(table: CertTable) -> Self {
-        Self { table: ArcSwap::from_pointee(table) }
+        Self { table: ArcSwap::from_pointee(table), on_demand: std::sync::OnceLock::new() }
+    }
+
+    pub fn set_on_demand(&self, on_demand: Arc<crate::ondemand::OnDemand>) {
+        let _ = self.on_demand.set(on_demand);
+    }
+
+    /// Whether a configured certificate (not the fallback) covers `name`.
+    pub fn covers(&self, name: &str) -> bool {
+        self.table.load().find_specific(name).is_some()
     }
 
     /// Use new certificates for handshakes from now on.
@@ -117,6 +133,13 @@ impl SniResolver {
 
 impl ResolvesServerCert for SniResolver {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.table.load().find(hello.server_name())
+        let table = self.table.load();
+        let Some(name) = hello.server_name() else { return table.fallback.clone() };
+        // Configured certificates first, then on-demand ones (memory only:
+        // nothing here may wait), then the fallback.
+        table
+            .find_specific(name)
+            .or_else(|| self.on_demand.get().and_then(|od| od.cached(&normalize_host(name))))
+            .or_else(|| table.fallback.clone())
     }
 }

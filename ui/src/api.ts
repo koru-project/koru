@@ -398,6 +398,12 @@ export interface ServerSettings {
   geoip_db?: string | null
   event_log?: string | null
   access_log?: string | null
+  /** Connections open at once, in all and from one client; unset: no limit. */
+  max_connections?: number | null
+  max_connections_per_client?: number | null
+  /** Seconds a client has for the TLS handshake, and for a request's head. */
+  handshake_timeout_secs?: number | null
+  header_timeout_secs?: number | null
 }
 
 /** On-demand TLS: certificates fetched for names as they are asked for. */

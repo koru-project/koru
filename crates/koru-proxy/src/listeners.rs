@@ -15,11 +15,11 @@
 //! already accepted go on until they end.
 
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::os::fd::OwnedFd;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use pingora::apps::ServerApp;
@@ -199,6 +199,155 @@ impl<S: Bind> Bound<S> {
     }
 }
 
+/// How many connections koru keeps open: in all, and for one client.
+/// Zero: no limit.
+#[derive(Debug, Clone, Default)]
+pub struct Limits {
+    pub total: usize,
+    pub per_client: usize,
+    /// Peers whose connections carry other people's requests (load
+    /// balancers, trusted proxies): not held to the limit for one client.
+    pub exempt: crate::policy::IpSet,
+}
+
+/// Why a connection was not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    Total,
+    Client,
+}
+
+/// Decides at accept time, before any TLS or parsing is spent on it,
+/// whether a connection is taken. A client that opens connections without
+/// end (to hold them idle, or to tie up handshakes) is stopped at its own
+/// limit and costs the others nothing. Counted by the peer's address: /64
+/// for IPv6, where one customer has that many addresses to come from.
+#[derive(Default)]
+pub struct Gate {
+    limits: arc_swap::ArcSwap<Limits>,
+    open: AtomicUsize,
+    by_client: Mutex<HashMap<IpAddr, usize>>,
+    pub refused_total: AtomicU64,
+    pub refused_client: AtomicU64,
+    /// Connections ended for being too slow: the TLS handshake, the request head.
+    pub slow_handshake: AtomicU64,
+    pub slow_head: AtomicU64,
+    warned: Mutex<Option<Instant>>,
+}
+
+/// The one gate of the process: every TCP listener's connections pass it.
+pub static GATE: LazyLock<Gate> = LazyLock::new(Gate::default);
+
+/// One admitted connection; gives its place back when dropped.
+pub struct Admitted<'a> {
+    gate: &'a Gate,
+    client: Option<IpAddr>,
+}
+
+impl Drop for Admitted<'_> {
+    fn drop(&mut self) {
+        self.gate.open.fetch_sub(1, Ordering::Relaxed);
+        if let Some(client) = self.client {
+            let mut by_client = self.gate.by_client.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(n) = by_client.get_mut(&client) {
+                *n -= 1;
+                if *n == 0 {
+                    by_client.remove(&client);
+                }
+            }
+        }
+    }
+}
+
+impl Gate {
+    /// New limits, from a reload. Connections already open stay.
+    pub fn set(&self, limits: Limits) {
+        self.limits.store(Arc::new(limits));
+    }
+
+    pub fn open(&self) -> usize {
+        self.open.load(Ordering::Relaxed)
+    }
+
+    fn key(peer: IpAddr) -> IpAddr {
+        match peer {
+            IpAddr::V4(_) => peer,
+            IpAddr::V6(a) => match a.to_ipv4_mapped() {
+                Some(v4) => IpAddr::V4(v4),
+                None => {
+                    let s = a.segments();
+                    IpAddr::V6(std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+                }
+            },
+        }
+    }
+
+    pub fn admit(&self, peer: IpAddr) -> Result<Admitted<'_>, Refused> {
+        let limits = self.limits.load();
+        if limits.total > 0 && self.open.load(Ordering::Relaxed) >= limits.total {
+            self.refused_total.fetch_add(1, Ordering::Relaxed);
+            self.warn(Refused::Total, peer, limits.total);
+            return Err(Refused::Total);
+        }
+        let client = (limits.per_client > 0 && !limits.exempt.contains(peer)).then(|| Self::key(peer));
+        if let Some(client) = client {
+            let mut by_client = self.by_client.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let n = by_client.entry(client).or_insert(0);
+            if *n >= limits.per_client {
+                drop(by_client);
+                self.refused_client.fetch_add(1, Ordering::Relaxed);
+                self.warn(Refused::Client, peer, limits.per_client);
+                return Err(Refused::Client);
+            }
+            *n += 1;
+        }
+        self.open.fetch_add(1, Ordering::Relaxed);
+        Ok(Admitted { gate: self, client })
+    }
+
+    /// Said once in ten seconds at most: a flood must not flood the log.
+    fn warn(&self, why: Refused, peer: IpAddr, limit: usize) {
+        let mut warned = self.warned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if warned.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return;
+        }
+        *warned = Some(Instant::now());
+        match why {
+            Refused::Total => log::warn!("connections refused: {limit} are open (server.max_connections); the latest from {peer}"),
+            Refused::Client => log::warn!("connections refused: {peer} has {limit} open (server.max_connections_per_client)"),
+        }
+    }
+
+    /// For the metrics page.
+    pub fn prometheus(&self) -> String {
+        let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        format!(
+            "# HELP koru_connections Client connections open now.\n# TYPE koru_connections gauge\nkoru_connections {}\n\
+             # HELP koru_connections_refused_total Connections not taken, by the limit that was reached.\n# TYPE koru_connections_refused_total counter\n\
+             koru_connections_refused_total{{limit=\"total\"}} {}\nkoru_connections_refused_total{{limit=\"client\"}} {}\n\
+             # HELP koru_connections_slow_total Connections ended for being too slow, by what they were slow at.\n# TYPE koru_connections_slow_total counter\n\
+             koru_connections_slow_total{{phase=\"handshake\"}} {}\nkoru_connections_slow_total{{phase=\"head\"}} {}\n",
+            self.open(),
+            n(&self.refused_total),
+            n(&self.refused_client),
+            n(&self.slow_handshake),
+            n(&self.slow_head),
+        )
+    }
+}
+
+tokio::task_local! {
+    /// How many times the connection of this task has been given to the
+    /// application: none yet means its first request is still to come.
+    pub static HANDED_OVER: std::cell::Cell<u32>;
+}
+
+/// Whether the connection being served in this task is new: nothing has
+/// been read from it as a request yet. Counts the asking.
+pub fn first_request() -> bool {
+    HANDED_OVER.try_with(|n| n.replace(n.get() + 1) == 0).unwrap_or(false)
+}
+
 /// Accepts TCP connections on koru's listeners and gives each to `app`.
 pub struct TcpService<A> {
     pub bound: Arc<Bound<std::net::TcpListener>>,
@@ -275,6 +424,8 @@ async fn accept_loop<A: ServerApp + Send + Sync + 'static>(listener: tokio::net:
     loop {
         match listener.accept().await {
             Ok((tcp, peer)) => {
+                // Over a limit: closed here, before anything is spent on it.
+                let Ok(admitted) = GATE.admit(peer.ip()) else { continue };
                 let _ = tcp.set_nodelay(true);
                 let mut stream = pingora::protocols::l4::stream::Stream::from(tcp);
                 let digest = SocketDigest::from_raw_fd(stream.as_raw_fd());
@@ -283,13 +434,13 @@ async fn accept_loop<A: ServerApp + Send + Sync + 'static>(listener: tokio::net:
                 let (app, shutdown) = (app.clone(), shutdown.clone());
                 connections.fetch_add(1, Ordering::Relaxed);
                 let open = Open(connections.clone());
-                tokio::spawn(async move {
-                    let _open = open;
+                tokio::spawn(HANDED_OVER.scope(std::cell::Cell::new(0), async move {
+                    let (_open, _admitted) = (open, admitted);
                     let mut io: pingora::protocols::Stream = Box::new(stream);
                     while let Some(next) = app.process_new(io, &shutdown).await {
                         io = next;
                     }
-                });
+                }));
             }
             Err(e) => {
                 // Out of file descriptors, most likely: give connections a
@@ -304,6 +455,43 @@ async fn accept_loop<A: ServerApp + Send + Sync + 'static>(listener: tokio::net:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let gate = Gate::default();
+        // No limits: everyone is taken.
+        let free: Vec<_> = (0..50).map(|_| gate.admit(ip("192.0.2.1")).unwrap()).collect();
+        assert_eq!(gate.open(), 50);
+        drop(free);
+        assert_eq!(gate.open(), 0);
+
+        gate.set(Limits { total: 5, per_client: 2, exempt: crate::policy::IpSet::parse(&["10.0.0.0/8".to_string()]).unwrap() });
+        let a1 = gate.admit(ip("192.0.2.1")).unwrap();
+        let _a2 = gate.admit(ip("192.0.2.1")).unwrap();
+        assert_eq!(gate.admit(ip("192.0.2.1")).err(), Some(Refused::Client));
+        // Another client is not affected; one that left makes room.
+        let _b = gate.admit(ip("192.0.2.2")).unwrap();
+        drop(a1);
+        let _a3 = gate.admit(ip("192.0.2.1")).unwrap();
+        // IPv6: one /64 is one client; an IPv4 address written as IPv6 is itself.
+        let _c1 = gate.admit(ip("2001:db8:1:2::1")).unwrap();
+        assert!(gate.admit(ip("::ffff:192.0.2.1")).is_err());
+        // In all: with one more, five are open.
+        let _d = gate.admit(ip("192.0.2.3")).unwrap();
+        assert_eq!(gate.open(), 5);
+        assert_eq!(gate.admit(ip("198.51.100.1")).err(), Some(Refused::Total));
+        assert_eq!((gate.refused_client.load(Ordering::Relaxed), gate.refused_total.load(Ordering::Relaxed)), (2, 1));
+
+        // A load balancer's connections are not one client's.
+        gate.set(Limits { total: 0, per_client: 2, exempt: crate::policy::IpSet::parse(&["10.0.0.0/8".to_string()]).unwrap() });
+        let lb: Vec<_> = (0..10).map(|_| gate.admit(ip("10.0.0.5")).unwrap()).collect();
+        assert_eq!(lb.len(), 10);
+        let _c2 = gate.admit(ip("2001:db8:1:2:ffff::9")).unwrap();
+        assert_eq!(gate.admit(ip("2001:db8:1:2::7")).err(), Some(Refused::Client));
+        assert!(gate.admit(ip("2001:db8:1:3::7")).is_ok());
+        assert!(gate.prometheus().contains("koru_connections_refused_total{limit=\"client\"} 3"));
+    }
 
     fn free() -> SocketAddr {
         std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()

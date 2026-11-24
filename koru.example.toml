@@ -46,6 +46,23 @@ listen_http = ["0.0.0.0:8080"]
 # upgrade_socket = "/run/koru/upgrade.sock"
 # upgrade_drain_secs = 300
 
+# What keeps a flood of connections from tying koru up. Counted by the
+# address that connects (/64 for IPv6); load balancers and trusted proxies
+# (proxy_protocol_from, trusted_proxies) are not held to the limit for one
+# client. A connection over a limit is closed as it arrives, before any
+# TLS work. No limit unless set: many people can share one address (an
+# office, a mobile network), so choose with your visitors in mind; a
+# browser opens about six connections, and 100 per client is a common value.
+# max_connections = 20000                # in all; stay below the process's open-files limit
+# max_connections_per_client = 100
+# Slow connections are ended: a TLS handshake not finished in time, and a
+# new connection that has not sent a whole request head in time (clients
+# that send a byte now and then to hold connections open). A connection
+# kept open for further requests is closed after a minute idle (three for
+# HTTP/2). 0: no limit of koru's own.
+# handshake_timeout_secs = 10
+# header_timeout_secs = 30
+
 # Prometheus metrics, as text, at this path on every listener: requests,
 # blocks and detections by site, answers by status class, response bytes, a
 # request-duration histogram, and whether each upstream is in use. Only for

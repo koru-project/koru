@@ -176,6 +176,7 @@ impl Reloader {
                     (Some(_), None) => warnings.push("[server.acme.on_demand] was added; it takes effect on restart".to_string()),
                     _ => {}
                 }
+                listeners::GATE.set(config.limits.clone());
                 let client_cas = (config.client_cas.clone(), config.client_cert_required);
                 let sites = config.sites.len();
                 let tls_sites = config.tls.clone();
@@ -332,6 +333,7 @@ pub fn run_with(config: Config, config_path: Option<PathBuf>, extensions: Vec<Ex
     let acme_settings = config.acme.clone().filter(|_| config.tls.iter().any(|t| t.acme));
     // `[server.acme]` whatever uses it: configured sites, on-demand names.
     let acme_store = config.acme.clone();
+    listeners::GATE.set(config.limits.clone());
     let on_demand_settings = config.acme.as_ref().and_then(|a| a.on_demand.clone().map(|o| (a.clone(), o)));
     // Challenge answers are also kept in the certificate store, for koru
     // instances that share it.
@@ -408,7 +410,15 @@ pub fn run_with(config: Config, config_path: Option<PathBuf>, extensions: Vec<Ex
         _ => None,
     };
     let router = stream::Router {
-        http: Arc::new(pingora::proxy::http_proxy(&server.configuration, proxy)),
+        http: Arc::new({
+            let mut http = pingora::proxy::http_proxy(&server.configuration, proxy);
+            // An HTTP/2 connection with nothing on it is closed after three
+            // minutes (Pingora keeps one open for ever unless told).
+            let mut options = pingora::apps::HttpServerOptions::default();
+            options.h2_idle_timeout = Some(std::time::Duration::from_secs(180));
+            http.server_options = Some(options);
+            http
+        }),
         acceptor,
         runtime: runtime.clone(),
         resolver: resolver.clone(),

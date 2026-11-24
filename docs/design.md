@@ -499,6 +499,42 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   path segment may start with a dot (except `.well-known`). Requests for
   files pass access policy, rules and the engine like any other.
 
+- **Floods of connections** (`listeners::Gate`, `stream::Router::serve`).
+  What koru can do about a denial of service is at the level of
+  connections and requests; an attack that fills the line or the
+  kernel's tables never reaches it and is the network's to stop.
+  - *Limits.* `max_connections` and `max_connections_per_client`,
+    checked in the accept loop, so a connection over a limit is closed
+    before a task, a TLS handshake or a parser is spent on it. One gate
+    for every TCP listener (HTTP, HTTPS, `[[stream]]`, `[[tcp]]`). By
+    the peer's address, /64 for IPv6; peers in `trusted_proxies` and
+    `proxy_protocol_from` are exempt from the per-client limit, since
+    their connections are other people's. Off unless set: behind
+    carrier NAT thousands share an address, and a number that is right
+    for one site cuts off another's visitors. Reloadable; open
+    connections stay.
+  - *Slow connections.* Pingora times out each read of a request head
+    after a minute, but each read anew, so a byte every fifty seconds
+    holds a connection for ever (slowloris), and its TLS handshake has
+    no limit at all. koru times the handshake (`handshake_timeout_secs`,
+    10) and the whole head of a connection's first request
+    (`header_timeout_secs`, 30): the connection's future is dropped when
+    the time is up and `early_request_filter` has not reported a head
+    for that client address and port. On a connection kept open the
+    next head has that time on top of the minute Pingora keeps an idle
+    connection, because koru cannot see when its first byte arrives.
+    For HTTP/2 the time covers the preface and the first request; an
+    idle HTTP/2 connection is closed after three minutes
+    (`h2_idle_timeout`, which Pingora leaves unset). Responses and
+    request bodies are not timed here (bodies have
+    `body_timeout_secs`).
+  - Counted: `koru_connections`, `koru_connections_refused_total`,
+    `koru_connections_slow_total`. Refusals are logged once in ten
+    seconds at most. Not done: banning an address that keeps coming,
+    switching the challenge on by itself under load, limits on HTTP/2
+    streams beyond Pingora's and the h2 library's own. Tested by
+    `scripts/limits-test.sh`.
+
 - **The browser challenge** (`challenge.rs`): `challenge = "off" |
   "suspicious" | "always"` on a site, or a table; a route may set its own
   mode. Off unless set.

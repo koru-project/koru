@@ -25,6 +25,33 @@ use crate::resolve::Resolver;
 
 /// How long a client has to send its TLS hello.
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
+/// How long Pingora waits for the next request on a connection kept open.
+const KEPT_OPEN: Duration = Duration::from_secs(60);
+
+/// Connections whose next request head is awaited, by the client's address
+/// and port: `head_arrived` marks one, and the wait in `Router::serve` ends.
+static AWAITED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<SocketAddr, Arc<std::sync::atomic::AtomicBool>>>> = std::sync::LazyLock::new(Default::default);
+
+/// A request's head has been read from this client's connection.
+pub fn head_arrived(client: Option<SocketAddr>) {
+    let Some(client) = client else { return };
+    let mut awaited = AWAITED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(flag) = awaited.remove(&client) {
+        flag.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Takes a connection off `AWAITED` however its serving ends.
+struct Awaiting(SocketAddr, Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Awaiting {
+    fn drop(&mut self) {
+        let mut awaited = AWAITED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if awaited.get(&self.0).is_some_and(|flag| Arc::ptr_eq(flag, &self.1)) {
+            awaited.remove(&self.0);
+        }
+    }
+}
 /// A TLS record is at most this long.
 const MAX_RECORD: usize = 16_384 + 2_048;
 
@@ -529,6 +556,47 @@ fn inet(addr: Option<&pingora::protocols::l4::socket::SocketAddr>) -> Option<Soc
 }
 
 impl Router {
+    /// Serve HTTP on a connection, ending it if the head of its next
+    /// request does not arrive in time.
+    ///
+    /// Pingora gives up on a read after a minute, but on each read anew: a
+    /// client that sends a byte every fifty seconds holds its connection for
+    /// as long as it likes, and a thousand such cost a thousand tasks and
+    /// descriptors (slowloris). Here the whole head has `header_timeout`,
+    /// counted from the connection's first moment; on a connection kept
+    /// open, from when Pingora would have closed it idle. For HTTP/2 the
+    /// time covers the connection's preface and first request; after that
+    /// its own idle timeout applies.
+    async fn serve(&self, session: Stream, shutdown: &ShutdownWatch) -> Option<Stream> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let first = crate::listeners::first_request();
+        let rt = self.runtime.load();
+        let client = session.get_socket_digest().as_ref().and_then(|d| inet(d.peer_addr()));
+        let (Some(limit), Some(client)) = (rt.header_timeout, client) else {
+            return self.http.process_new(session, shutdown).await;
+        };
+        drop(rt);
+        let limit = if first { limit } else { limit + KEPT_OPEN };
+        let arrived = Arc::new(AtomicBool::new(false));
+        AWAITED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(client, arrived.clone());
+        let _awaiting = Awaiting(client, arrived.clone());
+        let too_slow = async {
+            tokio::time::sleep(limit).await;
+            if arrived.load(Ordering::Acquire) {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            next = self.http.process_new(session, shutdown) => next,
+            () = too_slow => {
+                crate::listeners::GATE.slow_head.fetch_add(1, Ordering::Relaxed);
+                log::debug!("connection from {client} closed: no request head within {limit:?}");
+                None
+            }
+        }
+    }
+
     /// The first TLS record on the connection, left in place.
     async fn peek_hello(l4: &mut pingora::protocols::l4::stream::Stream) -> Option<Vec<u8>> {
         use pingora::protocols::Peek;
@@ -633,7 +701,7 @@ impl ServerApp for Router {
     async fn process_new(self: &Arc<Self>, session: Stream, shutdown: &ShutdownWatch) -> Option<Stream> {
         // A connection coming back for its next request has its TLS already.
         if session.get_ssl_digest().is_some() {
-            return self.http.process_new(session, shutdown).await;
+            return self.serve(session, shutdown).await;
         }
         let digest = session.get_socket_digest();
         let local = digest.as_ref().and_then(|d| inet(d.local_addr()));
@@ -644,7 +712,7 @@ impl ServerApp for Router {
         // A [[tcp]] port: forwarded whole, never HTTP.
         let tcp = local.and_then(|l| rt.tcp.iter().find(|t| t.listens_on(l)).cloned());
         if !balancer && !https && tcp.is_none() {
-            return self.http.process_new(session, shutdown).await;
+            return self.serve(session, shutdown).await;
         }
         // Only a plain TCP connection can be peeked at and handed on.
         let Ok(mut l4) = session.into_any().downcast::<pingora::protocols::l4::stream::Stream>() else { return None };
@@ -677,7 +745,7 @@ impl ServerApp for Router {
             // Plain HTTP: its later requests come back here without a
             // header, so they are served here, not handed back.
             let mut next: Stream = l4;
-            while let Some(again) = self.http.process_new(next, shutdown).await {
+            while let Some(again) = self.serve(next, shutdown).await {
                 next = again;
             }
             return None;
@@ -719,8 +787,21 @@ impl ServerApp for Router {
                 }
             }
         }
-        match acceptor.tls_handshake(*l4).await {
-            Ok(tls) => self.http.process_new(Box::new(tls), shutdown).await,
+        // A handshake that is opened and left costs a task and a descriptor
+        // for as long as it is let.
+        let handshake = match rt.handshake_timeout {
+            Some(limit) => match tokio::time::timeout(limit, acceptor.tls_handshake(*l4)).await {
+                Ok(done) => done,
+                Err(_) => {
+                    crate::listeners::GATE.slow_handshake.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    log::debug!("TLS handshake with {client:?} not finished within {limit:?}");
+                    return None;
+                }
+            },
+            None => acceptor.tls_handshake(*l4).await,
+        };
+        match handshake {
+            Ok(tls) => self.serve(Box::new(tls), shutdown).await,
             Err(e) => {
                 log::debug!("TLS handshake with {client:?} failed: {e}");
                 None

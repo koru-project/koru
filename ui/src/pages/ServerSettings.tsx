@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { api, type ConfigView, type ServerSettings as Settings } from '../api'
 import { Field, LinesInput, Notice, errorText } from '../components/ui'
 
-const KEYS = ['block_contact', 'trusted_proxies', 'proxy_protocol_from', 'health_path', 'geoip_db', 'event_log', 'access_log'] as const
+const KEYS = ['block_contact', 'trusted_proxies', 'proxy_protocol_from', 'health_path', 'geoip_db', 'event_log', 'access_log', 'max_connections', 'max_connections_per_client', 'handshake_timeout_secs', 'header_timeout_secs'] as const
 
 function fromFile(config: ConfigView): Settings {
   const server = (config.parsed?.server ?? {}) as Record<string, unknown>
@@ -24,13 +24,14 @@ export default function ServerSettings({ config }: { config: ConfigView }) {
     setFrom(config.version)
     setDraft(fromFile(config))
   }
+  const limitIds = { all: useId(), client: useId(), handshake: useId(), head: useId() }
   const ids = { contact: useId(), proxies: useId(), balancers: useId(), health: useId(), geo: useId(), events: useId(), access: useId() }
   const save = useMutation({
     mutationFn: () => {
       const body: Settings = {}
       for (const k of KEYS) {
         const v = draft[k]
-        ;(body as Record<string, unknown>)[k] = Array.isArray(v) ? v.map((x) => x.trim()).filter(Boolean) : typeof v === 'string' ? v.trim() : null
+        ;(body as Record<string, unknown>)[k] = Array.isArray(v) ? v.map((x) => x.trim()).filter(Boolean) : typeof v === 'string' ? v.trim() : typeof v === 'number' && !Number.isNaN(v) ? v : null
       }
       return api.saveServer(body, config.version)
     },
@@ -42,6 +43,10 @@ export default function ServerSettings({ config }: { config: ConfigView }) {
   const text = (k: 'block_contact' | 'health_path' | 'geoip_db' | 'event_log' | 'access_log') => ({
     value: draft[k] ?? '',
     onChange: (e: { target: { value: string } }) => setDraft({ ...draft, [k]: e.target.value }),
+  })
+  const number = (k: 'max_connections' | 'max_connections_per_client' | 'handshake_timeout_secs' | 'header_timeout_secs') => ({
+    value: draft[k] ?? '',
+    onChange: (e: { target: { value: string } }) => setDraft({ ...draft, [k]: e.target.value === '' ? null : Number(e.target.value) }),
   })
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -78,6 +83,18 @@ export default function ServerSettings({ config }: { config: ConfigView }) {
           </Field>
           <Field label={t('server.accessLog')} htmlFor={ids.access} hint={t('server.accessLogHint')}>
             <input id={ids.access} type="text" className="mono" spellCheck={false} placeholder="/var/log/koru/access.jsonl" {...text('access_log')} />
+          </Field>
+          <Field label={t('server.maxConnections')} htmlFor={limitIds.all} hint={t('server.maxConnectionsHint')}>
+            <input id={limitIds.all} type="number" min={0} placeholder={t('server.noLimit')} {...number('max_connections')} />
+          </Field>
+          <Field label={t('server.maxPerClient')} htmlFor={limitIds.client} hint={t('server.maxPerClientHint')}>
+            <input id={limitIds.client} type="number" min={0} placeholder={t('server.noLimit')} {...number('max_connections_per_client')} />
+          </Field>
+          <Field label={t('server.handshakeTimeout')} htmlFor={limitIds.handshake} hint={t('server.handshakeTimeoutHint')}>
+            <input id={limitIds.handshake} type="number" min={0} placeholder="10" {...number('handshake_timeout_secs')} />
+          </Field>
+          <Field label={t('server.headerTimeout')} htmlFor={limitIds.head} hint={t('server.headerTimeoutHint')}>
+            <input id={limitIds.head} type="number" min={0} placeholder="30" {...number('header_timeout_secs')} />
           </Field>
         </div>
         {config.writable && (

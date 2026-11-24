@@ -596,7 +596,16 @@
     "accessLog": "Erişim günlüğü",
     "accessLogHint": "Her istek, her biri bir JSON satırı. Boşsa kapalı.",
     "balancers": "Yük dengeleyiciler (PROXY protokolü)",
-    "balancersHint": "Her satıra bir adres ya da aralık. Bağlantıları gerçek istemciyi bildiren bir PROXY protokolü başlığıyla başlamalıdır. Başkalarınınki okunmaz."
+    "balancersHint": "Her satıra bir adres ya da aralık. Bağlantıları gerçek istemciyi bildiren bir PROXY protokolü başlığıyla başlamalıdır. Başkalarınınki okunmaz.",
+    "noLimit": "sınır yok",
+    "maxConnections": "Aynı anda bağlantı",
+    "maxConnectionsHint": "koru'nun açık tuttuğu en çok istemci bağlantısı; fazlası gelir gelmez kapatılır. Boş: sınır yok. Sürecin açık dosya sınırının altında kalın.",
+    "maxPerClient": "Tek adresten aynı anda bağlantı",
+    "maxPerClientHint": "Tek bir istemcinin tüm bağlantıları tutmasını önler. Boş: sınır yok. Bir tarayıcı yaklaşık 6 bağlantı kullanır; birçok kişi tek adresi paylaşabilir (ofis, mobil ağ), bu yüzden çok düşük tutmayın: 100 yaygın bir değerdir. Yük dengeleyiciler ve güvenilen vekiller hariçtir.",
+    "handshakeTimeout": "TLS el sıkışma süresi (saniye)",
+    "handshakeTimeoutHint": "Bu süre içinde TLS el sıkışmasını bitirmeyen istemcinin bağlantısı kesilir. Belirtilmezse 10; 0: sınır yok.",
+    "headerTimeout": "İstek başlığı süresi (saniye)",
+    "headerTimeoutHint": "Bu süre içinde tam bir istek başlığı göndermeyen yeni bağlantı kapatılır (yavaş istek saldırıları). Belirtilmezse 30; 0: sınır yok."
   },
   "onDemand": {
     "title": "İstek üzerine sertifikalar",

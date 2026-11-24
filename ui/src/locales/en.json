@@ -596,7 +596,16 @@
     "accessLog": "Access log",
     "accessLogHint": "Every request, one JSON line each. Empty: off.",
     "balancers": "Load balancers (PROXY protocol)",
-    "balancersHint": "One address or range per line. Their connections must start with a PROXY protocol header, which names the real client. Nobody else's is read."
+    "balancersHint": "One address or range per line. Their connections must start with a PROXY protocol header, which names the real client. Nobody else's is read.",
+    "noLimit": "no limit",
+    "maxConnections": "Connections at once",
+    "maxConnectionsHint": "The most client connections koru keeps open; further ones are closed as they arrive. Empty: no limit. Stay below the open-files limit of the process.",
+    "maxPerClient": "Connections at once, from one address",
+    "maxPerClientHint": "Stops one client from holding all the connections. Empty: no limit. A browser uses up to about 6; many people can share one address (an office, a mobile network), so not too low: 100 is a common value. Load balancers and trusted proxies are exempt.",
+    "handshakeTimeout": "TLS handshake time (seconds)",
+    "handshakeTimeoutHint": "A client that has not finished the TLS handshake by then is disconnected. 10 unless set; 0: no limit.",
+    "headerTimeout": "Request head time (seconds)",
+    "headerTimeoutHint": "A new connection that has not sent a whole request head by then is closed (slow-request attacks). 30 unless set; 0: no limit."
   },
   "onDemand": {
     "title": "On-demand certificates",

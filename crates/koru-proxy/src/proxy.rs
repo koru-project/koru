@@ -40,6 +40,9 @@ pub struct Runtime {
     health_path: Option<String>,
     metrics_path: Option<String>,
     metrics_allow: IpSet,
+    /// How long a client may take over the TLS handshake and a request's head.
+    pub handshake_timeout: Option<Duration>,
+    pub header_timeout: Option<Duration>,
     /// Signs the browser challenge; the process's own key when absent.
     challenge_key: Option<Arc<Vec<u8>>>,
     /// One line per request, when an access log is configured.
@@ -67,7 +70,7 @@ impl Runtime {
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
         let on_demand_sites = config.sites.iter().any(|s| s.on_demand_tls);
         let https = config.listen_https.iter().filter_map(|l| l.parse().ok()).collect();
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, https, engine: Engine::new(), events, health_path: config.health_path, metrics_path: config.metrics_path, metrics_allow: config.metrics_allow, challenge_key: config.challenge_key, access, geoip: config.geoip, streams: config.streams, tcp: config.tcp, udp: config.udp, telemetry, counters })
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, https, engine: Engine::new(), events, health_path: config.health_path, metrics_path: config.metrics_path, metrics_allow: config.metrics_allow, challenge_key: config.challenge_key, handshake_timeout: config.handshake_timeout, header_timeout: config.header_timeout, access, geoip: config.geoip, streams: config.streams, tcp: config.tcp, udp: config.udp, telemetry, counters })
     }
 
     /// The country of an address, when a GeoIP database is configured.
@@ -679,7 +682,7 @@ impl KoruProxy {
             }
             upstreams.sort();
             upstreams.dedup();
-            let body = rt.telemetry.prometheus(&upstreams);
+            let body = rt.telemetry.prometheus(&upstreams) + &crate::listeners::GATE.prometheus();
             let mut resp = ResponseHeader::build(200, Some(3))?;
             resp.insert_header(http::header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")?;
             resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
@@ -1128,6 +1131,8 @@ impl ProxyHttp for KoruProxy {
     /// because Pingora reads `Accept-Encoding` right after this hook.
     async fn early_request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<()> {
         use pingora::protocols::http::compression::Algorithm;
+        // The request's head has arrived: whoever was timing it can stop.
+        crate::stream::head_arrived(session.client_addr().and_then(|a| a.as_inet()).copied());
         let rt = self.runtime.load();
         let wanted = request_host(session).and_then(|h| rt.sites.lookup(h)).is_some_and(|s| s.compress(s.route_for(path_and_query(session.req_header()).0)));
         if !wanted {

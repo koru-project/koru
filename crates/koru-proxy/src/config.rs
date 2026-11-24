@@ -252,6 +252,16 @@ struct RawServer {
     upgrade_socket: Option<String>,
     #[serde(default = "default_upgrade_drain")]
     upgrade_drain_secs: u64,
+    /// Connections open at once: in all, and from one client address.
+    /// Unset or 0: no limit.
+    max_connections: Option<usize>,
+    max_connections_per_client: Option<usize>,
+    /// How long a client may take over the TLS handshake, and over
+    /// sending a request's head. 0: no limit of koru's own.
+    #[serde(default = "default_handshake_timeout")]
+    handshake_timeout_secs: u64,
+    #[serde(default = "default_header_timeout")]
+    header_timeout_secs: u64,
     /// Prometheus metrics, at this path on the listeners, for these clients.
     metrics_path: Option<String>,
     metrics_allow: Option<Vec<String>>,
@@ -312,6 +322,14 @@ struct RawOnDemand {
     refusal_cache_secs: u64,
     #[serde(default = "default_challenges")]
     challenges: Vec<String>,
+}
+
+fn default_handshake_timeout() -> u64 {
+    10
+}
+
+fn default_header_timeout() -> u64 {
+    30
 }
 
 fn default_upgrade_drain() -> u64 {
@@ -845,6 +863,10 @@ pub struct Config {
     /// long a replaced koru finishes its connections.
     pub upgrade_socket: Option<std::path::PathBuf>,
     pub upgrade_drain: Duration,
+    /// How many connections are taken, and how slow one may be.
+    pub limits: crate::listeners::Limits,
+    pub handshake_timeout: Option<Duration>,
+    pub header_timeout: Option<Duration>,
     /// Where metrics are served, and to whom (the machine itself unless set).
     pub metrics_path: Option<String>,
     pub metrics_allow: IpSet,
@@ -949,6 +971,16 @@ impl Config {
         {
             return invalid(format!("server.metrics_path: {p:?} must be a path such as /metrics, and not the health path"));
         }
+        let limits = crate::listeners::Limits {
+            total: raw.server.max_connections.unwrap_or(0),
+            per_client: raw.server.max_connections_per_client.unwrap_or(0),
+            exempt: IpSet::parse(&[raw.server.trusted_proxies.clone(), raw.server.proxy_protocol_from.clone()].concat()).map_err(|e| ConfigError::Invalid(format!("server: {e}")))?,
+        };
+        if limits.total > 0 && limits.per_client > limits.total {
+            return invalid("server.max_connections_per_client is more than server.max_connections");
+        }
+        let seconds = |s: u64| Some(Duration::from_secs(s)).filter(|d| !d.is_zero());
+        let (handshake_timeout, header_timeout) = (seconds(raw.server.handshake_timeout_secs), seconds(raw.server.header_timeout_secs));
         let challenge_key = match &raw.server.challenge_secret_file {
             Some(file) => {
                 let secret = std::fs::read_to_string(file).map_err(|e| ConfigError::Invalid(format!("server.challenge_secret_file {file}: {e}")))?.trim().to_string();
@@ -1409,7 +1441,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && streams.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) && !sites.iter().any(|s| s.on_demand_tls) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }`, \"acme\" or \"on-demand\" entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, upgrade_socket: raw.server.upgrade_socket.map(Into::into), upgrade_drain: Duration::from_secs(raw.server.upgrade_drain_secs), metrics_path: raw.server.metrics_path, metrics_allow, challenge_key, geoip, sites, site_names, upstream_names, streams, tcp, udp, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, upgrade_socket: raw.server.upgrade_socket.map(Into::into), upgrade_drain: Duration::from_secs(raw.server.upgrade_drain_secs), limits, handshake_timeout, header_timeout, metrics_path: raw.server.metrics_path, metrics_allow, challenge_key, geoip, sites, site_names, upstream_names, streams, tcp, udp, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 

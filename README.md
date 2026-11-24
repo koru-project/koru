@@ -26,6 +26,10 @@ or only logs them while you find out what your traffic looks like.
 - Per site or per route: `off`, `detect` (log only) or `block`.
 - Your own rules, exclusions for false positives, IP allow/deny lists,
   rate limits, and allow/deny by country with a GeoIP database.
+- Against floods: limits on connections, in all and per client, and
+  slow connections cut off (TLS handshakes and request heads that do not
+  finish). Not against attacks that fill the line itself: those are
+  stopped in the network before your server, by your provider.
 - A browser challenge (proof of work, or a plain script check) for
   everyone or only for suspicious clients, per site or per route: for a
   site under attack, or a sign-in page. No third-party CAPTCHA.
@@ -385,6 +389,7 @@ scripts/proxy-test.sh            # routes, failover, health checks, WebSocket
 scripts/static-test.sh           # files, compression, error pages, basic auth
 scripts/spa-test.sh              # single-page apps: CSP nonce, compressed copies
 scripts/challenge-test.sh        # the browser challenge (needs node)
+scripts/limits-test.sh           # connection limits, slow connections
 scripts/gate-test.sh             # forward auth, self-signed upstreams, streaming
 scripts/privacy-test.sh          # log privacy, uninspected uploads
 scripts/stream-test.sh           # TCP pass-through by server name

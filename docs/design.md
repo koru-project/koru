@@ -1037,6 +1037,50 @@ stalls" is tested two ways:
 In the proxy, a panic inside the engine is caught per request and handled
 according to the site's `on_error`.
 
+## Roadmap
+
+Asked for and not built yet, with how each would be done.
+
+- **A JavaScript challenge for bots.** A site or route setting. A browser
+  without a valid pass gets a small page whose script solves a
+  proof-of-work puzzle and posts the answer; koru answers with a signed
+  cookie (HMAC over the client address, the site and an expiry) and the
+  original request goes on. Requests that carry the cookie pass untouched.
+  Exempt: non-browser clients by rule (API paths, a token header), known
+  crawlers by verified reverse DNS, the ACME challenge path. It stops
+  scripts that do not run JavaScript, not a headless browser: say so in
+  the docs. No third-party CAPTCHA. Milestone 5's "bot challenge".
+- **DNS-01 providers other than Cloudflare, without building them in.**
+  Two generic providers cover nearly everything, as lego's `exec` and
+  `httpreq` do: `dns = "exec"` runs a command of yours with `present` or
+  `cleanup`, the record name and the value (any acme.sh or lego DNS script
+  can be wrapped); `dns = "httpreq"` posts the same to a URL. `dns01.rs`
+  already has the one seam needed (`publish` and `remove`).
+- **Zero-downtime binary upgrades.** A new koru process takes over the
+  listening sockets and the old one finishes its connections, as nginx's
+  USR2 upgrade and HAProxy's reload do. Two ways: systemd socket
+  activation (systemd holds the sockets and hands them to each new
+  process: least code, systemd only), or koru's own handover (the new
+  process asks the old for its sockets over a Unix socket, `SCM_RIGHTS`;
+  works in containers too). `listeners::Bound` is where either plugs in:
+  it would accept sockets it is given, not only ones it binds. In-memory
+  state (rate-limit counters, the request log) starts empty in the new
+  process; certificates and events are on disk.
+- **Plugins or scripting.** Not Rust dynamic libraries (no stable ABI:
+  a plugin built with another compiler version can crash the proxy). In
+  order of preference: (1) the hooks koru already has, made general: a
+  site or route asks an HTTP service before a request is served
+  (`forward_auth`), and could likewise be told after (an event webhook);
+  (2) WebAssembly filters (wasmtime; the proxy-wasm ABI would let
+  existing Envoy filters run): sandboxed, any language, a real
+  dependency and a real attack surface, so only when a use needs it;
+  (3) an embedded script language (Rhai, Lua) for small request rules.
+  Each is opt-in per route; none may run before the firewall decides.
+- **Response body inspection.** Not planned: see "Known gaps". Others do
+  it to catch data leaving (card numbers, stack traces, SQL errors that
+  confirm an injection) and to rewrite pages; it means buffering or
+  scanning every response, at a real cost in latency and memory.
+
 ## Open questions
 
 - Licence for koru: deliberately unset for now.

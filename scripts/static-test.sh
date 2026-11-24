@@ -213,7 +213,7 @@ id=$(printf '%s' "$blocked" | sed 's/.*Reference: \([0-9a-f]*\).*/\1/')
 check  "block page carries the event id"   "\"event_id\":\"$id\"" "$(grep -m1 "$id" "$work/events.jsonl")"
 check  "502 page"                          "<p>The application is not answering.</p>" "$(get down.test "$url/")"
 expect "502 page keeps the status"         502 -H 'Host: down.test' "$url/"
-check  "no page set: JSON"                 '{"error":"not found"}' "$(get plain.test "$url/.env")"
+check  "no page set: JSON"                 '{"code":"notFound","error":"not found"}' "$(get plain.test "$url/.env")"
 
 # Basic authentication.
 expect "no password: asked for one"        401 -H 'Host: private.test' "$url/"

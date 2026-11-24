@@ -571,5 +571,30 @@
     "orders3h": "Orders in 3 hours (CA limit)",
     "failures": "Most failed validations for one name this hour (CA limit)",
     "near": "Close to a limit: new certificates may be refused for a while."
+  },
+  "ports": {
+    "title": "TCP and UDP ports",
+    "sub": "Ports of their own forwarded whole to an upstream, such as TURN on 3478 or mail ports. Not inspected. Each is a [[tcp]] or [[udp]] section of the configuration file.",
+    "add": "Add port",
+    "none": "No TCP or UDP ports are forwarded.",
+    "protocol": "Protocol",
+    "listen": "Listen on",
+    "listenHint": "ip:port; 0.0.0.0 for every address. Cannot be a port koru already uses.",
+    "upstreamHint": "host:port the traffic is forwarded to.",
+    "name": "Name",
+    "nameHint": "For logs; optional.",
+    "maxSessions": "Clients at once",
+    "maxSessionsHint": "Datagrams from further clients are dropped (default 10,000).",
+    "idle": "Idle timeout (seconds)",
+    "idleTcp": "Close a connection that is quiet this long both ways. Empty: never.",
+    "idleUdp": "A client's session ends after this long without a datagram (default 60).",
+    "allow": "Only these clients",
+    "allowHint": "One address or range per line; empty: everyone not denied.",
+    "deny": "Refuse these clients",
+    "editTitle": "Edit port",
+    "restart": "A new port, or a changed listen address, takes effect when koru restarts. The rest applies at once.",
+    "udpNote": "The upstream sees koru's address, not the client's: UDP servers rarely read the PROXY protocol.",
+    "remove": "Remove {{name}}",
+    "removeBody": "The port stops being forwarded when koru restarts."
   }
 }

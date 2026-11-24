@@ -554,6 +554,26 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   not inspected (koru never sees inside them) and get one access-log line
   each. Reloads change the names without dropping connections.
 
+- **TCP and UDP ports of their own** (`[[tcp]]`, `[[udp]]`): forwarded
+  whole to an upstream, for what is not HTTP (TURN on 3478, mail ports).
+  TCP listeners are added to the same Pingora service; the connection
+  handler tells them apart by the local address, reads a balancer's PROXY
+  header first if there is one, checks `ip_allow`/`ip_deny`, and copies
+  both ways with an optional idle timeout (`stream::copy_both`), with the
+  upstream code, PROXY header and access-log line of `[[stream]]`. Pingora
+  has no UDP, so `udp::UdpService` binds the UDP sockets when koru starts
+  (a port in use stops start-up) and runs one task per port: a session
+  per client address, each with its own connected socket to the upstream
+  so that replies go back to the right client, ending after
+  `idle_timeout_secs` without a datagram (default 60), at most
+  `max_sessions` (default 10,000; further clients' datagrams dropped), one
+  access-log line per session. UDP upstreams see koru's address: the
+  PROXY protocol has a UDP form, but TURN servers do not read it. A port
+  can be TCP and UDP at once; a TCP port cannot also be an HTTP or admin
+  listener. Listen addresses are bound at start (a reload warns that a
+  change needs a restart); upstreams, lists and limits follow reloads.
+  The admin's Sites page edits them. Tested by `scripts/ports-test.sh`.
+
 - **The PROXY protocol from a load balancer** (`server.proxy_protocol_from`):
   the same handler, before anything else, reads the v1 or v2 header from a
   connection whose peer is a listed balancer, consuming exactly the header
@@ -572,7 +592,7 @@ Tested end to end by `scripts/proxy-test.sh`, `scripts/static-test.sh`,
 `scripts/stream-test.sh`.
 
 Not yet: other load-balancing policies, metrics, FastCGI (as needed).
-Caching, TCP/UDP proxying and HTTP/3 are out of scope for now.
+Caching and HTTP/3 are out of scope for now.
 
 ### On-demand TLS
 

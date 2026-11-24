@@ -41,6 +41,10 @@ pub struct Runtime {
     geoip: Option<Arc<crate::geo::GeoIp>>,
     /// Server names passed through without decrypting (see `stream`).
     pub streams: Vec<crate::stream::StreamRoute>,
+    /// `[[tcp]]` and `[[udp]]` ports (listeners are fixed at start; the
+    /// rest of an entry follows reloads).
+    pub tcp: Vec<crate::stream::PortRoute>,
+    pub udp: Vec<crate::stream::PortRoute>,
     pub telemetry: Arc<Telemetry>,
     /// Each site's counters, looked up by site name without a lock.
     counters: HashMap<String, Arc<SiteCounters>>,
@@ -56,7 +60,7 @@ impl Runtime {
         let access = config.access_log.as_deref().map(EventSink::open).transpose()?;
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
         let on_demand_sites = config.sites.iter().any(|s| s.on_demand_tls);
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, engine: Engine::new(), events, health_path: config.health_path, access, geoip: config.geoip, streams: config.streams, telemetry, counters })
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, engine: Engine::new(), events, health_path: config.health_path, access, geoip: config.geoip, streams: config.streams, tcp: config.tcp, udp: config.udp, telemetry, counters })
     }
 
     /// The country of an address, when a GeoIP database is configured.

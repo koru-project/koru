@@ -384,6 +384,21 @@ export interface OnDemandState {
   failures_1h_limit: number
 }
 
+/** A `[[tcp]]` or `[[udp]]`: a port of its own forwarded whole. */
+export interface PortConfig {
+  name?: string
+  listen: string
+  upstream: string
+  proxy_protocol?: 'v1' | 'v2'
+  connect_timeout_secs?: number
+  idle_timeout_secs?: number
+  max_sessions?: number
+  ip_allow?: string[]
+  ip_deny?: string[]
+}
+
+export type EntryKind = 'streams' | 'tcp' | 'udp'
+
 export interface ConfigView {
   path: string
   text: string
@@ -465,9 +480,9 @@ export const api = {
   addSite: (site: SiteConfig, version: string, note?: string) => call<Saved>('POST', '/config/sites', { site, version, note }),
   saveSite: (index: number, site: SiteConfig, version: string, note?: string) => call<Saved>('PUT', `/config/sites/${index}`, { site, version, note }),
   saveServer: (server: ServerSettings, version: string) => call<Saved>('PUT', '/config/server', { server, version }),
-  addStream: (stream: StreamConfig, version: string) => call<Saved>('POST', '/config/streams', { stream, version }),
-  saveStream: (index: number, stream: StreamConfig, version: string) => call<Saved>('PUT', `/config/streams/${index}`, { stream, version }),
-  removeStream: (index: number, version: string) => call<Saved>('DELETE', `/config/streams/${index}${query({ version })}`),
+  addEntry: (kind: EntryKind, entry: StreamConfig | PortConfig, version: string) => call<Saved>('POST', `/config/${kind}`, { entry, version }),
+  saveEntry: (kind: EntryKind, index: number, entry: StreamConfig | PortConfig, version: string) => call<Saved>('PUT', `/config/${kind}/${index}`, { entry, version }),
+  removeEntry: (kind: EntryKind, index: number, version: string) => call<Saved>('DELETE', `/config/${kind}/${index}${query({ version })}`),
   removeSite: (index: number, version: string) => call<Saved>('DELETE', `/config/sites/${index}${query({ version })}`),
   history: () => call<HistoryEntry[]>('GET', '/config/history'),
   historyText: (id: number) => call<{ text: string }>('GET', `/config/history/${id}`),

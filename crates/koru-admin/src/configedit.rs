@@ -199,15 +199,20 @@ fn parse_doc(text: &str) -> Result<DocumentMut> {
 pub enum List {
     Site,
     Stream,
+    Tcp,
+    Udp,
 }
 
 const STREAM_ORDER: &[&str] = &["hosts", "upstream", "proxy_protocol", "connect_timeout_secs"];
+const PORT_ORDER: &[&str] = &["name", "listen", "upstream", "proxy_protocol", "connect_timeout_secs", "idle_timeout_secs", "max_sessions", "ip_allow", "ip_deny"];
 
 impl List {
     fn key(self) -> &'static str {
         match self {
             List::Site => "site",
             List::Stream => "stream",
+            List::Tcp => "tcp",
+            List::Udp => "udp",
         }
     }
 
@@ -215,6 +220,7 @@ impl List {
         match self {
             List::Site => SITE_ORDER,
             List::Stream => STREAM_ORDER,
+            List::Tcp | List::Udp => PORT_ORDER,
         }
     }
 }

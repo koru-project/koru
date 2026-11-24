@@ -81,8 +81,17 @@ expect "route in force"                  301 -H 'Host: app.test' "http://127.0.0
 check  "header in force"                 'x-frame-options: DENY' "$(curl -s -D - -o /dev/null -H 'Host: app.test' "http://127.0.0.1:18181/" | tr 'XFO' 'xfo')"
 check  "status: upstream health"         '"upstream_health":[{"upstream":"http://127.0.0.1:19102","state":"up"}]' "$(curl -s -b "$jar" "$api/status")"
 version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
-check  "stream checked like the file"    'needs server.listen_https' "$(post POST /config/streams "{\"version\":\"$version\",\"stream\":{\"hosts\":[\"turn.test\"],\"upstream\":\"127.0.0.1:3478\"}}")"
+check  "stream checked like the file"    'needs server.listen_https' "$(post POST /config/streams "{\"version\":\"$version\",\"entry\":{\"hosts\":[\"turn.test\"],\"upstream\":\"127.0.0.1:3478\"}}")"
 check  "… and not written"               '0' "$(grep -c turn.test "$work/koru.toml")"
+version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+added=$(post POST /config/tcp "{\"version\":\"$version\",\"entry\":{\"name\":\"smtp\",\"listen\":\"127.0.0.1:18125\",\"upstream\":\"127.0.0.1:2525\"}}")
+check  "tcp port added"                  '"changed":true' "$added"
+check  "… needs a restart, says so"      'take effect on restart' "$added"
+check  "… written as [[tcp]]"            'listen = "127.0.0.1:18125"' "$(cat "$work/koru.toml")"
+version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+check  "tcp port removed"                '"changed":true' "$(post DELETE "/config/tcp/0?version=$version")"
+check  "… gone from the file"            '0' "$(grep -c 18125 "$work/koru.toml")"
+check  "an unknown list"                 'no such list' "$(post POST /config/ftp '{"version":"x","entry":{}}')"
 version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 check  "server settings saved"           '"changed":true' "$(post PUT /config/server "{\"version\":\"$version\",\"server\":{\"block_contact\":\"ops@example.com\",\"health_path\":\"/healthz\"}}")"
 check  "… written to [server]"           'block_contact = "ops@example.com"' "$(cat "$work/koru.toml")"

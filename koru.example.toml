@@ -358,3 +358,28 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # upstream = "10.0.0.5:5349"               # host:port
 # proxy_protocol = "v2"                    # tell the upstream the client's address: "v1" | "v2" (default: no header)
 # connect_timeout_secs = 5
+
+# Ports of their own, forwarded whole to an upstream: TURN on 3478, mail
+# ports, SSH. Not inspected. The listen address is bound at start (a new or
+# moved port needs a restart); the rest follows reloads. Clients from
+# server.proxy_protocol_from are named by their balancer's PROXY header.
+# [[tcp]]
+# name = "turn-tcp"                        # for logs; default: the listen address
+# listen = "0.0.0.0:3478"
+# upstream = "10.0.0.5:3478"
+# proxy_protocol = "v2"                    # optional, as for [[stream]]
+# connect_timeout_secs = 5
+# idle_timeout_secs = 600                  # close after this long quiet both ways (default: never)
+# ip_allow = []                            # when set, only these clients
+# ip_deny = ["203.0.113.0/24"]
+#
+# UDP: one session per client address, each with its own socket to the
+# upstream so replies find their client. The upstream sees koru's address
+# (UDP servers rarely read a PROXY header).
+# [[udp]]
+# name = "turn-udp"
+# listen = "0.0.0.0:3478"                  # the same port number as a [[tcp]] is fine
+# upstream = "10.0.0.5:3478"
+# idle_timeout_secs = 60                   # a session ends after this long without a datagram
+# max_sessions = 10000                     # clients at once; datagrams from more are dropped
+# ip_deny = []

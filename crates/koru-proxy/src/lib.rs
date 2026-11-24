@@ -21,6 +21,7 @@ pub mod stream;
 pub mod rules;
 pub mod telemetry;
 pub mod tls;
+pub mod udp;
 pub mod upstream;
 
 use std::path::PathBuf;
@@ -148,7 +149,7 @@ impl Reloader {
             .map_err(|e| format!("cannot read {}: {e}", self.path.display()))
             .and_then(|text| Config::parse(&text).map(|c| (c, text)).map_err(|e| describe(&e)))
             .and_then(|(config, text)| {
-                let listeners: Vec<String> = config.listen_http.iter().chain(&config.listen_https).cloned().collect();
+                let listeners = listener_list(&config);
                 if listeners != self.listeners {
                     warnings.push("listener addresses changed; they take effect on restart".to_string());
                 }
@@ -236,6 +237,12 @@ impl BackgroundService for Reloader {
     }
 }
 
+/// Every address koru listens on, as text: a change needs a restart.
+fn listener_list(config: &Config) -> Vec<String> {
+    let ports = config.tcp.iter().map(|t| format!("tcp {}", t.listen)).chain(config.udp.iter().map(|u| format!("udp {}", u.listen)));
+    config.listen_http.iter().chain(&config.listen_https).cloned().chain(ports).collect()
+}
+
 /// Start the proxy and serve until the process is signalled. Never returns.
 ///
 /// With `config_path`, SIGHUP re-reads that file and applies it without
@@ -263,6 +270,8 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     server.bootstrap();
 
     let listen_http = config.listen_http.clone();
+    let listeners = listener_list(&config);
+    let udp_routes = config.udp.clone();
     let listen_https = config.listen_https.clone();
     let admin = config.admin.clone();
     let client_cas = (config.client_cas.clone(), config.client_cert_required);
@@ -343,6 +352,10 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
         log::info!("listening on https://{addr}");
         service.add_tcp(addr);
     }
+    for t in &runtime.load().tcp {
+        log::info!("listening on tcp://{} (to {})", t.listen, t.target);
+        service.add_tcp(&t.listen.to_string());
+    }
     server.add_service(service);
 
     let applied = Arc::new(ArcSwap::from_pointee(Applied { text, at: epoch_secs() }));
@@ -351,7 +364,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     if let Some(path) = &config_path {
         let (tx, rx) = mpsc::channel(4);
         reload_tx = Some(tx);
-        let listeners = listen_http.iter().chain(&listen_https).cloned().collect();
+        let listeners = listeners.clone();
         server.add_service(background_service(
             "config reload",
             Reloader {
@@ -378,6 +391,9 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
         log::info!("acme: certificates from {} are kept in {}", settings.directory, settings.dir.display());
         let dns = settings.dns.clone().map(|dns| dns01::Cloudflare::new(dns, http.clone()));
         server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake, dns }));
+    }
+    if !udp_routes.is_empty() {
+        server.add_service(background_service("udp", udp::UdpService::bind(&udp_routes, runtime.clone(), resolver.clone())?));
     }
     server.add_service(background_service("health checks", upstream::Checker { runtime: runtime.clone(), resolver: resolver.clone() }));
     if !upstream_names.is_empty() {

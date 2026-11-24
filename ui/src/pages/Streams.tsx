@@ -27,14 +27,14 @@ export default function Streams({ config }: { config: ConfigView }) {
   const done = () => void client.invalidateQueries({ queryKey: ['config'] })
 
   const save = useMutation({
-    mutationFn: () => (editing === -1 ? api.addStream(clean(draft), config.version) : api.saveStream(editing ?? 0, clean(draft), config.version)),
+    mutationFn: () => (editing === -1 ? api.addEntry('streams', clean(draft), config.version) : api.saveEntry('streams', editing ?? 0, clean(draft), config.version)),
     onSuccess: () => {
       setEditing(null)
       done()
     },
   })
   const remove = useMutation({
-    mutationFn: (i: number) => api.removeStream(i, config.version),
+    mutationFn: (i: number) => api.removeEntry('streams', i, config.version),
     onSuccess: () => {
       setRemoving(null)
       done()

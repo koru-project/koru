@@ -571,5 +571,30 @@
     "orders3h": "3 saatteki siparişler (CA sınırı)",
     "failures": "Bir ad için bu saatteki en çok başarısız doğrulama (CA sınırı)",
     "near": "Bir sınıra yakın: yeni sertifikalar bir süre reddedilebilir."
+  },
+  "ports": {
+    "title": "TCP ve UDP bağlantı noktaları",
+    "sub": "Bir hedef sunucuya olduğu gibi iletilen kendi bağlantı noktaları; örneğin 3478 üzerindeki TURN ya da posta bağlantı noktaları. İncelenmez. Her biri yapılandırma dosyasında bir [[tcp]] ya da [[udp]] bölümüdür.",
+    "add": "Bağlantı noktası ekle",
+    "none": "İletilen TCP ya da UDP bağlantı noktası yok.",
+    "protocol": "Protokol",
+    "listen": "Dinlenecek adres",
+    "listenHint": "ip:port; tüm adresler için 0.0.0.0. koru'nun zaten kullandığı bir bağlantı noktası olamaz.",
+    "upstreamHint": "Trafiğin iletileceği host:port.",
+    "name": "Ad",
+    "nameHint": "Günlükler için; isteğe bağlı.",
+    "maxSessions": "Aynı anda istemci",
+    "maxSessionsHint": "Daha fazla istemciden gelen veri paketleri atılır (varsayılan 10.000).",
+    "idle": "Boşta kalma zaman aşımı (saniye)",
+    "idleTcp": "İki yönde de bu kadar sessiz kalan bağlantıyı kapat. Boşsa hiçbir zaman.",
+    "idleUdp": "Bir istemcinin oturumu bu süre boyunca veri paketi gelmezse sona erer (varsayılan 60).",
+    "allow": "Yalnızca bu istemciler",
+    "allowHint": "Her satıra bir adres ya da aralık; boşsa reddedilmeyen herkes.",
+    "deny": "Bu istemcileri reddet",
+    "editTitle": "Bağlantı noktasını düzenle",
+    "restart": "Yeni bir bağlantı noktası ya da değişen dinleme adresi koru yeniden başladığında geçerli olur. Gerisi hemen uygulanır.",
+    "udpNote": "Hedef sunucu istemcinin değil koru'nun adresini görür: UDP sunucuları PROXY protokolünü nadiren okur.",
+    "remove": "{{name}} kaldırılsın",
+    "removeBody": "Bağlantı noktası koru yeniden başladığında iletilmeyi bırakır."
   }
 }

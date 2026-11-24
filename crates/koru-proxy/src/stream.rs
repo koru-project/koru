@@ -43,6 +43,165 @@ fn default_connect_timeout() -> u64 {
     5
 }
 
+/// `[[tcp]]` or `[[udp]]` as written in the file: a port of its own,
+/// forwarded whole to one upstream.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawPort {
+    listen: String,
+    upstream: String,
+    name: Option<String>,
+    /// TCP only.
+    proxy_protocol: Option<String>,
+    #[serde(default = "default_connect_timeout")]
+    connect_timeout_secs: u64,
+    /// TCP: none unless set. UDP: 60 seconds unless set.
+    idle_timeout_secs: Option<u64>,
+    /// UDP only: client sessions at once.
+    max_sessions: Option<usize>,
+    #[serde(default)]
+    ip_allow: Vec<String>,
+    #[serde(default)]
+    ip_deny: Vec<String>,
+}
+
+/// Where a connection is forwarded: an upstream `host:port`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub host: String,
+    pub port: u16,
+    pub ip: Option<IpAddr>,
+}
+
+impl Target {
+    pub fn parse(upstream: &str) -> Result<Self, String> {
+        let (host, port) = upstream.rsplit_once(':').ok_or_else(|| format!("upstream {upstream:?} must be host:port"))?;
+        let port: u16 = port.parse().map_err(|_| format!("upstream {upstream:?} must be host:port"))?;
+        let host = host.trim_matches(['[', ']']).to_string();
+        if host.is_empty() || host.contains(['/', ' ']) || port == 0 {
+            return Err(format!("upstream {upstream:?} must be host:port, without a scheme: the connection is passed on as it is"));
+        }
+        Ok(Self { ip: host.parse().ok(), host, port })
+    }
+
+    /// The upstream's name, when it is given as one (to resolve ahead).
+    pub fn host_name(&self) -> Option<&str> {
+        self.ip.is_none().then_some(self.host.as_str())
+    }
+
+    pub async fn address(&self, resolver: &Arc<Resolver>) -> Result<SocketAddr, String> {
+        let ip = match self.ip {
+            Some(ip) => ip,
+            None => resolver.resolve(&self.host).await?,
+        };
+        Ok(SocketAddr::new(ip, self.port))
+    }
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.host.contains(':') { write!(f, "[{}]:{}", self.host, self.port) } else { write!(f, "{}:{}", self.host, self.port) }
+    }
+}
+
+/// Which protocol a `[[tcp]]` or `[[udp]]` entry forwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    Tcp,
+    Udp,
+}
+
+/// One `[[tcp]]` or `[[udp]]`.
+#[derive(Debug, Clone)]
+pub struct PortRoute {
+    /// For logs: `name`, or the listen address.
+    pub name: String,
+    pub listen: SocketAddr,
+    pub target: Target,
+    pub proxy_protocol: Option<ProxyProtocol>,
+    pub connect_timeout: Duration,
+    pub idle_timeout: Option<Duration>,
+    pub max_sessions: usize,
+    pub ip_allow: crate::policy::IpSet,
+    pub ip_deny: crate::policy::IpSet,
+}
+
+impl PortRoute {
+    pub fn parse(raw: RawPort, transport: Transport) -> Result<Self, String> {
+        let listen: SocketAddr = raw.listen.parse().map_err(|_| format!("listen {:?} must be an ip:port address", raw.listen))?;
+        let target = Target::parse(&raw.upstream)?;
+        let proxy_protocol = match (raw.proxy_protocol.as_deref(), transport) {
+            (None, _) => None,
+            (Some(_), Transport::Udp) => return Err("proxy_protocol is for [[tcp]]; UDP upstreams rarely read it".into()),
+            (Some("v1"), _) => Some(ProxyProtocol::V1),
+            (Some("v2"), _) => Some(ProxyProtocol::V2),
+            (Some(other), _) => return Err(format!("proxy_protocol must be \"v1\" or \"v2\", not {other:?}")),
+        };
+        if raw.max_sessions.is_some() && transport == Transport::Tcp {
+            return Err("max_sessions is for [[udp]]".into());
+        }
+        if raw.connect_timeout_secs == 0 || raw.idle_timeout_secs == Some(0) || raw.max_sessions == Some(0) {
+            return Err("connect_timeout_secs, idle_timeout_secs and max_sessions must be at least 1".into());
+        }
+        let idle_timeout = match transport {
+            Transport::Tcp => raw.idle_timeout_secs.map(Duration::from_secs),
+            Transport::Udp => Some(Duration::from_secs(raw.idle_timeout_secs.unwrap_or(60))),
+        };
+        Ok(Self {
+            name: raw.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| raw.listen.clone()),
+            listen,
+            target,
+            proxy_protocol,
+            connect_timeout: Duration::from_secs(raw.connect_timeout_secs),
+            idle_timeout,
+            max_sessions: raw.max_sessions.unwrap_or(10_000),
+            ip_allow: crate::policy::IpSet::parse(&raw.ip_allow).map_err(|e| format!("ip_allow: {e}"))?,
+            ip_deny: crate::policy::IpSet::parse(&raw.ip_deny).map_err(|e| format!("ip_deny: {e}"))?,
+        })
+    }
+
+    /// Whether a connection that arrived on `local` is for this entry.
+    pub fn listens_on(&self, local: SocketAddr) -> bool {
+        self.listen.port() == local.port() && (self.listen.ip().is_unspecified() || self.listen.ip() == local.ip())
+    }
+
+    /// Whether this client may use it.
+    pub fn admits(&self, client: Option<IpAddr>) -> bool {
+        let Some(ip) = client else { return self.ip_allow.is_empty() };
+        !self.ip_deny.contains(ip) && (self.ip_allow.is_empty() || self.ip_allow.contains(ip))
+    }
+}
+
+/// Copy both ways until both sides are done, or nothing has moved either
+/// way for `idle`. Returns (bytes from `a`, bytes from `b`).
+pub async fn copy_both<A, B>(a: &mut A, b: &mut B, idle: Option<Duration>) -> std::io::Result<(u64, u64)>
+where
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let Some(idle) = idle else { return tokio::io::copy_bidirectional(a, b).await };
+    let (mut ar, mut aw) = tokio::io::split(a);
+    let (mut br, mut bw) = tokio::io::split(b);
+    let (mut abuf, mut bbuf) = (vec![0u8; 16 * 1024], vec![0u8; 16 * 1024]);
+    let (mut from_a, mut from_b) = (0u64, 0u64);
+    let (mut a_open, mut b_open) = (true, true);
+    while a_open || b_open {
+        tokio::select! {
+            r = ar.read(&mut abuf), if a_open => {
+                let n = r?;
+                if n == 0 { a_open = false; let _ = bw.shutdown().await; } else { bw.write_all(&abuf[..n]).await?; from_a += n as u64; }
+            }
+            r = br.read(&mut bbuf), if b_open => {
+                let n = r?;
+                if n == 0 { b_open = false; let _ = aw.shutdown().await; } else { aw.write_all(&bbuf[..n]).await?; from_b += n as u64; }
+            }
+            () = tokio::time::sleep(idle) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("idle for {}s", idle.as_secs()))),
+        }
+    }
+    Ok((from_a, from_b))
+}
+
 /// The header that tells the upstream who the client is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxyProtocol {
@@ -317,25 +476,42 @@ impl Router {
         }
     }
 
-    /// Carry bytes both ways until either side is done.
-    async fn pass_through(&self, mut l4: pingora::protocols::l4::stream::Stream, route: &StreamRoute, name: &str, client: Option<SocketAddr>, local: Option<SocketAddr>) {
+    /// A `[[stream]]` connection: carried both ways to its upstream.
+    async fn pass_through(&self, l4: pingora::protocols::l4::stream::Stream, route: &StreamRoute, name: &str, client: Option<SocketAddr>, local: Option<SocketAddr>) {
+        let target = Target { host: route.host.clone(), port: route.port, ip: route.ip };
+        self.forward(l4, "stream", name, &target, route.proxy_protocol, route.connect_timeout, None, client, local).await;
+    }
+
+    /// Carry bytes both ways between a connection and `target` until
+    /// either side is done (or, with `idle`, nothing moves for that long),
+    /// and write one access-log line.
+    #[allow(clippy::too_many_arguments)]
+    async fn forward(
+        &self,
+        mut l4: pingora::protocols::l4::stream::Stream,
+        kind: &str,
+        name: &str,
+        target: &Target,
+        proxy_protocol: Option<ProxyProtocol>,
+        connect_timeout: Duration,
+        idle: Option<Duration>,
+        client: Option<SocketAddr>,
+        local: Option<SocketAddr>,
+    ) {
         let started = Instant::now();
         let connect = async {
-            let ip = match route.ip {
-                Some(ip) => ip,
-                None => self.resolver.resolve(&route.host).await?,
-            };
-            let mut up = tokio::net::TcpStream::connect(SocketAddr::new(ip, route.port)).await.map_err(|e| e.to_string())?;
+            let addr = target.address(&self.resolver).await?;
+            let mut up = tokio::net::TcpStream::connect(addr).await.map_err(|e| e.to_string())?;
             let _ = up.set_nodelay(true);
-            if let (Some(version), Some(client), Some(local)) = (route.proxy_protocol, client, local) {
+            if let (Some(version), Some(client), Some(local)) = (proxy_protocol, client, local) {
                 up.write_all(&proxy_header(version, client, local)).await.map_err(|e| e.to_string())?;
             }
             Ok::<_, String>(up)
         };
-        let outcome = match tokio::time::timeout(route.connect_timeout, connect).await {
-            Ok(Ok(mut up)) => tokio::io::copy_bidirectional(&mut l4, &mut up).await.map_err(|e| e.to_string()),
+        let outcome = match tokio::time::timeout(connect_timeout, connect).await {
+            Ok(Ok(mut up)) => copy_both(&mut l4, &mut up, idle).await.map_err(|e| e.to_string()),
             Ok(Err(e)) => Err(format!("cannot connect: {e}")),
-            Err(_) => Err(format!("cannot connect: no answer in {}s", route.connect_timeout.as_secs())),
+            Err(_) => Err(format!("cannot connect: no answer in {}s", connect_timeout.as_secs())),
         };
         let (sent, received, error) = match outcome {
             Ok((from_client, to_client)) => (from_client, to_client, None),
@@ -344,12 +520,12 @@ impl Router {
         if let Some(e) = &error
             && e.starts_with("cannot connect")
         {
-            log::warn!("stream {name}: upstream {}:{}: {e}", route.host, route.port);
+            log::warn!("{kind} {name}: upstream {target}: {e}");
         }
         self.runtime.load().log_stream(serde_json::json!({
-            "stream": name,
+            kind: name,
             "client": client.map(|a| a.ip().to_string()),
-            "upstream": format!("{}:{}", route.host, route.port),
+            "upstream": target.to_string(),
             "bytes_from_client": sent,
             "bytes_to_client": received,
             "duration_ms": started.elapsed().as_millis() as u64,
@@ -371,7 +547,9 @@ impl ServerApp for Router {
         let rt = self.runtime.load_full();
         let balancer = client.is_some_and(|c| rt.proxy_protocol_from.contains(c.ip()));
         let https = self.acceptor.is_some() && local.is_some_and(|l| self.is_https(l));
-        if !balancer && !https {
+        // A [[tcp]] port: forwarded whole, never HTTP.
+        let tcp = local.and_then(|l| rt.tcp.iter().find(|t| t.listens_on(l)).cloned());
+        if !balancer && !https && tcp.is_none() {
             return self.http.process_new(session, shutdown).await;
         }
         // Only a plain TCP connection can be peeked at and handed on.
@@ -391,15 +569,24 @@ impl ServerApp for Router {
                 }
                 Err(_) => return None,
             }
-            if !https {
-                // Plain HTTP: its later requests come back here without a
-                // header, so they are served here, not handed back.
-                let mut next: Stream = l4;
-                while let Some(again) = self.http.process_new(next, shutdown).await {
-                    next = again;
-                }
+        }
+        if let Some(t) = tcp {
+            if !t.admits(client.map(|c| c.ip())) {
+                log::debug!("tcp {}: {client:?} is not allowed", t.name);
+                rt.log_stream(serde_json::json!({ "tcp": t.name, "client": client.map(|a| a.ip().to_string()), "error": "client address not allowed" }));
                 return None;
             }
+            self.forward(*l4, "tcp", &t.name, &t.target, t.proxy_protocol, t.connect_timeout, t.idle_timeout, client, local).await;
+            return None;
+        }
+        if balancer && !https {
+            // Plain HTTP: its later requests come back here without a
+            // header, so they are served here, not handed back.
+            let mut next: Stream = l4;
+            while let Some(again) = self.http.process_new(next, shutdown).await {
+                next = again;
+            }
+            return None;
         }
         let Some(acceptor) = &self.acceptor else { return None };
 
@@ -497,6 +684,54 @@ pub mod tests {
         record.extend_from_slice(&(hello.len() as u16).to_be_bytes());
         record.extend_from_slice(&hello);
         record
+    }
+
+    fn port(toml_text: &str, t: Transport) -> Result<PortRoute, String> {
+        PortRoute::parse(toml::from_str(toml_text).map_err(|e| e.to_string())?, t)
+    }
+
+    #[test]
+    fn ports() {
+        let p = port("listen = \"0.0.0.0:3478\"\nupstream = \"turn:3478\"\nip_deny = [\"203.0.113.0/24\"]", Transport::Tcp).unwrap();
+        assert_eq!((p.name.as_str(), p.target.to_string(), p.idle_timeout), ("0.0.0.0:3478", "turn:3478".to_string(), None));
+        assert!(p.listens_on("10.0.0.2:3478".parse().unwrap()) && !p.listens_on("10.0.0.2:3479".parse().unwrap()));
+        assert!(p.admits(Some("198.51.100.1".parse().unwrap())) && !p.admits(Some("203.0.113.9".parse().unwrap())));
+        let only = port("listen = \"127.0.0.1:25\"\nupstream = \"[2001:db8::5]:25\"\nip_allow = [\"10.0.0.0/8\"]\nname = \"smtp\"", Transport::Tcp).unwrap();
+        assert_eq!((only.name.as_str(), only.target.to_string()), ("smtp", "[2001:db8::5]:25".to_string()));
+        assert!(!only.admits(Some("198.51.100.1".parse().unwrap())) && only.admits(Some("10.1.2.3".parse().unwrap())) && !only.admits(None));
+        assert!(!only.listens_on("127.0.0.2:25".parse().unwrap()));
+        let u = port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"", Transport::Udp).unwrap();
+        assert_eq!((u.idle_timeout, u.max_sessions), (Some(Duration::from_secs(60)), 10_000));
+        assert!(port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"\nproxy_protocol = \"v2\"", Transport::Udp).unwrap_err().contains("for [[tcp]]"));
+        assert!(port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"\nmax_sessions = 5", Transport::Tcp).unwrap_err().contains("for [[udp]]"));
+        assert!(port("listen = \"3478\"\nupstream = \"10.0.0.5:3478\"", Transport::Tcp).unwrap_err().contains("ip:port"));
+        assert!(port("listen = \"0.0.0.0:1\"\nupstream = \"http://x:1\"", Transport::Tcp).unwrap_err().contains("without a scheme"));
+    }
+
+    #[tokio::test]
+    async fn copy_both_ends_when_idle() {
+        let (mut a, mut a_peer) = tokio::io::duplex(64);
+        let (mut b, mut b_peer) = tokio::io::duplex(64);
+        let copy = tokio::spawn(async move { copy_both(&mut a_peer, &mut b_peer, Some(Duration::from_millis(200))).await });
+        a.write_all(b"ping").await.unwrap();
+        let mut got = [0u8; 4];
+        tokio::io::AsyncReadExt::read_exact(&mut b, &mut got).await.unwrap();
+        assert_eq!(&got, b"ping");
+        let err = copy.await.unwrap().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        // Without an idle limit, both ends closing ends it with the counts.
+        let (mut a, mut a_peer) = tokio::io::duplex(64);
+        let (mut b, mut b_peer) = tokio::io::duplex(64);
+        let copy = tokio::spawn(async move { copy_both(&mut a_peer, &mut b_peer, None).await });
+        a.write_all(b"abc").await.unwrap();
+        b.write_all(b"de").await.unwrap();
+        a.shutdown().await.unwrap();
+        b.shutdown().await.unwrap();
+        let (mut at_a, mut at_b) = (Vec::new(), Vec::new());
+        tokio::io::AsyncReadExt::read_to_end(&mut a, &mut at_a).await.unwrap();
+        tokio::io::AsyncReadExt::read_to_end(&mut b, &mut at_b).await.unwrap();
+        assert_eq!((at_a.as_slice(), at_b.as_slice()), (b"de".as_slice(), b"abc".as_slice()));
+        assert_eq!(copy.await.unwrap().unwrap(), (3, 2));
     }
 
     #[test]

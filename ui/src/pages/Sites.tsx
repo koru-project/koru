@@ -6,6 +6,7 @@ import { CornerUpRight, Folder, Lock, Pencil, Plus } from 'lucide-react'
 import { api } from '../api'
 import { Empty, ModeBadge, Notice, errorText } from '../components/ui'
 import Streams from './Streams'
+import Ports from './Ports'
 import OnDemand from './OnDemand'
 
 export default function Sites() {
@@ -112,6 +113,7 @@ export default function Sites() {
         )}
       </section>
       {config.data && <Streams config={config.data} />}
+      {config.data && <Ports config={config.data} />}
       <OnDemand />
     </>
   )

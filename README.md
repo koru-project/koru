@@ -44,6 +44,8 @@ or only logs them while you find out what your traffic looks like.
   another service), client certificates (mTLS) with koru's own CA.
 - TCP pass-through by server name on the HTTPS port, with the PROXY
   protocol: a TURN relay can share 443 with the web sites.
+- TCP and UDP ports of their own forwarded to an upstream (TURN on 3478,
+  mail ports), with IP lists, idle timeouts and the PROXY protocol for TCP.
 - Behind a load balancer: the PROXY protocol from it (v1 and v2), or
   X-Forwarded-For from proxies you trust, gives the real client address.
 - Bodies that stream through uninspected where you say so, and logs that
@@ -293,7 +295,7 @@ tuning the engine, so expect lower numbers on traffic it has not seen.
 
 ## What it does not do (yet)
 
-- HTTP/3, UDP proxying, TCP proxying other than by TLS server name,
+- HTTP/3, inspection of TCP and UDP traffic (it is forwarded as it is),
   response caching, FastCGI.
 - Load balancing other than round-robin.
 - DNS providers other than Cloudflare for DNS-01.
@@ -321,6 +323,7 @@ scripts/gate-test.sh             # forward auth, self-signed upstreams, streamin
 scripts/privacy-test.sh          # log privacy, uninspected uploads
 scripts/stream-test.sh           # TCP pass-through by server name
 scripts/proxyproto-test.sh       # the PROXY protocol from a load balancer
+scripts/ports-test.sh            # TCP and UDP ports
 scripts/geo-test.sh              # countries, request log
 scripts/admin-test.sh            # admin API
 scripts/oidc-test.sh             # OIDC sign-in

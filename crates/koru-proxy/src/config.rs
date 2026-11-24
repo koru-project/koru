@@ -74,6 +74,10 @@ struct RawConfig {
     site: Vec<RawSite>,
     #[serde(default)]
     stream: Vec<crate::stream::RawStream>,
+    #[serde(default)]
+    tcp: Vec<crate::stream::RawPort>,
+    #[serde(default)]
+    udp: Vec<crate::stream::RawPort>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -766,6 +770,9 @@ pub struct Config {
     pub upstream_names: Vec<String>,
     /// Server names on the HTTPS ports that are passed through undecrypted.
     pub streams: Vec<crate::stream::StreamRoute>,
+    /// Ports of their own forwarded whole: TCP and UDP.
+    pub tcp: Vec<crate::stream::PortRoute>,
+    pub udp: Vec<crate::stream::PortRoute>,
     pub admin: Option<AdminSettings>,
 }
 
@@ -779,8 +786,8 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let raw: RawConfig = toml::from_str(text)?;
 
-        if raw.server.listen_http.is_empty() && raw.server.listen_https.is_empty() {
-            return invalid("server: at least one address is required in listen_http or listen_https");
+        if raw.server.listen_http.is_empty() && raw.server.listen_https.is_empty() && raw.tcp.is_empty() && raw.udp.is_empty() {
+            return invalid("server: at least one address is required in listen_http or listen_https (or a [[tcp]] or [[udp]] port)");
         }
         for (field, list) in [("listen_http", &raw.server.listen_http), ("listen_https", &raw.server.listen_https)] {
             for addr in list {
@@ -797,8 +804,28 @@ impl Config {
             Some(n) => n,
             None => std::thread::available_parallelism().map_or(1, |n| n.get()),
         };
-        if raw.site.is_empty() && raw.stream.is_empty() {
+        if raw.site.is_empty() && raw.stream.is_empty() && raw.tcp.is_empty() && raw.udp.is_empty() {
             return invalid("at least one [[site]] is required");
+        }
+        use crate::stream::{PortRoute, Transport};
+        let tcp = raw.tcp.into_iter().enumerate().map(|(i, r)| PortRoute::parse(r, Transport::Tcp).map_err(|e| ConfigError::Invalid(format!("tcp #{}: {e}", i + 1)))).collect::<Result<Vec<_>, _>>()?;
+        let udp = raw.udp.into_iter().enumerate().map(|(i, r)| PortRoute::parse(r, Transport::Udp).map_err(|e| ConfigError::Invalid(format!("udp #{}: {e}", i + 1)))).collect::<Result<Vec<_>, _>>()?;
+        // A TCP port is used once: by the HTTP listeners, the admin, or one [[tcp]].
+        let overlaps = |a: std::net::SocketAddr, b: std::net::SocketAddr| a.port() == b.port() && (a.ip() == b.ip() || a.ip().is_unspecified() || b.ip().is_unspecified());
+        let mut taken: Vec<(String, std::net::SocketAddr)> = raw.server.listen_http.iter().chain(&raw.server.listen_https).filter_map(|l| l.parse().ok().map(|a| (format!("listener {l}"), a))).collect();
+        if let Some(a) = raw.admin.as_ref().and_then(|a| a.listen.parse().ok()) {
+            taken.push(("admin.listen".into(), a));
+        }
+        for t in &tcp {
+            if let Some((what, _)) = taken.iter().find(|(_, a)| overlaps(*a, t.listen)) {
+                return invalid(format!("tcp {}: {} is already used by {what}", t.name, t.listen));
+            }
+            taken.push((format!("tcp {}", t.name), t.listen));
+        }
+        for (i, u) in udp.iter().enumerate() {
+            if let Some(other) = udp[..i].iter().find(|o| overlaps(o.listen, u.listen)) {
+                return invalid(format!("udp {}: {} is already used by udp {}", u.name, u.listen, other.name));
+            }
         }
         let mut streams = Vec::new();
         for (i, rs) in raw.stream.into_iter().enumerate() {
@@ -1167,7 +1194,7 @@ impl Config {
         if let Some(name) = streams.iter().flat_map(|s| s.names()).find(|n| sites.exact.contains_key(*n)) {
             return invalid(format!("{name:?} is both a [[stream]] host and a site's: a connection is passed through or handled here, not both"));
         }
-        for name in streams.iter().filter_map(|s| s.host_name()) {
+        for name in streams.iter().filter_map(|s| s.host_name()).chain(tcp.iter().chain(&udp).filter_map(|p| p.target.host_name())) {
             if !upstream_names.iter().any(|n| n == name) {
                 upstream_names.push(name.to_string());
             }
@@ -1175,7 +1202,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && streams.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) && !sites.iter().any(|s| s.on_demand_tls) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }`, \"acme\" or \"on-demand\" entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, geoip, sites, site_names, upstream_names, streams, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, geoip, sites, site_names, upstream_names, streams, tcp, udp, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 
@@ -1490,6 +1517,19 @@ redirect = "https://a{uri}"
 
     fn err(text: &str) -> String {
         Config::parse(text).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn tcp_and_udp_ports() {
+        let base = "[server]\nlisten_http=[\"0.0.0.0:80\"]\n[admin]\nlisten=\"127.0.0.1:9090\"\ndb=\"/tmp/x.db\"\n";
+        let ok = Config::parse("[server]\n[[tcp]]\nlisten=\"0.0.0.0:3478\"\nupstream=\"turn:3478\"\n[[udp]]\nlisten=\"0.0.0.0:3478\"\nupstream=\"turn:3478\"\n").unwrap();
+        assert_eq!((ok.tcp.len(), ok.udp.len()), (1, 1), "TCP and UDP on one port number; ports alone are enough");
+        assert!(ok.upstream_names.contains(&"turn".to_string()));
+        assert!(err(&format!("{base}[[tcp]]\nlisten=\"127.0.0.1:80\"\nupstream=\"a:1\"\n")).contains("already used by listener 0.0.0.0:80"));
+        assert!(err(&format!("{base}[[tcp]]\nlisten=\"0.0.0.0:9090\"\nupstream=\"a:1\"\n")).contains("already used by admin.listen"));
+        assert!(err("[server]\n[[tcp]]\nlisten=\"0.0.0.0:25\"\nupstream=\"a:1\"\n[[tcp]]\nlisten=\"10.0.0.1:25\"\nupstream=\"b:1\"\n").contains("already used by tcp 0.0.0.0:25"));
+        assert!(err("[server]\n[[udp]]\nlisten=\"0.0.0.0:53\"\nupstream=\"a:1\"\n[[udp]]\nlisten=\"0.0.0.0:53\"\nupstream=\"b:1\"\nname=\"two\"\n").contains("udp two"));
+        assert!(err("[server]\n[[udp]]\nlisten=\"0.0.0.0:53\"\nupstream=\"a:1\"\nproxy_protocol=\"v1\"\n").contains("udp #1"));
     }
 
     #[test]

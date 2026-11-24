@@ -791,33 +791,59 @@ async fn site_delete(State(s): State<S>, Authed(user): Authed, client: Client, P
 }
 
 #[derive(Deserialize, ToSchema)]
-pub struct StreamWrite {
+pub struct EntryWrite {
     pub version: String,
-    /// The stream's keys as in the file (`hosts`, `upstream`, `proxy_protocol`, `connect_timeout_secs`).
+    /// The entry's keys as in the file: for a stream `hosts`, `upstream`,
+    /// `proxy_protocol`, `connect_timeout_secs`; for a TCP or UDP port also
+    /// `listen`, `name`, `idle_timeout_secs`, `max_sessions`, `ip_allow`, `ip_deny`.
     #[schema(value_type = Object)]
-    pub stream: Value,
+    pub entry: Value,
     pub note: Option<String>,
 }
 
-#[utoipa::path(post, path = "/api/v1/config/streams", tag = "config", request_body = StreamWrite, responses((status = 200, body = Saved), (status = 409, body = ErrorBody), (status = 422, body = ErrorBody)))]
-async fn stream_add(State(s): State<S>, Authed(user): Authed, client: Client, Json(body): Json<StreamWrite>) -> ApiResult<Saved> {
-    let n = note(body.note, &format!("add stream {}", site_label(&body.stream)));
-    let stream = body.stream;
-    apply(&s, &user, client, &body.version, n, move |t| configedit::add_entry(t, configedit::List::Stream, &stream)).await
+/// `streams`, `tcp` or `udp` in a path: the list it names.
+fn entry_list(kind: &str) -> Result<configedit::List, ApiError> {
+    match kind {
+        "streams" => Ok(configedit::List::Stream),
+        "tcp" => Ok(configedit::List::Tcp),
+        "udp" => Ok(configedit::List::Udp),
+        _ => Err(err(StatusCode::NOT_FOUND, "no such list: streams, tcp or udp")),
+    }
 }
 
-#[utoipa::path(put, path = "/api/v1/config/streams/{index}", tag = "config", request_body = StreamWrite, params(("index" = usize, Path, description = "Position of the stream in the file, from 0")),
-    responses((status = 200, body = Saved), (status = 409, body = ErrorBody), (status = 422, body = ErrorBody)))]
-async fn stream_put(State(s): State<S>, Authed(user): Authed, client: Client, Path(index): Path<usize>, Json(body): Json<StreamWrite>) -> ApiResult<Saved> {
-    let n = note(body.note, &format!("edit stream {}", site_label(&body.stream)));
-    let stream = body.stream;
-    apply(&s, &user, client, &body.version, n, move |t| configedit::replace_entry(t, configedit::List::Stream, index, &stream)).await
+fn entry_label(list: configedit::List, v: &Value) -> String {
+    let name = v.get("name").and_then(Value::as_str).or_else(|| v.get("listen").and_then(Value::as_str)).map(str::to_string).unwrap_or_else(|| site_label(v));
+    let kind = match list {
+        configedit::List::Tcp => "tcp port",
+        configedit::List::Udp => "udp port",
+        _ => "stream",
+    };
+    format!("{kind} {name}")
 }
 
-#[utoipa::path(delete, path = "/api/v1/config/streams/{index}", tag = "config", params(("index" = usize, Path), VersionQuery),
+#[utoipa::path(post, path = "/api/v1/config/{kind}", tag = "config", request_body = EntryWrite, params(("kind" = String, Path, description = "streams, tcp or udp")),
     responses((status = 200, body = Saved), (status = 409, body = ErrorBody), (status = 422, body = ErrorBody)))]
-async fn stream_delete(State(s): State<S>, Authed(user): Authed, client: Client, Path(index): Path<usize>, Query(q): Query<VersionQuery>) -> ApiResult<Saved> {
-    apply(&s, &user, client, &q.version, format!("remove stream #{}", index + 1), move |t| configedit::remove_entry(t, configedit::List::Stream, index)).await
+async fn entry_add(State(s): State<S>, Authed(user): Authed, client: Client, Path(kind): Path<String>, Json(body): Json<EntryWrite>) -> ApiResult<Saved> {
+    let list = entry_list(&kind)?;
+    let n = note(body.note, &format!("add {}", entry_label(list, &body.entry)));
+    let entry = body.entry;
+    apply(&s, &user, client, &body.version, n, move |t| configedit::add_entry(t, list, &entry)).await
+}
+
+#[utoipa::path(put, path = "/api/v1/config/{kind}/{index}", tag = "config", request_body = EntryWrite, params(("kind" = String, Path, description = "streams, tcp or udp"), ("index" = usize, Path, description = "Position in the file, from 0")),
+    responses((status = 200, body = Saved), (status = 409, body = ErrorBody), (status = 422, body = ErrorBody)))]
+async fn entry_put(State(s): State<S>, Authed(user): Authed, client: Client, Path((kind, index)): Path<(String, usize)>, Json(body): Json<EntryWrite>) -> ApiResult<Saved> {
+    let list = entry_list(&kind)?;
+    let n = note(body.note, &format!("edit {}", entry_label(list, &body.entry)));
+    let entry = body.entry;
+    apply(&s, &user, client, &body.version, n, move |t| configedit::replace_entry(t, list, index, &entry)).await
+}
+
+#[utoipa::path(delete, path = "/api/v1/config/{kind}/{index}", tag = "config", params(("kind" = String, Path, description = "streams, tcp or udp"), ("index" = usize, Path), VersionQuery),
+    responses((status = 200, body = Saved), (status = 409, body = ErrorBody), (status = 422, body = ErrorBody)))]
+async fn entry_delete(State(s): State<S>, Authed(user): Authed, client: Client, Path((kind, index)): Path<(String, usize)>, Query(q): Query<VersionQuery>) -> ApiResult<Saved> {
+    let list = entry_list(&kind)?;
+    apply(&s, &user, client, &q.version, format!("remove {kind} #{}", index + 1), move |t| configedit::remove_entry(t, list, index)).await
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -960,7 +986,7 @@ async fn hash_password(_: Authed, Json(body): Json<HashRequest>) -> ApiResult<Ha
     info(title = "koru admin API", description = "Manage a running koru: status, events and the configuration file."),
     paths(
         auth_state, login, logout, change_password, status, traffic, requests, events, event, event_stats, detectors,
-        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, stream_add, stream_put, stream_delete, server_put, hash_password, history, history_entry, users, user_add, user_password, user_delete, audit,
+        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, entry_add, entry_put, entry_delete, server_put, hash_password, history, history_entry, users, user_add, user_password, user_delete, audit,
         crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke, crate::ca::delete, on_demand
     ),
     tags(
@@ -1045,8 +1071,8 @@ pub fn router(state: S) -> Router {
         .route("/config/sites", post(site_add))
         .route("/config/sites/{index}", put(site_put).delete(site_delete))
         .route("/config/server", put(server_put))
-        .route("/config/streams", post(stream_add))
-        .route("/config/streams/{index}", put(stream_put).delete(stream_delete))
+        .route("/config/{kind}", post(entry_add))
+        .route("/config/{kind}/{index}", put(entry_put).delete(entry_delete))
         .route("/config/history", get(history))
         .route("/config/history/{id}", get(history_entry))
         .route("/ca", get(crate::ca::list).post(crate::ca::create))

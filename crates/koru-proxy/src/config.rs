@@ -236,6 +236,9 @@ struct RawServer {
     threads: Option<usize>,
     #[serde(default)]
     trusted_proxies: Vec<String>,
+    /// Load balancers that put the PROXY protocol header on their connections.
+    #[serde(default)]
+    proxy_protocol_from: Vec<String>,
     event_log: Option<String>,
     access_log: Option<String>,
     health_path: Option<String>,
@@ -665,6 +668,9 @@ pub struct Config {
     pub threads: usize,
     /// Proxies in front of koru whose `X-Forwarded-For` is believed.
     pub trusted_proxies: IpSet,
+    /// Connections from these must start with a PROXY protocol header,
+    /// which gives the client's address.
+    pub proxy_protocol_from: IpSet,
     /// File that receives one JSON line per event; the process log if unset.
     pub event_log: Option<String>,
     /// File that receives one JSON line per request; none if unset.
@@ -733,6 +739,7 @@ impl Config {
         }
         let geoip = raw.server.geoip_db.as_deref().map(crate::geo::GeoIp::open).transpose().map_err(|e| ConfigError::Invalid(format!("server.geoip_db: {e}")))?.map(Arc::new);
         let trusted_proxies = IpSet::parse(&raw.server.trusted_proxies).map_err(|e| ConfigError::Invalid(format!("server.trusted_proxies: {e}")))?;
+        let proxy_protocol_from = IpSet::parse(&raw.server.proxy_protocol_from).map_err(|e| ConfigError::Invalid(format!("server.proxy_protocol_from: {e}")))?;
         let known = koru_engine::Engine::new().detector_names();
 
         let mut acme_certificates = Vec::new();
@@ -1082,7 +1089,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && streams.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }` entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, geoip, sites, site_names, upstream_names, streams, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, geoip, sites, site_names, upstream_names, streams, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 

@@ -354,6 +354,7 @@ export interface StreamConfig {
 export interface ServerSettings {
   block_contact?: string | null
   trusted_proxies?: string[] | null
+  proxy_protocol_from?: string[] | null
   health_path?: string | null
   geoip_db?: string | null
   event_log?: string | null

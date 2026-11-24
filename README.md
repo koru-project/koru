@@ -42,6 +42,8 @@ or only logs them while you find out what your traffic looks like.
   another service), client certificates (mTLS) with koru's own CA.
 - TCP pass-through by server name on the HTTPS port, with the PROXY
   protocol: a TURN relay can share 443 with the web sites.
+- Behind a load balancer: the PROXY protocol from it (v1 and v2), or
+  X-Forwarded-For from proxies you trust, gives the real client address.
 - Bodies that stream through uninspected where you say so, and logs that
   leave out query strings and path ids where they carry secrets.
 - Reload without dropping connections.
@@ -316,6 +318,7 @@ scripts/static-test.sh           # files, compression, error pages, basic auth
 scripts/gate-test.sh             # forward auth, self-signed upstreams, streaming
 scripts/privacy-test.sh          # log privacy, uninspected uploads
 scripts/stream-test.sh           # TCP pass-through by server name
+scripts/proxyproto-test.sh       # the PROXY protocol from a load balancer
 scripts/geo-test.sh              # countries, request log
 scripts/admin-test.sh            # admin API
 scripts/oidc-test.sh             # OIDC sign-in

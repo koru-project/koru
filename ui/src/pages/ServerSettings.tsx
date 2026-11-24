@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { api, type ConfigView, type ServerSettings as Settings } from '../api'
 import { Field, LinesInput, Notice, errorText } from '../components/ui'
 
-const KEYS = ['block_contact', 'trusted_proxies', 'health_path', 'geoip_db', 'event_log', 'access_log'] as const
+const KEYS = ['block_contact', 'trusted_proxies', 'proxy_protocol_from', 'health_path', 'geoip_db', 'event_log', 'access_log'] as const
 
 function fromFile(config: ConfigView): Settings {
   const server = (config.parsed?.server ?? {}) as Record<string, unknown>
@@ -24,7 +24,7 @@ export default function ServerSettings({ config }: { config: ConfigView }) {
     setFrom(config.version)
     setDraft(fromFile(config))
   }
-  const ids = { contact: useId(), proxies: useId(), health: useId(), geo: useId(), events: useId(), access: useId() }
+  const ids = { contact: useId(), proxies: useId(), balancers: useId(), health: useId(), geo: useId(), events: useId(), access: useId() }
   const save = useMutation({
     mutationFn: () => {
       const body: Settings = {}
@@ -66,6 +66,9 @@ export default function ServerSettings({ config }: { config: ConfigView }) {
           </Field>
           <Field label={t('server.trustedProxies')} htmlFor={ids.proxies} hint={t('server.trustedProxiesHint')}>
             <LinesInput id={ids.proxies} value={draft.trusted_proxies ?? []} onChange={(v) => setDraft({ ...draft, trusted_proxies: v })} placeholder="10.0.0.0/8" rows={2} />
+          </Field>
+          <Field label={t('server.balancers')} htmlFor={ids.balancers} hint={t('server.balancersHint')}>
+            <LinesInput id={ids.balancers} value={draft.proxy_protocol_from ?? []} onChange={(v) => setDraft({ ...draft, proxy_protocol_from: v })} placeholder="10.0.0.5" rows={2} />
           </Field>
           <Field label={t('server.geoipDb')} htmlFor={ids.geo} hint={t('server.geoipDbHint')}>
             <input id={ids.geo} type="text" className="mono" spellCheck={false} placeholder="/var/lib/koru/country.mmdb" {...text('geoip_db')} />

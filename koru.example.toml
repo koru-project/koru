@@ -9,6 +9,12 @@ listen_http = ["0.0.0.0:8080"]
 # Proxies or load balancers in front of koru. Only for requests arriving
 # from these is X-Forwarded-For believed when working out the client address.
 # trusted_proxies = ["10.0.0.0/8"]
+# Load balancers that forward connections without opening them (HAProxy in
+# TCP mode, a cloud network load balancer) and put the PROXY protocol
+# header (v1 or v2) in front of each. From these addresses the header is
+# required, and the client it names is the client for everything: sites,
+# limits, IP and country rules, logs, pass-through. Nobody else's is read.
+# proxy_protocol_from = ["10.0.0.5"]
 # One JSON line per event (attacks, refusals). Without it, events go to the
 # process log. The file is reopened on SIGHUP, so rotate it and then signal.
 # event_log = "/var/log/koru/events.jsonl"

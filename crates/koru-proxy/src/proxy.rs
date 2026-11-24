@@ -28,6 +28,8 @@ use std::collections::HashMap;
 pub struct Runtime {
     pub sites: SiteTable,
     pub trusted_proxies: IpSet,
+    /// Load balancers whose connections start with a PROXY protocol header.
+    pub proxy_protocol_from: IpSet,
     pub engine: Engine,
     pub events: EventSink,
     /// The path that answers "koru is up".
@@ -51,7 +53,7 @@ impl Runtime {
         };
         let access = config.access_log.as_deref().map(EventSink::open).transpose()?;
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, engine: Engine::new(), events, health_path: config.health_path, access, geoip: config.geoip, streams: config.streams, telemetry, counters })
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, engine: Engine::new(), events, health_path: config.health_path, access, geoip: config.geoip, streams: config.streams, telemetry, counters })
     }
 
     /// The country of an address, when a GeoIP database is configured.

@@ -554,6 +554,19 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   not inspected (koru never sees inside them) and get one access-log line
   each. Reloads change the names without dropping connections.
 
+- **The PROXY protocol from a load balancer** (`server.proxy_protocol_from`):
+  the same handler, before anything else, reads the v1 or v2 header from a
+  connection whose peer is a listed balancer, consuming exactly the header
+  and nothing after it. The client it names replaces the peer address in
+  the connection's socket digest, so every later step (site rules, limits,
+  the access log, X-Real-IP, a pass-through's own PROXY header) sees the
+  client. From a listed balancer the header is required (a connection
+  without it is closed); from anyone else it is never read, so it cannot
+  be used to claim an address. A v2 `LOCAL` header (a health check) keeps
+  the balancer's address. A plain-HTTP connection's later requests are
+  served by the handler itself, since Pingora would hand them back without
+  the header. Tested by `scripts/proxyproto-test.sh`.
+
 Tested end to end by `scripts/proxy-test.sh`, `scripts/static-test.sh`,
 `scripts/gate-test.sh`, `scripts/privacy-test.sh` and
 `scripts/stream-test.sh`.

@@ -13,6 +13,7 @@ pub mod geo;
 pub mod mtls;
 pub mod policy;
 pub mod proxy;
+pub mod proxyproto;
 pub mod resolve;
 pub mod route;
 pub mod stream;

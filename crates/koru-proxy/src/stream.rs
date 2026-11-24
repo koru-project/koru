@@ -225,6 +225,18 @@ pub struct Router {
     pub resolver: Arc<Resolver>,
 }
 
+/// Record `client` as the connection's peer, so that everything after
+/// (sites, logs, limits, pass-through) sees the client, not the balancer.
+fn set_peer(l4: &mut pingora::protocols::l4::stream::Stream, client: SocketAddr, local: Option<SocketAddr>) {
+    use pingora::protocols::GetSocketDigest;
+    use pingora::protocols::l4::socket::SocketAddr as PSocketAddr;
+    use std::os::unix::io::AsRawFd;
+    let digest = pingora::protocols::SocketDigest::from_raw_fd(l4.as_raw_fd());
+    let _ = digest.peer_addr.set(Some(PSocketAddr::Inet(client)));
+    let _ = digest.local_addr.set(local.map(PSocketAddr::Inet));
+    l4.set_socket_digest(digest);
+}
+
 fn inet(addr: Option<&pingora::protocols::l4::socket::SocketAddr>) -> Option<SocketAddr> {
     addr.and_then(|a| a.as_inet()).copied()
 }
@@ -299,14 +311,42 @@ impl ServerApp for Router {
         }
         let digest = session.get_socket_digest();
         let local = digest.as_ref().and_then(|d| inet(d.local_addr()));
-        let (Some(acceptor), true) = (&self.acceptor, local.is_some_and(|l| self.is_https(l))) else {
+        let mut client = digest.as_ref().and_then(|d| inet(d.peer_addr()));
+        let rt = self.runtime.load_full();
+        let balancer = client.is_some_and(|c| rt.proxy_protocol_from.contains(c.ip()));
+        let https = self.acceptor.is_some() && local.is_some_and(|l| self.is_https(l));
+        if !balancer && !https {
             return self.http.process_new(session, shutdown).await;
-        };
-        let client = digest.as_ref().and_then(|d| inet(d.peer_addr()));
+        }
         // Only a plain TCP connection can be peeked at and handed on.
         let Ok(mut l4) = session.into_any().downcast::<pingora::protocols::l4::stream::Stream>() else { return None };
 
-        let rt = self.runtime.load_full();
+        if balancer {
+            match tokio::time::timeout(HELLO_WITHIN, crate::proxyproto::read(&mut *l4)).await {
+                Ok(Ok(Some(real))) => {
+                    set_peer(&mut l4, real, local);
+                    client = Some(real);
+                }
+                // The balancer's own connection (a health check): its address stays.
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => {
+                    log::debug!("connection from load balancer {client:?} refused: {e}");
+                    return None;
+                }
+                Err(_) => return None,
+            }
+            if !https {
+                // Plain HTTP: its later requests come back here without a
+                // header, so they are served here, not handed back.
+                let mut next: Stream = l4;
+                while let Some(again) = self.http.process_new(next, shutdown).await {
+                    next = again;
+                }
+                return None;
+            }
+        }
+        let Some(acceptor) = &self.acceptor else { return None };
+
         if !rt.streams.is_empty() {
             match tokio::time::timeout(HELLO_WITHIN, Self::peek_hello(&mut l4)).await {
                 // Said nothing in time: not worth a handshake either.

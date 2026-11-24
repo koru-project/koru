@@ -549,6 +549,8 @@
     "eventLog": "Olay günlüğü",
     "eventLogHint": "Her saldırı ve ret, her biri bir JSON satırı. Boşsa standart hata çıkışı.",
     "accessLog": "Erişim günlüğü",
-    "accessLogHint": "Her istek, her biri bir JSON satırı. Boşsa kapalı."
+    "accessLogHint": "Her istek, her biri bir JSON satırı. Boşsa kapalı.",
+    "balancers": "Yük dengeleyiciler (PROXY protokolü)",
+    "balancersHint": "Her satıra bir adres ya da aralık. Bağlantıları gerçek istemciyi bildiren bir PROXY protokolü başlığıyla başlamalıdır. Başkalarınınki okunmaz."
   }
 }

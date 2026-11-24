@@ -549,6 +549,8 @@
     "eventLog": "Event log",
     "eventLogHint": "Every attack and refusal, one JSON line each. Empty: standard error.",
     "accessLog": "Access log",
-    "accessLogHint": "Every request, one JSON line each. Empty: off."
+    "accessLogHint": "Every request, one JSON line each. Empty: off.",
+    "balancers": "Load balancers (PROXY protocol)",
+    "balancersHint": "One address or range per line. Their connections must start with a PROXY protocol header, which names the real client. Nobody else's is read."
   }
 }

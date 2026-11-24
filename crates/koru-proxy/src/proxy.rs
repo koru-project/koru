@@ -38,6 +38,8 @@ pub struct Runtime {
     pub events: EventSink,
     /// The path that answers "koru is up".
     health_path: Option<String>,
+    metrics_path: Option<String>,
+    metrics_allow: IpSet,
     /// One line per request, when an access log is configured.
     access: Option<EventSink>,
     geoip: Option<Arc<crate::geo::GeoIp>>,
@@ -63,7 +65,7 @@ impl Runtime {
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
         let on_demand_sites = config.sites.iter().any(|s| s.on_demand_tls);
         let https = config.listen_https.iter().filter_map(|l| l.parse().ok()).collect();
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, https, engine: Engine::new(), events, health_path: config.health_path, access, geoip: config.geoip, streams: config.streams, tcp: config.tcp, udp: config.udp, telemetry, counters })
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, https, engine: Engine::new(), events, health_path: config.health_path, metrics_path: config.metrics_path, metrics_allow: config.metrics_allow, access, geoip: config.geoip, streams: config.streams, tcp: config.tcp, udp: config.udp, telemetry, counters })
     }
 
     /// The country of an address, when a GeoIP database is configured.
@@ -500,6 +502,31 @@ impl KoruProxy {
             let body = serde_json::json!({"status": "ok", "version": env!("CARGO_PKG_VERSION"), "sites": rt.sites.iter().count(), "streams": rt.streams.len()}).to_string();
             let mut resp = ResponseHeader::build(200, Some(3))?;
             resp.insert_header(http::header::CONTENT_TYPE, "application/json")?;
+            resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
+            resp.insert_header(http::header::CACHE_CONTROL, "no-store")?;
+            session.write_response_header(Box::new(resp), false).await?;
+            session.write_response_body(Some(Bytes::from(body)), true).await?;
+            return Ok(true);
+        }
+        // Prometheus metrics: on every listener, but only for the addresses
+        // allowed (the machine itself unless set). Judged by the connection's
+        // own address, never by X-Forwarded-For; anyone else gets what an
+        // unknown path would.
+        if rt.metrics_path.as_deref() == Some(path) && peer_ip(session).is_some_and(|ip| rt.metrics_allow.contains(ip)) {
+            ctx.quiet = true;
+            let mut upstreams = Vec::new();
+            for site in rt.sites.iter() {
+                for id in site.pool_ids() {
+                    if let Some(pool) = site.pool(id) {
+                        upstreams.extend(pool.status().into_iter().map(|m| (site.name.clone(), m.upstream, m.state == "up")));
+                    }
+                }
+            }
+            upstreams.sort();
+            upstreams.dedup();
+            let body = rt.telemetry.prometheus(&upstreams);
+            let mut resp = ResponseHeader::build(200, Some(3))?;
+            resp.insert_header(http::header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")?;
             resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
             resp.insert_header(http::header::CACHE_CONTROL, "no-store")?;
             session.write_response_header(Box::new(resp), false).await?;
@@ -1191,7 +1218,16 @@ impl ProxyHttp for KoruProxy {
     /// The access log: one line per request, whatever became of it.
     async fn logging(&self, session: &mut Session, error: Option<&pingora::Error>, ctx: &mut Self::CTX) {
         let rt = self.runtime.load();
-        if ctx.quiet || (rt.access.is_none() && !rt.telemetry.keeps_recent()) {
+        if ctx.quiet {
+            return;
+        }
+        rt.telemetry.done(
+            ctx.site.as_deref().and_then(|s| rt.counters(s)),
+            session.response_written().map_or(0, |r| r.status.as_u16()),
+            session.body_bytes_sent() as u64,
+            ctx.started.map_or(0, |t| t.elapsed().as_millis() as u64),
+        );
+        if rt.access.is_none() && !rt.telemetry.keeps_recent() {
             return;
         }
         let req = session.req_header();

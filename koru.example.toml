@@ -34,6 +34,14 @@ listen_http = ["0.0.0.0:8080"]
 # check for an image without a shell.
 # health_path = "/healthz"
 
+# Prometheus metrics, as text, at this path on every listener: requests,
+# blocks and detections by site, answers by status class, response bytes, a
+# request-duration histogram, and whether each upstream is in use. Only for
+# the addresses in metrics_allow (the machine itself unless set), judged by
+# the connection's own address; anyone else gets a 404.
+# metrics_path = "/metrics"
+# metrics_allow = ["127.0.0.1", "10.0.0.9"]   # your Prometheus server
+
 # Which country each client is in: a MaxMind-format country database, such
 # as GeoLite2-Country (maxmind.com, free account) or DB-IP's free
 # "IP to Country Lite" (db-ip.com, CC BY 4.0). Events, the access log and

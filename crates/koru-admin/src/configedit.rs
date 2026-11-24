@@ -294,7 +294,7 @@ pub fn remove_entry(text: &str, list: List, index: usize) -> Result<String> {
 
 /// The `[server]` settings the interface edits: those a reload applies.
 /// Listeners, threads and ACME stay in the file.
-pub const SERVER_KEYS: &[&str] = &["block_contact", "trusted_proxies", "proxy_protocol_from", "health_path", "geoip_db", "event_log", "access_log"];
+pub const SERVER_KEYS: &[&str] = &["block_contact", "trusted_proxies", "proxy_protocol_from", "health_path", "metrics_path", "metrics_allow", "geoip_db", "event_log", "access_log"];
 
 /// Set (or, with null or "" or [], remove) some of `[server]`'s settings,
 /// leaving the rest of the section as it is.

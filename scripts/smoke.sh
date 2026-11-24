@@ -39,6 +39,8 @@ trusted_proxies = ["127.0.0.1"]
 event_log = "$work/events.jsonl"
 block_contact = "security@example.com"
 health_path = "/healthz"
+metrics_path = "/metrics"
+metrics_allow = ["127.0.0.1"]
 
 [[site]]
 hosts = ["block.test"]
@@ -163,6 +165,17 @@ for i in 1 2 3; do expect "rate limit: request $i"  200 -H 'Host: limited.test' 
 expect "rate limit: request 4"           429 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/"
 check  "rate limit: a code clients can act on" '"code":"rateLimited"' "$(curl -s -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/")"
 check  "block: its code"                  '"code":"blocked"' "$(curl -s -H 'Host: block.test' "$url/?id=1%27%20or%20%271%27=%271")"
+
+# Prometheus metrics: for the addresses allowed, nobody else.
+metrics=$(curl -s -H 'Host: anything' "$url/metrics")
+check  "metrics: requests by site"        'koru_requests_total{site="block.test"}' "$metrics"
+check  "metrics: blocks are counted"      'koru_blocked_total{site="block.test"} ' "$metrics"
+check  "metrics: answers by class"        'koru_responses_total{site="block.test",class="4xx"}' "$metrics"
+check  "metrics: a duration histogram"    'koru_request_duration_seconds_bucket{le="+Inf"}' "$metrics"
+check  "metrics: upstreams"               'koru_upstream_up{site="block.test",upstream="http://127.0.0.1:19002"} 1' "$metrics"
+[ "$(printf '%s\n' "$metrics" | grep -c 'koru_blocked_total{site="block.test"} 0')" = 0 ] && echo "ok    metrics: … and are not zero" || { echo "FAIL  metrics: no blocks counted"; fail=1; }
+expect "metrics: not for other addresses" 404 --interface 127.0.0.2 -H 'Host: anything' "$url/metrics"
+expect "metrics: X-Forwarded-For does not help" 404 --interface 127.0.0.2 -H 'Host: anything' -H 'X-Forwarded-For: 127.0.0.1' "$url/metrics"
 
 # koru health: for a container's health check.
 check  "koru health: serving"             "ok (http://127.0.0.1:18081/healthz)" "$("$root/target/release/koru" health -c "$work/koru.toml" 2>&1)"

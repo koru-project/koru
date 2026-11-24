@@ -18,6 +18,20 @@ pub struct SiteCounters {
     pub blocked: AtomicU64,
     pub detected: AtomicU64,
     pub logged: AtomicU64,
+    /// Answers by status class, 1xx to 5xx; and the bytes of their bodies.
+    pub status: [AtomicU64; 5],
+    pub bytes: AtomicU64,
+}
+
+/// The upper bounds of the request-duration histogram, in milliseconds.
+pub const DURATION_BOUNDS_MS: [u64; 11] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000];
+
+/// How long requests took, as a Prometheus histogram keeps it.
+#[derive(Debug, Default)]
+pub struct Durations {
+    /// Requests no longer than each bound, then all of them.
+    buckets: [AtomicU64; 12],
+    sum_ms: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
@@ -67,11 +81,12 @@ pub struct Telemetry {
     recent: Mutex<VecDeque<serde_json::Value>>,
     recent_max: AtomicU64,
     recent_seq: AtomicU64,
+    durations: Durations,
 }
 
 impl Default for Telemetry {
     fn default() -> Self {
-        Self { started: SystemTime::now(), minutes: (0..MINUTES).map(|_| Bucket::default()).collect(), sites: Mutex::default(), tap: OnceLock::new(), recent: Mutex::default(), recent_max: AtomicU64::new(0), recent_seq: AtomicU64::new(0) }
+        Self { started: SystemTime::now(), minutes: (0..MINUTES).map(|_| Bucket::default()).collect(), sites: Mutex::default(), tap: OnceLock::new(), recent: Mutex::default(), recent_max: AtomicU64::new(0), recent_seq: AtomicU64::new(0), durations: Durations::default() }
     }
 }
 
@@ -112,6 +127,70 @@ impl Telemetry {
             }
         }
         &b.counters
+    }
+
+    /// A request is done: its status, body bytes and duration, for the
+    /// metrics page.
+    pub fn done(&self, site: Option<&SiteCounters>, status: u16, bytes: u64, duration_ms: u64) {
+        if let Some(site) = site {
+            if let Some(class) = (status / 100).checked_sub(1).filter(|c| *c < 5) {
+                site.status[usize::from(class)].fetch_add(1, Ordering::Relaxed);
+            }
+            site.bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+        let d = &self.durations;
+        for (i, bound) in DURATION_BOUNDS_MS.iter().enumerate() {
+            if duration_ms <= *bound {
+                d.buckets[i].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        d.buckets[DURATION_BOUNDS_MS.len()].fetch_add(1, Ordering::Relaxed);
+        d.sum_ms.fetch_add(duration_ms, Ordering::Relaxed);
+    }
+
+    /// The counters in Prometheus's text format. `upstreams` is each
+    /// site's upstreams with whether they are in use (up) right now.
+    pub fn prometheus(&self, upstreams: &[(String, String, bool)]) -> String {
+        use std::fmt::Write;
+        // Label values: backslash, quote and newline escaped.
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+        let mut out = String::new();
+        let _ = writeln!(out, "# HELP koru_build_info The running koru.\n# TYPE koru_build_info gauge\nkoru_build_info{{version=\"{}\"}} 1", env!("CARGO_PKG_VERSION"));
+        let started = self.started.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let _ = writeln!(out, "# HELP koru_start_time_seconds When koru started, in seconds since the epoch.\n# TYPE koru_start_time_seconds gauge\nkoru_start_time_seconds {started}");
+        let sites = {
+            let map = self.sites.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut v: Vec<(String, Arc<SiteCounters>)> = map.iter().map(|(n, c)| (n.clone(), c.clone())).collect();
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+            v
+        };
+        let mut family = |name: &str, help: &str, value: &dyn Fn(&SiteCounters) -> u64| {
+            let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} counter");
+            for (site, c) in &sites {
+                let _ = writeln!(out, "{name}{{site=\"{}\"}} {}", esc(site), value(c));
+            }
+        };
+        family("koru_requests_total", "Requests received, by site.", &|c| c.requests.load(Ordering::Relaxed));
+        family("koru_blocked_total", "Requests blocked or refused, by site.", &|c| c.blocked.load(Ordering::Relaxed));
+        family("koru_detected_total", "Attacks seen but let through (detect mode), by site.", &|c| c.detected.load(Ordering::Relaxed));
+        family("koru_response_bytes_total", "Bytes of response bodies sent, by site.", &|c| c.bytes.load(Ordering::Relaxed));
+        let _ = writeln!(out, "# HELP koru_responses_total Answers sent, by site and status class.\n# TYPE koru_responses_total counter");
+        for (site, c) in &sites {
+            for (i, class) in ["1xx", "2xx", "3xx", "4xx", "5xx"].iter().enumerate() {
+                let _ = writeln!(out, "koru_responses_total{{site=\"{}\",class=\"{class}\"}} {}", esc(site), c.status[i].load(Ordering::Relaxed));
+            }
+        }
+        let _ = writeln!(out, "# HELP koru_request_duration_seconds How long requests took, from arrival to the last byte sent.\n# TYPE koru_request_duration_seconds histogram");
+        for (i, bound) in DURATION_BOUNDS_MS.iter().enumerate() {
+            let _ = writeln!(out, "koru_request_duration_seconds_bucket{{le=\"{}\"}} {}", *bound as f64 / 1000.0, self.durations.buckets[i].load(Ordering::Relaxed));
+        }
+        let all = self.durations.buckets[DURATION_BOUNDS_MS.len()].load(Ordering::Relaxed);
+        let _ = writeln!(out, "koru_request_duration_seconds_bucket{{le=\"+Inf\"}} {all}\nkoru_request_duration_seconds_sum {}\nkoru_request_duration_seconds_count {all}", self.durations.sum_ms.load(Ordering::Relaxed) as f64 / 1000.0);
+        let _ = writeln!(out, "# HELP koru_upstream_up Whether an upstream is in use (1) or resting or failing its health check (0).\n# TYPE koru_upstream_up gauge");
+        for (site, upstream, up) in upstreams {
+            let _ = writeln!(out, "koru_upstream_up{{site=\"{}\",upstream=\"{}\"}} {}", esc(site), esc(upstream), u8::from(*up));
+        }
+        out
     }
 
     /// Count one request for a site.
@@ -221,6 +300,42 @@ impl Telemetry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prometheus_text() {
+        let t = Telemetry::default();
+        let site = t.site("shop.example");
+        t.request(&site);
+        t.request(&site);
+        t.action(&site, "block");
+        t.done(Some(&site), 200, 1500, 7);
+        t.done(Some(&site), 403, 100, 2);
+        t.done(None, 404, 0, 20_000);
+        let text = t.prometheus(&[("shop.example".into(), "http://10.0.0.5:3000".into(), true), ("shop.example".into(), "http://10.0.0.6:3000".into(), false)]);
+        for line in [
+            "# TYPE koru_requests_total counter",
+            "koru_requests_total{site=\"shop.example\"} 2",
+            "koru_blocked_total{site=\"shop.example\"} 1",
+            "koru_response_bytes_total{site=\"shop.example\"} 1600",
+            "koru_responses_total{site=\"shop.example\",class=\"2xx\"} 1",
+            "koru_responses_total{site=\"shop.example\",class=\"4xx\"} 1",
+            "# TYPE koru_request_duration_seconds histogram",
+            "koru_request_duration_seconds_bucket{le=\"0.005\"} 1",
+            "koru_request_duration_seconds_bucket{le=\"0.01\"} 2",
+            "koru_request_duration_seconds_bucket{le=\"10\"} 2",
+            "koru_request_duration_seconds_bucket{le=\"+Inf\"} 3",
+            "koru_request_duration_seconds_sum 20.009",
+            "koru_request_duration_seconds_count 3",
+            "koru_upstream_up{site=\"shop.example\",upstream=\"http://10.0.0.5:3000\"} 1",
+            "koru_upstream_up{site=\"shop.example\",upstream=\"http://10.0.0.6:3000\"} 0",
+        ] {
+            assert!(text.lines().any(|l| l == line), "missing {line:?} in:\n{text}");
+        }
+        // Every sample line is `name{labels} value` or `name value`; label values are escaped.
+        let odd = Telemetry::default();
+        odd.site("a\"b\\c");
+        assert!(odd.prometheus(&[]).contains("site=\"a\\\"b\\\\c\""));
+    }
 
     #[test]
     fn counts_by_site_and_minute() {

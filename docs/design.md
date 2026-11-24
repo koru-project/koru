@@ -561,6 +561,16 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   would be by the HTTP listener's. `idle_timeout_secs` closes a quiet
   stream (nginx's `proxy_timeout`).
 
+- **Metrics** (`server.metrics_path`): Prometheus's text format, written
+  by hand from the counters koru keeps anyway (`telemetry.rs`), with no
+  metrics library: requests, blocks and detections by site, answers by
+  status class, response bytes, one request-duration histogram, upstream
+  state. Served on the ordinary listeners, as the health path is, but only
+  to `metrics_allow` (loopback unless set), judged by the connection's
+  address (after the PROXY protocol, never X-Forwarded-For); others get the
+  404 any unknown path would. No per-path or per-client labels: those grow
+  without bound.
+
 - **gRPC.** Needs HTTP/2 to the upstream: `h2c://` (prior knowledge,
   without TLS) and `h2://` (ALPN, with TLS) as upstream schemes set the
   peer's HTTP version; `http://` and `https://` stay HTTP/1.1. And a gRPC
@@ -661,7 +671,7 @@ Tested end to end by `scripts/proxy-test.sh`, `scripts/static-test.sh`,
 `scripts/gate-test.sh`, `scripts/privacy-test.sh` and
 `scripts/stream-test.sh`.
 
-Not yet: other load-balancing policies, metrics, FastCGI (as needed).
+Not yet: other load-balancing policies, FastCGI (as needed).
 Caching and HTTP/3 are out of scope for now.
 
 ### Certificates other services use

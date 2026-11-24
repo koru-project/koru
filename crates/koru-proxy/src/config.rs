@@ -246,6 +246,9 @@ struct RawServer {
     event_log: Option<String>,
     access_log: Option<String>,
     health_path: Option<String>,
+    /// Prometheus metrics, at this path on the listeners, for these clients.
+    metrics_path: Option<String>,
+    metrics_allow: Option<Vec<String>>,
     geoip_db: Option<String>,
     /// Shown on the page a blocked visitor gets, unless a site says otherwise.
     block_contact: Option<String>,
@@ -802,6 +805,9 @@ pub struct Config {
     pub access_log: Option<String>,
     /// A path that answers "koru is up" on every listener and host.
     pub health_path: Option<String>,
+    /// Where metrics are served, and to whom (the machine itself unless set).
+    pub metrics_path: Option<String>,
+    pub metrics_allow: IpSet,
     /// Which country an address is in, when a database is configured.
     pub geoip: Option<Arc<crate::geo::GeoIp>>,
     pub sites: SiteTable,
@@ -885,6 +891,12 @@ impl Config {
         {
             return invalid(format!("server.health_path: {p:?} must be a path such as /healthz"));
         }
+        if let Some(p) = &raw.server.metrics_path
+            && (!p.starts_with('/') || p.len() < 2 || p.contains(['?', '#', ' ', '*']) || raw.server.health_path.as_ref() == Some(p))
+        {
+            return invalid(format!("server.metrics_path: {p:?} must be a path such as /metrics, and not the health path"));
+        }
+        let metrics_allow = IpSet::parse(raw.server.metrics_allow.as_deref().unwrap_or(&["127.0.0.0/8".to_string(), "::1".to_string()])).map_err(|e| ConfigError::Invalid(format!("server.metrics_allow: {e}")))?;
         let geoip = raw.server.geoip_db.as_deref().map(crate::geo::GeoIp::open).transpose().map_err(|e| ConfigError::Invalid(format!("server.geoip_db: {e}")))?.map(Arc::new);
         let trusted_proxies = IpSet::parse(&raw.server.trusted_proxies).map_err(|e| ConfigError::Invalid(format!("server.trusted_proxies: {e}")))?;
         let proxy_protocol_from = IpSet::parse(&raw.server.proxy_protocol_from).map_err(|e| ConfigError::Invalid(format!("server.proxy_protocol_from: {e}")))?;
@@ -1287,7 +1299,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && streams.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) && !sites.iter().any(|s| s.on_demand_tls) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }`, \"acme\" or \"on-demand\" entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, geoip, sites, site_names, upstream_names, streams, tcp, udp, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, metrics_path: raw.server.metrics_path, metrics_allow, geoip, sites, site_names, upstream_names, streams, tcp, udp, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 

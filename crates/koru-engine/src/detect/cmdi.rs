@@ -361,7 +361,14 @@ impl CommandInjection {
         let line_breaks = s.iter().filter(|&&b| b == b'\n').count();
 
         // Command substitution: `...` and $(...).
-        let last_backtick = s.iter().rposition(|&b| b == b'`');
+        //
+        // Backticks pair in order, as a shell reads them: in
+        // "`a` which `b`" only `a` and `b` are substitutions, never the
+        // words between a closing backtick and the next opening one.
+        // An escaped backtick (\`) is not one, and the last one opened must
+        // be closed.
+        let ticks: Vec<usize> = (0..s.len()).filter(|&i| s[i] == b'`' && s[..i].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 0).collect();
+        let opening = |i: usize| ticks.binary_search(&i).is_ok_and(|n| n % 2 == 0 && n + 1 < ticks.len());
         let mut i = 0;
         while i < s.len() {
             let open = match s[i] {
@@ -370,8 +377,7 @@ impl CommandInjection {
                 b'<' | b'>' if s.get(i + 1) == Some(&b'(') && full => Some(i + 2),
                 _ => None,
             };
-            // A backtick must be closed for it to be a substitution.
-            let closed = s[i] != b'`' || last_backtick.is_some_and(|l| l > i);
+            let closed = s[i] != b'`' || opening(i);
             if let Some(start) = open
                 && closed
                 && let Some(cmd) = command_at(s, start, Sep::Strong, false)
@@ -660,6 +666,8 @@ mod tests {
             "; cat /et'c/pa'ss'wd",
             "127.0.0.1 && ls /etc",
             "127.0.0.1;wh``oami",
+            "see `docs` and `id`",
+            "\\`x\\` `id`",
             "1;sleep${IFS}5",
         ] {
             assert_eq!(score(v), 5, "{v}");
@@ -670,6 +678,10 @@ mod tests {
     fn benign() {
         for v in [
             "Tom & Jerry",
+            // Markdown: the words between two quoted words are not inside one.
+            "The frontend prefixes with `hostServer` which may be `/api`. Let me re-test `/api/rest/products`.",
+            "use the no-colour flag (`-nc`; add `-j -o FILE` for JSONL output). Then `ffuf`.",
+            "an escaped \\`id\\` is two backticks, not a substitution",
             "R&D department",
             "black & white; more to come",
             "News | Home",

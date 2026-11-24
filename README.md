@@ -187,6 +187,20 @@ redirect = "/new{path}"
 redirect_status = 301
 ```
 
+**An LLM API** (chat histories are full of code, HTML and attack text on
+purpose; inspecting them only produces false positives)
+
+```toml
+[[site]]
+hosts = ["llm.example.com"]
+upstreams = ["http://10.0.0.15:8095"]
+mode = "block"            # the admin pages stay inspected
+
+[[site.route]]
+path = "/v1/*"            # the OpenAI-compatible API
+mode = "off"
+```
+
 **A static site, with a fallback for single-page applications**
 
 ```toml

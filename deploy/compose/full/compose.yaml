@@ -25,6 +25,12 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # The image has no shell or curl: koru asks itself (server.health_path).
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/koru", "health", "-c", "/etc/koru/koru.toml"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
     depends_on: [app]
 
   # Stand-in for your application.

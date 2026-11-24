@@ -46,6 +46,16 @@ enum Command {
         #[arg(short, long, default_value = "koru.toml")]
         config: PathBuf,
     },
+    /// Ask the running koru whether it is serving: a GET to
+    /// server.health_path on its first listener. Exit status 0 when it
+    /// answers 200. For container health checks.
+    Health {
+        #[arg(short, long, default_value = "koru.toml")]
+        config: PathBuf,
+        /// Seconds to wait for the answer.
+        #[arg(long, default_value_t = 3)]
+        timeout: u64,
+    },
     /// Run the engine on raw HTTP request files and print the verdicts.
     Inspect {
         /// Files containing one raw HTTP request each.
@@ -120,6 +130,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
             match koru_proxy::run(cfg, Some(config), extensions) {
                 Ok(never) => match never {},
                 Err(e) => anyhow::bail!(e),
+            }
+        }
+        Command::Health { config, timeout } => {
+            let cfg = Config::load(&config)?;
+            match koru_proxy::health::probe(&cfg, std::time::Duration::from_secs(timeout.max(1))) {
+                Ok(url) => {
+                    println!("ok ({url})");
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => {
+                    eprintln!("unhealthy: {e}");
+                    Ok(ExitCode::FAILURE)
+                }
             }
         }
         Command::Check { config } => {

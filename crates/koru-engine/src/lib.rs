@@ -255,6 +255,14 @@ impl Engine {
                 }
             }
         }
+        // On a site that is itself a `.localhost` name (a development or
+        // test stack), URLs to its sibling `.localhost` names are its own
+        // apps, not a way in: `?parent=https://office.localhost/…`.
+        let own = |h: &str| h == "localhost" || h.ends_with(".localhost");
+        let host = req.header("host").map(|h| String::from_utf8_lossy(h).to_ascii_lowercase());
+        if host.as_deref().map(|h| h.rsplit_once(':').map_or(h, |(name, _)| name)).is_some_and(own) {
+            findings.retain(|f| !(f.source == "ssrf" && f.message.strip_prefix("URL points at the server itself (").and_then(|m| m.strip_suffix(')')).is_some_and(own)));
+        }
         // A value that holds a JSON document is inspected both whole and
         // string by string; one payload must not be scored twice.
         let nested: Vec<(usize, String)> = findings
@@ -323,6 +331,19 @@ mod tests {
 
     fn req() -> Request<'static> {
         Request { method: "GET", target: b"/", headers: vec![("Host", b"a")], body: b"" }
+    }
+
+    #[test]
+    fn localhost_sites_may_name_their_siblings() {
+        let e = Engine::new();
+        let on = |host: &'static [u8], target: &'static [u8]| e.inspect(&Request { method: "GET", target, headers: vec![("Host", host)], body: b"" }).score();
+        // A test stack on *.localhost: its own apps are not a way in.
+        assert_eq!(on(b"drive.localhost:8443", b"/open?parent=https://office.localhost:8443/doc"), 0);
+        assert_eq!(on(b"localhost", b"/open?parent=http://localhost:3000/callback"), 0);
+        // On any other site, and for loopback by address, as before.
+        assert_eq!(on(b"drive.example.com", b"/open?parent=https://office.localhost:8443/doc"), 4);
+        assert_eq!(on(b"drive.localhost:8443", b"/open?parent=http://127.0.0.1:8080/admin"), 4);
+        assert!(on(b"drive.localhost", b"/open?u=http://169.254.169.254/latest/meta-data/") >= 5);
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod events;
 pub mod files;
 pub mod forward;
 pub mod geo;
+pub mod health;
 pub mod mtls;
 pub mod ondemand;
 pub mod policy;

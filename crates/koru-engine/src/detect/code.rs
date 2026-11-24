@@ -139,9 +139,11 @@ impl ValueDetector for CodeInjection {
             return hit(cat, Severity::High, "value is the name of a PHP execution function");
         }
         // These two are also ordinary words: a theme of "system", a chat
-        // message whose role is "system". Worth a little by themselves,
-        // enough to tip a request that has something else wrong with it.
-        if kind.is_parameter() && matches!(&t[..], b"assert" | b"system") {
+        // message whose role is "system". In a query string or a form, where
+        // PHP callbacks are passed, worth a little: enough to tip a request
+        // that has something else wrong with it. In a JSON or XML document
+        // they are words, and say nothing.
+        if matches!(kind, Kind::QueryValue | Kind::FormValue | Kind::MultipartValue | Kind::PathSegment | Kind::CookieValue | Kind::RefererQuery) && matches!(&t[..], b"assert" | b"system") {
             return hit(cat, Severity::Low, "value is a word that is also a PHP execution function");
         }
         if has(&t, "invokefunction") || has(&t, "\\think\\") {
@@ -244,6 +246,20 @@ mod tests {
 
     fn score(v: &str) -> u32 {
         CodeInjection.detect(v.as_bytes(), Kind::QueryValue).map_or(0, |h| h.severity.score())
+    }
+
+    #[test]
+    fn words_that_are_also_functions() {
+        let at = |v: &str, kind| CodeInjection.detect(v.as_bytes(), kind).map_or(0, |h| h.severity.score());
+        // Where PHP callbacks are passed: worth a little.
+        assert_eq!(at("system", Kind::QueryValue), 2);
+        assert_eq!(at("assert", Kind::FormValue), 2);
+        // In a document: a theme, a chat role.
+        assert_eq!(at("system", Kind::JsonValue), 0);
+        assert_eq!(at("assert", Kind::XmlText), 0);
+        // The unmistakable ones, anywhere.
+        assert_eq!(at("shell_exec", Kind::JsonValue), 4);
+        assert_eq!(at("system('id')", Kind::JsonValue), 5);
     }
 
     #[test]

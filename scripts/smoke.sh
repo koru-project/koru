@@ -38,6 +38,7 @@ listen_https = ["127.0.0.1:18444"]
 trusted_proxies = ["127.0.0.1"]
 event_log = "$work/events.jsonl"
 block_contact = "security@example.com"
+health_path = "/healthz"
 
 [[site]]
 hosts = ["block.test"]
@@ -160,6 +161,16 @@ expect "exclusion: SQLi still blocked"   403 -H 'Host: block.test' "$url/paste/n
 expect "exclusion: no path tricks"       403 -H 'Host: block.test' -d 'c=<script>alert(1)</script>' --path-as-is "$url/paste/../comment"
 for i in 1 2 3; do expect "rate limit: request $i"  200 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/"; done
 expect "rate limit: request 4"           429 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/"
+check  "rate limit: a code clients can act on" '"code":"rateLimited"' "$(curl -s -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/")"
+check  "block: its code"                  '"code":"blocked"' "$(curl -s -H 'Host: block.test' "$url/?id=1%27%20or%20%271%27=%271")"
+
+# koru health: for a container's health check.
+check  "koru health: serving"             "ok (http://127.0.0.1:18081/healthz)" "$("$root/target/release/koru" health -c "$work/koru.toml" 2>&1)"
+sed 's/18081/18089/; s/18444/18449/' "$work/koru.toml" > "$work/elsewhere.toml"
+check  "koru health: nothing there"       "unhealthy" "$("$root/target/release/koru" health -c "$work/elsewhere.toml" 2>&1; echo " exit=$?")"
+check  "… exit status 1"                  "exit=1" "$("$root/target/release/koru" health -c "$work/elsewhere.toml" 2>&1; echo " exit=$?")"
+sed '/^listen_http = /d' "$work/koru.toml" > "$work/https-only.toml"
+check  "koru health: over HTTPS"          "ok (https://127.0.0.1:18444/healthz)" "$("$root/target/release/koru" health -c "$work/https-only.toml" 2>&1)"
 expect "rate limit: another client"      200 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.51' "$url/"
 
 # User-defined rules.

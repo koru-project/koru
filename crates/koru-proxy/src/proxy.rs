@@ -250,6 +250,26 @@ fn declared_length(session: &Session) -> Option<usize> {
         .and_then(|v| v.trim().parse().ok())
 }
 
+/// A stable word for what an answer of koru's own means, for clients that
+/// act on it (`"code"` in the JSON body): the text in `"error"` may change.
+fn error_code(status: u16, error: &str) -> &'static str {
+    // Whatever block_status says.
+    if error == "blocked by koru" {
+        return "blocked";
+    }
+    match status {
+        401 => "unauthorized",
+        403 => "forbidden",
+        404 => "notFound",
+        405 => "methodNotAllowed",
+        413 => "bodyTooLarge",
+        421 => "misdirected",
+        429 => "rateLimited",
+        500..=599 => "unavailable",
+        _ => "refused",
+    }
+}
+
 /// An answer koru writes itself: the site's own page for the status when
 /// it has one; for a refusal with an event id, koru's block page to a
 /// browser; a short JSON body otherwise.
@@ -269,6 +289,7 @@ async fn answer(session: &mut Session, site: Option<&Site>, status: u16, error: 
         None => {
             let mut json = serde_json::Map::new();
             json.insert("error".into(), error.into());
+            json.insert("code".into(), error_code(status, error).into());
             if let Some(id) = event_id {
                 json.insert("event_id".into(), id.into());
             }

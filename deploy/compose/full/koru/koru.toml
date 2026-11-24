@@ -2,6 +2,7 @@
 # back to this file, comments included.
 [server]
 listen_http = ["0.0.0.0:8080"]
+health_path = "/healthz"      # what `koru health` (the container's health check) asks
 
 [admin]
 listen = "0.0.0.0:9443"

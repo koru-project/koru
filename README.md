@@ -277,6 +277,7 @@ koru admin user add admin -c koru.toml   # the first one; add the rest on the Ac
 |---|---|
 | `koru run -c koru.toml` | Run the proxy. `SIGHUP` reloads the file. |
 | `koru check -c koru.toml` | Validate a configuration and exit. |
+| `koru health -c koru.toml` | Ask the running koru whether it is serving (`server.health_path`); exit status 0 or 1. For container health checks. |
 | `koru admin user add NAME -c koru.toml` | Create an admin user (also `list`, `passwd`, `remove`). |
 | `koru hash-password` | Hash a password for `[site.basic_auth]`. |
 | `koru ca init DIR --name …` | Create a CA for client certificates (also `issue`, `revoke`, `list`, `crl`). |

@@ -2,6 +2,7 @@
 # the app service. See koru.example.toml in the repository for every option.
 [server]
 listen_http = ["0.0.0.0:8080"]
+health_path = "/healthz"      # what `koru health` (the container's health check) asks
 
 [[site]]
 hosts = ["*"]

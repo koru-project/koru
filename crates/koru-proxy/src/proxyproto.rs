@@ -9,6 +9,15 @@
 //!
 //! Exactly the header is consumed; what follows (a TLS hello, an HTTP
 //! request) is left for the rest of koru.
+//!
+//! As the specification (HAProxy's proxy-protocol.txt) asks of receivers:
+//! v1 lines must end in CRLF within 107 bytes, with single spaces and no
+//! leading zeros; v2 must have version 2, command LOCAL or PROXY, and a
+//! defined family (UNSPEC, TCP or UDP over IPv4 or IPv6, UNIX), anything
+//! else being refused; LOCAL and UNSPEC and UNIX keep the connection's
+//! own address; TLVs are skipped, except that a CRC32C TLV is verified and
+//! a mismatch refuses the connection. A header from an address not in
+//! `proxy_protocol_from` is never read.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -19,7 +28,10 @@ pub const V2_SIGNATURE: [u8; 12] = [0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x
 /// A version 1 line is at most this long, `\r\n` included.
 const V1_MAX: usize = 107;
 /// Longer version 2 headers (addresses plus TLVs) are refused.
-const V2_MAX: usize = 1024;
+const V2_MAX: usize = 4096;
+/// TLV types (section 2.2.1 of the specification).
+pub const TLV_AUTHORITY: u8 = 0x02;
+pub const TLV_CRC32C: u8 = 0x03;
 
 /// Read the header at the start of `r`. `Ok(Some(addr))`: the client's
 /// address. `Ok(None)`: a valid header that names no client (a balancer's
@@ -61,13 +73,24 @@ pub fn parse_v1(line: &[u8]) -> Result<Option<SocketAddr>, String> {
     let parts: Vec<&str> = text.split(' ').collect();
     match parts.as_slice() {
         ["PROXY", "UNKNOWN", ..] => Ok(None),
-        ["PROXY", family @ ("TCP4" | "TCP6"), src, _dst, sport, _dport] => {
-            let ip: IpAddr = src.parse().map_err(|_| format!("PROXY header: bad address {src:?}"))?;
-            if matches!((*family, ip), ("TCP4", IpAddr::V6(_)) | ("TCP6", IpAddr::V4(_))) {
-                return Err(format!("PROXY header: {src} is not {family}"));
-            }
-            let port: u16 = sport.parse().map_err(|_| format!("PROXY header: bad port {sport:?}"))?;
-            Ok(Some(SocketAddr::new(ip, port)))
+        ["PROXY", family @ ("TCP4" | "TCP6"), src, dst, sport, dport] => {
+            let addr = |s: &str| -> Result<IpAddr, String> {
+                let ip: IpAddr = s.parse().map_err(|_| format!("PROXY header: bad address {s:?}"))?;
+                if matches!((*family, ip), ("TCP4", IpAddr::V6(_)) | ("TCP6", IpAddr::V4(_))) {
+                    return Err(format!("PROXY header: {s} is not {family}"));
+                }
+                Ok(ip)
+            };
+            // "Heading zeroes are not permitted" (Rust's IPv4 parser refuses them too).
+            let port = |s: &str| -> Result<u16, String> {
+                if s.len() > 1 && s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(format!("PROXY header: bad port {s:?}"));
+                }
+                s.parse().map_err(|_| format!("PROXY header: bad port {s:?}"))
+            };
+            let (ip, _) = (addr(src)?, addr(dst)?);
+            let (sport, _) = (port(sport)?, port(dport)?);
+            Ok(Some(SocketAddr::new(ip, sport)))
         }
         _ => Err(format!("PROXY header not understood: {text:?}")),
     }
@@ -81,27 +104,103 @@ pub fn parse_v2(head: &[u8; 16], body: &[u8]) -> Result<Option<SocketAddr>, Stri
     if head[12] >> 4 != 2 {
         return Err(format!("PROXY header version {} is not 2", head[12] >> 4));
     }
-    match head[12] & 0x0f {
-        // LOCAL: the balancer speaking for itself (a health check).
-        0 => return Ok(None),
-        1 => {}
+    let local = match head[12] & 0x0f {
+        0 => true,
+        1 => false,
         c => return Err(format!("PROXY v2 command {c} is not LOCAL or PROXY")),
+    };
+    // The address block's size by family; what follows it is TLVs.
+    let block = match head[13] {
+        0x00 => 0,
+        0x11 | 0x12 => 12,
+        0x21 | 0x22 => 36,
+        0x31 | 0x32 => 216,
+        // LOCAL: "the family ... is ignored".
+        _ if local => 0,
+        f => return Err(format!("PROXY v2 family {f:#04x} is not defined")),
+    };
+    if body.len() < block {
+        return Err("PROXY v2 header too short for its addresses".into());
     }
-    match head[13] {
-        // TCP over IPv4: source, destination, source port, destination port.
-        0x11 if body.len() >= 12 => {
-            let ip = Ipv4Addr::new(body[0], body[1], body[2], body[3]);
-            Ok(Some(SocketAddr::new(ip.into(), u16::from_be_bytes([body[8], body[9]]))))
-        }
-        0x21 if body.len() >= 36 => {
+    check_tlvs(head, body, block)?;
+    if local {
+        // The balancer speaking for itself (a health check).
+        return Ok(None);
+    }
+    Ok(match head[13] {
+        // Source, destination, source port, destination port.
+        0x11 | 0x12 => Some(SocketAddr::new(Ipv4Addr::new(body[0], body[1], body[2], body[3]).into(), u16::from_be_bytes([body[8], body[9]]))),
+        0x21 | 0x22 => {
             let mut a = [0u8; 16];
             a.copy_from_slice(&body[..16]);
-            Ok(Some(SocketAddr::new(Ipv6Addr::from(a).into(), u16::from_be_bytes([body[32], body[33]]))))
+            Some(SocketAddr::new(Ipv6Addr::from(a).into(), u16::from_be_bytes([body[32], body[33]])))
         }
-        0x11 | 0x21 => Err("PROXY v2 header too short for its addresses".into()),
-        // UNSPEC, UDP, Unix sockets: nothing koru can use as a client address.
-        _ => Ok(None),
+        // UNSPEC, Unix sockets: keep the connection's own address.
+        _ => None,
+    })
+}
+
+/// Walk the TLVs after the address block. Unknown ones are skipped; a
+/// CRC32C must match the header, with its own value counted as zeros.
+fn check_tlvs(head: &[u8; 16], body: &[u8], block: usize) -> Result<(), String> {
+    let mut at = block;
+    while at + 3 <= body.len() {
+        let kind = body[at];
+        let len = usize::from(u16::from_be_bytes([body[at + 1], body[at + 2]]));
+        let value = at + 3;
+        if value + len > body.len() {
+            // A malformed tail: skipped, as unknown TLVs are.
+            break;
+        }
+        if kind == TLV_CRC32C {
+            if len != 4 {
+                return Err("PROXY v2 CRC32C TLV is not 4 bytes".into());
+            }
+            let sent = u32::from_be_bytes([body[value], body[value + 1], body[value + 2], body[value + 3]]);
+            let mut whole = head.to_vec();
+            whole.extend_from_slice(body);
+            whole[16 + value..16 + value + 4].fill(0);
+            if crc32c(&whole) != sent {
+                return Err("PROXY v2 header checksum (CRC32C) does not match".into());
+            }
+        }
+        at = value + len;
     }
+    Ok(())
+}
+
+/// CRC32C (Castagnoli, RFC 4960 appendix B).
+pub fn crc32c(data: &[u8]) -> u32 {
+    static TABLE: std::sync::LazyLock<[u32; 256]> = std::sync::LazyLock::new(|| {
+        let mut t = [0u32; 256];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { (c >> 1) ^ 0x82F6_3B78 } else { c >> 1 };
+            }
+            *slot = c;
+        }
+        t
+    });
+    !data.iter().fold(!0u32, |c, &b| TABLE[((c ^ u32::from(b)) & 0xff) as usize] ^ (c >> 8))
+}
+
+/// A UDP datagram from a load balancer: the client its v2 header names, and
+/// where the payload starts. `Ok((None, 0))`: no header. Version 1 has no
+/// UDP form.
+pub fn parse_datagram(d: &[u8]) -> Result<(Option<SocketAddr>, usize), String> {
+    if !d.starts_with(&V2_SIGNATURE) {
+        return Ok((None, 0));
+    }
+    if d.len() < 16 {
+        return Err("PROXY header cut short".into());
+    }
+    let len = usize::from(u16::from_be_bytes([d[14], d[15]]));
+    if d.len() < 16 + len {
+        return Err("PROXY header cut short".into());
+    }
+    let head: &[u8; 16] = d[..16].try_into().map_err(|_| "PROXY header cut short".to_string())?;
+    Ok((parse_v2(head, &d[16..16 + len])?, 16 + len))
 }
 
 #[cfg(test)]
@@ -162,6 +261,79 @@ mod tests {
         let mut huge = V2_SIGNATURE.to_vec();
         huge.extend_from_slice(&[0x21, 0x11, 0xff, 0xff]);
         assert!(read_all(&huge).await.0.unwrap_err().contains("too long"));
+    }
+
+    #[test]
+    fn crc32c_check_value() {
+        // The standard check value for CRC-32C.
+        assert_eq!(crc32c(b"123456789"), 0xE306_9283);
+    }
+
+    fn with_tlvs(mut header: Vec<u8>, tlvs: &[(u8, &[u8])]) -> Vec<u8> {
+        let mut extra = Vec::new();
+        for (kind, value) in tlvs {
+            extra.push(*kind);
+            extra.extend_from_slice(&(value.len() as u16).to_be_bytes());
+            extra.extend_from_slice(value);
+        }
+        let len = u16::from_be_bytes([header[14], header[15]]) + extra.len() as u16;
+        header[14..16].copy_from_slice(&len.to_be_bytes());
+        header.extend_from_slice(&extra);
+        header
+    }
+
+    #[tokio::test]
+    async fn checksums_are_verified() {
+        let base = proxy_header(ProxyProtocol::V2, addr("192.0.2.9:1234"), addr("10.0.0.2:443"));
+        let mut h = with_tlvs(base, &[(TLV_AUTHORITY, b"shop.example"), (TLV_CRC32C, &[0, 0, 0, 0])]);
+        let crc = crc32c(&h);
+        let at = h.len() - 4;
+        h[at..].copy_from_slice(&crc.to_be_bytes());
+        assert_eq!(read_all(&h).await.0, Ok(Some(addr("192.0.2.9:1234"))));
+        h[at] ^= 1;
+        assert!(read_all(&h).await.0.unwrap_err().contains("checksum"));
+        // Unknown and NOOP TLVs are skipped.
+        let skipped = with_tlvs(proxy_header(ProxyProtocol::V2, addr("192.0.2.9:1"), addr("10.0.0.2:2")), &[(0x04, b""), (0xE0, b"custom")]);
+        assert_eq!(read_all(&skipped).await.0, Ok(Some(addr("192.0.2.9:1"))));
+    }
+
+    #[tokio::test]
+    async fn families() {
+        let mut h = proxy_header(ProxyProtocol::V2, addr("192.0.2.9:1234"), addr("10.0.0.2:443"));
+        // UDP over IPv4 names a client too.
+        h[13] = 0x12;
+        assert_eq!(read_all(&h).await.0, Ok(Some(addr("192.0.2.9:1234"))));
+        // UNIX: the connection's own address.
+        let mut unix = V2_SIGNATURE.to_vec();
+        unix.extend_from_slice(&[0x21, 0x31, 0, 216]);
+        unix.extend_from_slice(&[0u8; 216]);
+        assert_eq!(read_all(&unix).await.0, Ok(None));
+        // Undefined: refused.
+        h[13] = 0x41;
+        assert!(read_all(&h).await.0.unwrap_err().contains("not defined"));
+        // ... except under LOCAL, where the family is ignored.
+        h[12] = 0x20;
+        assert_eq!(read_all(&h).await.0, Ok(None));
+    }
+
+    #[tokio::test]
+    async fn version_1_is_strict() {
+        assert!(read_all(b"PROXY TCP4 198.51.100.4 10.0.0.2 04242 80\r\n").await.0.is_err(), "leading zero in a port");
+        assert!(read_all(b"PROXY TCP4 198.51.100.04 10.0.0.2 4242 80\r\n").await.0.is_err(), "leading zero in an address");
+        assert!(read_all(b"PROXY TCP4  198.51.100.4 10.0.0.2 4242 80\r\n").await.0.is_err(), "two spaces");
+        assert!(read_all(b"PROXY TCP4 198.51.100.4 10.0.0.2 4242 80\n\r\n").await.0.is_err(), "a lone LF");
+        assert_eq!(read_all(b"PROXY UNKNOWN anything at all\r\n").await.0, Ok(None));
+        assert_eq!(read_all(b"PROXY TCP4 198.51.100.4 10.0.0.2 0 80\r\n").await.0, Ok(Some(addr("198.51.100.4:0"))), "port zero is a number");
+    }
+
+    #[test]
+    fn datagrams() {
+        let mut d = crate::stream::proxy_header_udp(addr("198.51.100.20:5555"), addr("10.0.0.2:3478"));
+        let header = d.len();
+        d.extend_from_slice(b"payload");
+        assert_eq!(parse_datagram(&d), Ok((Some(addr("198.51.100.20:5555")), header)));
+        assert_eq!(parse_datagram(b"plain"), Ok((None, 0)));
+        assert!(parse_datagram(&d[..20]).is_err());
     }
 
     #[tokio::test]

@@ -554,6 +554,28 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   not inspected (koru never sees inside them) and get one access-log line
   each. Reloads change the names without dropping connections.
 
+- **The PROXY protocol, against HAProxy's specification**
+  (proxy-protocol.txt, read November 2026). Receiving, from
+  `proxy_protocol_from` only (section 5: "they must only rely on a
+  configuration parameter"), on HTTP, HTTPS, `[[tcp]]` and `[[udp]]`:
+  v1 must end in CRLF within 107 bytes, with single spaces and no leading
+  zeros in addresses or ports, and `UNKNOWN` ignores the rest of the line;
+  v2 must have version 2 and command LOCAL or PROXY (else refused); the
+  family must be one of UNSPEC, TCP or UDP over IPv4 or IPv6, or UNIX
+  (else refused, except under LOCAL, where it is ignored); LOCAL, UNSPEC
+  and UNIX keep the connection's own address; TLVs are walked and skipped,
+  except CRC32C (0x03), which is verified (RFC 4960 CRC32C over the whole
+  header with the field zeroed, compared in network byte order) and a
+  mismatch refuses the connection; a header must arrive whole within 10
+  seconds (the spec: at least 3). Sending: v1 or v2 on `[[stream]]` and
+  `[[tcp]]`, v2 only on `[[udp]]` (v1 has no UDP form), with the DGRAM
+  family bytes 0x12/0x22 there; on `[[stream]]` a v2 header also carries
+  the TLS server name as an AUTHORITY TLV (0x02). Not sent: CRC32C,
+  UNIQUE_ID, SSL and NETNS TLVs. UDP framing (every datagram or the first)
+  is not in the spec: koru sends by `proxy_protocol_framing` and accepts
+  either. Tested by `proxyproto.rs`'s unit tests (with the CRC32C check
+  value) and `scripts/proxyproto-test.sh`, `stream-test.sh`, `ports-test.sh`.
+
 - **TCP and UDP ports of their own** (`[[tcp]]`, `[[udp]]`): forwarded
   whole to an upstream, for what is not HTTP (TURN on 3478, mail ports).
   TCP listeners are added to the same Pingora service; the connection

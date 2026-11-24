@@ -15,6 +15,13 @@
 //! UDP, hence the choice. Few UDP servers read it (coturn does not). One
 //! access-log line per session.
 //!
+//! From a load balancer in `server.proxy_protocol_from`, datagrams carry a
+//! PROXY v2 header naming the client (on each datagram, or the first of a
+//! flow): the header is removed, the client it names is the one checked
+//! against the IP lists, logged and passed on, and replies still go back
+//! to the balancer. A first datagram from a balancer without a header is
+//! dropped.
+//!
 //! The listening sockets are bound when koru starts; the rest of an entry
 //! (upstream, limits, lists) follows reloads.
 
@@ -77,6 +84,8 @@ impl BackgroundService for UdpService {
 
 struct Session {
     upstream: Arc<UdpSocket>,
+    /// Who the client is: the sender, or the one a balancer's header named.
+    client: SocketAddr,
     /// Whether the PROXY header has gone with a datagram yet.
     header_sent: Arc<std::sync::atomic::AtomicBool>,
     /// Milliseconds since `epoch` of the last datagram either way.
@@ -94,7 +103,7 @@ async fn serve(listener: Arc<UdpSocket>, runtime: SharedRuntime, resolver: Arc<R
     let sessions: Arc<Mutex<HashMap<SocketAddr, Session>>> = Arc::default();
     let mut buf = vec![0u8; MAX_DATAGRAM];
     loop {
-        let (n, client) = match listener.recv_from(&mut buf).await {
+        let (n, from) = match listener.recv_from(&mut buf).await {
             Ok(x) => x,
             Err(e) => {
                 // ICMP errors from earlier sends surface here on some systems.
@@ -105,15 +114,39 @@ async fn serve(listener: Arc<UdpSocket>, runtime: SharedRuntime, resolver: Arc<R
         let rt = runtime.load_full();
         // The entry for this port, as the configuration now has it.
         let Some(route) = rt.udp.iter().find(|r| r.listens_on(local)).cloned() else { continue };
+        let known = sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&from).map(|s| s.client);
+        // A balancer's header: removed, and the client it names is the client.
+        let (client, start) = if rt.proxy_protocol_from.contains(from.ip()) {
+            match crate::proxyproto::parse_datagram(&buf[..n]) {
+                Ok((Some(named), at)) => (named, at),
+                // LOCAL or UNSPEC: the balancer itself.
+                Ok((None, at)) if at > 0 => (known.unwrap_or(from), at),
+                // No header: fine after the first datagram of a flow.
+                Ok(_) => match known {
+                    Some(c) => (c, 0),
+                    None => {
+                        log::debug!("udp {}: a first datagram from load balancer {from} without a PROXY header is dropped", route.name);
+                        continue;
+                    }
+                },
+                Err(e) => {
+                    log::debug!("udp {}: from load balancer {from}: {e}", route.name);
+                    continue;
+                }
+            }
+        } else {
+            (from, 0)
+        };
         if !route.admits(Some(client.ip())) {
             continue;
         }
-        let existing = sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&client).map(|s| (s.upstream.clone(), s.last.clone(), s.from_client.clone(), s.header_sent.clone()));
+        let payload = &buf[start..n];
+        let existing = sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&from).map(|s| (s.upstream.clone(), s.last.clone(), s.from_client.clone(), s.header_sent.clone()));
         let (upstream, last, from_client, header_sent) = match existing {
             Some(s) => s,
             None => {
                 if sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len() >= route.max_sessions {
-                    log::warn!("udp {}: {} sessions open; a datagram from {client} is dropped", route.name, route.max_sessions);
+                    log::warn!("udp {}: {} sessions open; a datagram from {from} is dropped", route.name, route.max_sessions);
                     continue;
                 }
                 match open(&route, &resolver).await {
@@ -122,8 +155,8 @@ async fn serve(listener: Arc<UdpSocket>, runtime: SharedRuntime, resolver: Arc<R
                         let last = Arc::new(AtomicU64::new(epoch.elapsed().as_millis() as u64));
                         let from_client = Arc::new(AtomicU64::new(0));
                         let header_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(client, Session { upstream: up.clone(), header_sent: header_sent.clone(), last: last.clone(), from_client: from_client.clone() });
-                        tokio::spawn(replies(listener.clone(), up.clone(), client, route.clone(), sessions.clone(), last.clone(), from_client.clone(), epoch, runtime.clone()));
+                        sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(from, Session { upstream: up.clone(), client, header_sent: header_sent.clone(), last: last.clone(), from_client: from_client.clone() });
+                        tokio::spawn(replies(listener.clone(), up.clone(), from, client, route.clone(), sessions.clone(), last.clone(), from_client.clone(), epoch, runtime.clone()));
                         (up, last, from_client, header_sent)
                     }
                     Err(e) => {
@@ -134,14 +167,14 @@ async fn serve(listener: Arc<UdpSocket>, runtime: SharedRuntime, resolver: Arc<R
             }
         };
         last.store(epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
-        from_client.fetch_add(n as u64, Ordering::Relaxed);
+        from_client.fetch_add(payload.len() as u64, Ordering::Relaxed);
         let sent = if route.proxy_protocol.is_some() && (route.proxy_protocol_every_datagram || !header_sent.swap(true, Ordering::Relaxed)) {
             // Header and payload in one datagram: they arrive together or not at all.
             let mut datagram = crate::stream::proxy_header_udp(client, local);
-            datagram.extend_from_slice(&buf[..n]);
+            datagram.extend_from_slice(payload);
             upstream.send(&datagram).await
         } else {
-            upstream.send(&buf[..n]).await
+            upstream.send(payload).await
         };
         if let Err(e) = sent {
             log::debug!("udp {}: to {}: {e}", route.name, route.target);
@@ -163,6 +196,8 @@ async fn open(route: &PortRoute, resolver: &Arc<Resolver>) -> Result<UdpSocket, 
 async fn replies(
     listener: Arc<UdpSocket>,
     upstream: Arc<UdpSocket>,
+    // Where replies go (the client, or its balancer), and who the client is.
+    to: SocketAddr,
     client: SocketAddr,
     route: PortRoute,
     sessions: Arc<Mutex<HashMap<SocketAddr, Session>>>,
@@ -182,7 +217,7 @@ async fn replies(
             Ok(Ok(n)) => {
                 last.store(epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
                 to_client += n as u64;
-                let _ = listener.send_to(&buf[..n], client).await;
+                let _ = listener.send_to(&buf[..n], to).await;
             }
             // Refused (no one listening upstream, as ICMP says): go on until idle.
             Ok(Err(e)) => {
@@ -193,7 +228,7 @@ async fn replies(
             Err(_) => {}
         }
     }
-    sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&client);
+    sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&to);
     runtime.load().log_stream(serde_json::json!({
         "udp": route.name,
         "client": client.ip().to_string(),

@@ -76,11 +76,18 @@ try:
         else:
             s.sendall(msg.encode()); print(s.recv(4096).decode() or 'closed')
     else:
-        # udp: N datagrams from one socket, replies printed.
+        # udp: N datagrams from one socket, replies printed. udp-bal:<ip>:
+        # as a load balancer, the first datagram (or, with udp-bal-all,
+        # each) carries a PROXY v2 header naming <ip>:5555.
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((src, 0)); s.settimeout(1.5)
         out = []
-        for m in msg.split(','):
-            s.sendto(m.encode(), ('127.0.0.1', port))
+        named = kind.split(':')[1] if ':' in kind else None
+        for i, m in enumerate(msg.split(',')):
+            d = m.encode()
+            if named and (i == 0 or kind.startswith('udp-bal-all')):
+                body = socket.inet_aton(named) + socket.inet_aton('127.0.0.1') + struct.pack('!HH', 5555, port)
+                d = b'\r\n\r\n\x00\r\nQUIT\n' + bytes([0x21, 0x12]) + struct.pack('!H', len(body)) + body + d
+            s.sendto(d, ('127.0.0.1', port))
             try: out.append(s.recv(65535).decode())
             except socket.timeout: out.append('timeout')
         print(' '.join(out))
@@ -176,6 +183,12 @@ check "udp: PROXY v2 on every datagram"     "pp[0x12 127.0.0.1:" "$(c udp 127.0.
 check "… both of them"                      "]a pp[0x12"                  "$(c udp 127.0.0.1 18712 a,b)"
 check "… with the port it came to"          ">18712]"                     "$(c udp 127.0.0.1 18712 a)"
 check "udp: PROXY v2 on the first only"     "]a plain:b"                  "$(c udp 127.0.0.1 18713 a,b)"
+
+# From a load balancer: its header names the client.
+check "udp via a balancer: the client it names" "pp[0x12 198.51.100.20:5555>18712]x" "$(c udp-bal:198.51.100.20 127.0.0.3 18712 x)"
+check "… on later datagrams without a header too" "]x pp[0x12 198.51.100.20:5555>18712]y" "$(c udp-bal:198.51.100.20 127.0.0.3 18712 x,y)"
+check "… a first datagram without one: dropped" "timeout"                   "$(c udp 127.0.0.3 18712 x)"
+check "… the named client's IP rules apply" "timeout"                       "$(c udp-bal:127.0.0.2 127.0.0.3 18711 x)"
 
 # A reload moves the UDP upstream: new sessions go to the new one.
 config 19712

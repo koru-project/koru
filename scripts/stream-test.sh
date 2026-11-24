@@ -39,7 +39,13 @@ def serve(conn):
         elif mode == 'v2':
             head = read(conn, 16); body = read(conn, int.from_bytes(head[14:16], 'big'))
             ok = head[:12] == b'\r\n\r\n\0\r\nQUIT\n' and head[12] == 0x21 and head[13] == 0x11
-            note = f"v2 ok={ok} client={'.'.join(map(str, body[0:4]))} port={int.from_bytes(body[8:10], 'big')} to-port={int.from_bytes(body[10:12], 'big')}"
+            # TLVs after the 12 address bytes: AUTHORITY (0x02) is the server name.
+            tlvs, at, authority = body[12:], 0, None
+            while at + 3 <= len(tlvs):
+                kind, n = tlvs[at], int.from_bytes(tlvs[at + 1:at + 3], 'big')
+                if kind == 2: authority = tlvs[at + 3:at + 3 + n].decode()
+                at += 3 + n
+            note = f"v2 ok={ok} client={'.'.join(map(str, body[0:4]))} port={int.from_bytes(body[8:10], 'big')} to-port={int.from_bytes(body[10:12], 'big')} authority={authority}"
         else:
             note = 'no header'
         with open(log, 'a') as f: f.write(note + "\n")
@@ -127,6 +133,7 @@ check "stream: PROXY v1 names the client" "PROXY TCP4 127.0.0.1 127.0.0.1 " "$(t
 check "stream: … and the port it came to" " 18161" "$(tail -1 "$work/v1.log")"
 check "wildcard name"                    "relay:hello sfu" "$(say a.sfu.test 'hello sfu')"
 check "stream: PROXY v2"                 "v2 ok=True client=127.0.0.1" "$(tail -1 "$work/v2.log")"
+check "… with the server name (AUTHORITY)" "authority=a.sfu.test"     "$(tail -1 "$work/v2.log")"
 check "stream: … with the port"          "to-port=18161" "$(tail -1 "$work/v2.log")"
 head -c 300000 /dev/urandom | base64 -w0 > "$work/blob"
 check "stream: a large transfer arrives whole" "$( (printf 'relay:'; cat "$work/blob") | sha256sum)" "$( (cat "$work/blob"; sleep 2) | timeout 6 openssl s_client -quiet -connect 127.0.0.1:18161 -servername turn.test 2>/dev/null | head -c 400006 | sha256sum)"

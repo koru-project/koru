@@ -372,19 +372,26 @@ pub fn parse_hello(record: &[u8]) -> Option<Hello> {
 
 /// The PROXY protocol header announcing `client` (as seen by us on `local`).
 pub fn proxy_header(version: ProxyProtocol, client: SocketAddr, local: SocketAddr) -> Vec<u8> {
-    header(version, client, local, 0x1)
+    header(version, client, local, 0x1, None)
+}
+
+/// The same, for a connection passed through by its TLS server name: v2
+/// also carries the name as an AUTHORITY TLV (0x02), "the exact copy of
+/// the server_name extension".
+pub fn proxy_header_for_name(version: ProxyProtocol, client: SocketAddr, local: SocketAddr, name: &str) -> Vec<u8> {
+    header(version, client, local, 0x1, Some(name))
 }
 
 /// The PROXY protocol v2 header for a UDP datagram from `client` to
 /// `local` (transport DGRAM: family bytes 0x12 and 0x22). Version 1 has no
 /// form for UDP.
 pub fn proxy_header_udp(client: SocketAddr, local: SocketAddr) -> Vec<u8> {
-    header(ProxyProtocol::V2, client, local, 0x2)
+    header(ProxyProtocol::V2, client, local, 0x2, None)
 }
 
 /// `transport`: 0x1 for a stream (TCP), 0x2 for datagrams (UDP), as the low
 /// half of the v2 family byte.
-fn header(version: ProxyProtocol, client: SocketAddr, local: SocketAddr, transport: u8) -> Vec<u8> {
+fn header(version: ProxyProtocol, client: SocketAddr, local: SocketAddr, transport: u8, authority: Option<&str>) -> Vec<u8> {
     // An IPv4 client on an IPv6 socket is an IPv4 client.
     let plain = |a: SocketAddr| match a.ip() {
         IpAddr::V6(v6) => SocketAddr::new(v6.to_ipv4_mapped().map_or(a.ip(), IpAddr::V4), a.port()),
@@ -419,6 +426,11 @@ fn header(version: ProxyProtocol, client: SocketAddr, local: SocketAddr, transpo
             }
             addrs.extend_from_slice(&client.port().to_be_bytes());
             addrs.extend_from_slice(&local.port().to_be_bytes());
+            if let Some(name) = authority.filter(|n| !n.is_empty() && n.len() <= 255) {
+                addrs.push(crate::proxyproto::TLV_AUTHORITY);
+                addrs.extend_from_slice(&(name.len() as u16).to_be_bytes());
+                addrs.extend_from_slice(name.as_bytes());
+            }
             out.extend_from_slice(&(addrs.len() as u16).to_be_bytes());
             out.extend_from_slice(&addrs);
             out
@@ -505,7 +517,7 @@ impl Router {
     /// A `[[stream]]` connection: carried both ways to its upstream.
     async fn pass_through(&self, l4: pingora::protocols::l4::stream::Stream, route: &StreamRoute, name: &str, client: Option<SocketAddr>, local: Option<SocketAddr>) {
         let target = Target { host: route.host.clone(), port: route.port, ip: route.ip };
-        self.forward(l4, "stream", name, &target, route.proxy_protocol, route.connect_timeout, None, client, local).await;
+        self.forward(l4, "stream", name, &target, route.proxy_protocol, route.connect_timeout, None, client, local, Some(name)).await;
     }
 
     /// Carry bytes both ways between a connection and `target` until
@@ -523,6 +535,8 @@ impl Router {
         idle: Option<Duration>,
         client: Option<SocketAddr>,
         local: Option<SocketAddr>,
+        // The TLS server name, sent as an AUTHORITY TLV with a v2 header.
+        authority: Option<&str>,
     ) {
         let started = Instant::now();
         let connect = async {
@@ -530,7 +544,11 @@ impl Router {
             let mut up = tokio::net::TcpStream::connect(addr).await.map_err(|e| e.to_string())?;
             let _ = up.set_nodelay(true);
             if let (Some(version), Some(client), Some(local)) = (proxy_protocol, client, local) {
-                up.write_all(&proxy_header(version, client, local)).await.map_err(|e| e.to_string())?;
+                let h = match authority {
+                    Some(name) => proxy_header_for_name(version, client, local, name),
+                    None => proxy_header(version, client, local),
+                };
+                up.write_all(&h).await.map_err(|e| e.to_string())?;
             }
             Ok::<_, String>(up)
         };
@@ -602,7 +620,7 @@ impl ServerApp for Router {
                 rt.log_stream(serde_json::json!({ "tcp": t.name, "client": client.map(|a| a.ip().to_string()), "error": "client address not allowed" }));
                 return None;
             }
-            self.forward(*l4, "tcp", &t.name, &t.target, t.proxy_protocol, t.connect_timeout, t.idle_timeout, client, local).await;
+            self.forward(*l4, "tcp", &t.name, &t.target, t.proxy_protocol, t.connect_timeout, t.idle_timeout, client, local, None).await;
             return None;
         }
         if balancer && !https {
@@ -738,6 +756,19 @@ pub mod tests {
         assert!(port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"\nmax_sessions = 5", Transport::Tcp).unwrap_err().contains("for [[udp]]"));
         assert!(port("listen = \"3478\"\nupstream = \"10.0.0.5:3478\"", Transport::Tcp).unwrap_err().contains("ip:port"));
         assert!(port("listen = \"0.0.0.0:1\"\nupstream = \"http://x:1\"", Transport::Tcp).unwrap_err().contains("without a scheme"));
+    }
+
+    #[test]
+    fn authority_tlv() {
+        let h = proxy_header_for_name(ProxyProtocol::V2, "192.0.2.9:40001".parse().unwrap(), "10.0.0.2:443".parse().unwrap(), "turn.example.com");
+        assert_eq!(u16::from_be_bytes([h[14], h[15]]) as usize, 12 + 3 + 16);
+        assert_eq!(&h[28..31], &[0x02, 0, 16]);
+        assert_eq!(&h[31..], b"turn.example.com");
+        // koru reads its own header back, the TLV skipped.
+        let head: [u8; 16] = h[..16].try_into().unwrap();
+        assert_eq!(crate::proxyproto::parse_v2(&head, &h[16..]), Ok(Some("192.0.2.9:40001".parse().unwrap())));
+        // v1 has no TLVs.
+        assert!(!proxy_header_for_name(ProxyProtocol::V1, "192.0.2.9:1".parse().unwrap(), "10.0.0.2:2".parse().unwrap(), "x.example").ends_with(b"x.example\r\n"));
     }
 
     #[test]

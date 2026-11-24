@@ -101,6 +101,11 @@ path = "/old/*"
 redirect = "/new{path}"
 redirect_status = 301
 
+# One segment in the middle: any file's socket, nothing else under /files.
+[[site.route]]
+path = "/files/*/collab/ws"
+upstreams = ["http://127.0.0.1:19202"]
+
 [[site.route]]
 path = "/v1/*"
 strip_prefix = "/v1"
@@ -195,6 +200,9 @@ check  "route: prefix alone becomes /"     "name=web path=/v2/ " "$(get app.test
 check  "route: rewrite"                    "name=web path=/v2/items?p=2" "$(get app.test "$url/v1/items?p=2")"
 check  "route: dot segments are resolved first" "name=web path=/api/../page" "$(get app.test --path-as-is "$url/api/../page")"
 check  "route: reached through dot segments" "name=api" "$(get app.test --path-as-is "$url/x/../api/users" -o /dev/null -w '%{http_code}'; get app.test "$url/api/users")"
+check  "route: * inside a path is one segment" "name=api path=/files/9f2c/collab/ws" "$(get app.test "$url/files/9f2c/collab/ws")"
+check  "route: … not two"                  "name=web" "$(get app.test "$url/files/a/b/collab/ws")"
+check  "route: … and nothing beside it"    "name=web" "$(get app.test "$url/files/9f2c/content")"
 expect "route: encoded prefix cannot be stripped" 400 -H 'Host: app.test' "$url/%61pi/users"
 expect "route: the WAF still inspects"     403 -H 'Host: app.test' "$url/api/users?id=1%27%20or%20%271%27=%271"
 

@@ -310,7 +310,7 @@
     "routesSub": "Paths of this site that go to other servers, are changed on the way or are redirected. The first route that matches is used; everything else follows the site's own settings. Inspection applies to all of them.",
     "routeN": "Route {{n}}",
     "routePath": "Path",
-    "routePathHint": "Exact, or a prefix when it ends in *, e.g. /api/*.",
+    "routePathHint": "Exact, or a prefix when it ends in *, e.g. /api/*. Inside a path, * is exactly one segment: /files/*/ws.",
     "routeUpstreamsHint": "One per line. Empty: the site's own.",
     "stripPrefix": "Remove prefix",
     "stripPrefixHint": "/api turns /api/users into /users.",

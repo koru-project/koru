@@ -310,7 +310,7 @@
     "routesSub": "Bu sitenin başka sunuculara giden, yolda değiştirilen ya da yönlendirilen yolları. Eşleşen ilk rota kullanılır; geri kalan her şey sitenin kendi ayarlarını izler. Denetim hepsine uygulanır.",
     "routeN": "Rota {{n}}",
     "routePath": "Yol",
-    "routePathHint": "Tam eşleşme ya da * ile bitiyorsa önek, örneğin /api/*.",
+    "routePathHint": "Tam eşleşme ya da * ile bitiyorsa önek, örneğin /api/*. Yolun içinde * tam olarak bir bölümdür: /files/*/ws.",
     "routeUpstreamsHint": "Her satıra bir tane. Boş: sitenin kendi sunucuları.",
     "stripPrefix": "Öneki kaldır",
     "stripPrefixHint": "/api, /api/users yolunu /users yapar.",

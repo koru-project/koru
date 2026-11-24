@@ -856,7 +856,8 @@ impl ProxyHttp for KoruProxy {
     async fn early_request_filter(&self, session: &mut Session, _ctx: &mut Self::CTX) -> Result<()> {
         use pingora::protocols::http::compression::Algorithm;
         let rt = self.runtime.load();
-        if !request_host(session).and_then(|h| rt.sites.lookup(h)).is_some_and(|s| s.compress) {
+        let wanted = request_host(session).and_then(|h| rt.sites.lookup(h)).is_some_and(|s| s.compress(s.route_for(path_and_query(session.req_header()).0)));
+        if !wanted {
             return Ok(());
         }
         // Pingora takes the first encoding the client lists, and browsers

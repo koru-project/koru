@@ -33,6 +33,8 @@ pub struct RawRoute {
     pub upstream_tls_verify: Option<bool>,
     pub mode: Option<crate::config::Mode>,
     pub inspect_body: Option<bool>,
+    /// Compress this route's answers, or not, whatever the site says.
+    pub compress: Option<bool>,
     pub connect_timeout_secs: Option<u64>,
     pub read_timeout_secs: Option<u64>,
     pub write_timeout_secs: Option<u64>,
@@ -319,19 +321,38 @@ impl RoutePath {
             Some(p) => (p, true),
             None => (s, false),
         };
-        if text.contains('*') {
-            return Err(format!("path {s:?}: `*` is only allowed at the end"));
+        // Inside the path a `*` is one whole segment: `/files/*/collab`.
+        if text.split('/').any(|seg| seg.contains('*') && seg != "*") {
+            return Err(format!("path {s:?}: inside a path `*` must be a whole segment (`/files/*/collab`); at the end it means everything below"));
         }
         Ok(Self { text: text.as_bytes().to_vec(), prefix })
     }
 
     /// Match the path as the upstream will read it (see [`canonical_path`]).
     pub fn matches(&self, canonical: &[u8]) -> bool {
-        if !self.prefix {
-            return canonical == self.text;
+        match (self.prefix, Self::glob(&self.text, canonical)) {
+            (false, rest) => rest == Some(&b""[..]),
+            (true, Some(_)) => true,
+            // `/api/*` is also for `/api` itself.
+            (true, None) => self.text.strip_suffix(b"/").is_some_and(|dir| !dir.is_empty() && Self::glob(dir, canonical) == Some(&b""[..])),
         }
-        // `/api/*` is also for `/api` itself.
-        canonical.starts_with(&self.text) || self.text.strip_suffix(b"/").is_some_and(|dir| !dir.is_empty() && canonical == dir)
+    }
+
+    /// Match `pattern` against the start of `path`: literal bytes, and `*`
+    /// for one segment (one or more bytes other than `/`). What is left of
+    /// `path` after the pattern, or `None`.
+    fn glob<'a>(pattern: &[u8], mut path: &'a [u8]) -> Option<&'a [u8]> {
+        for (i, piece) in pattern.split(|&b| b == b'*').enumerate() {
+            if i > 0 {
+                let n = path.iter().take_while(|&&b| b != b'/').count();
+                if n == 0 {
+                    return None;
+                }
+                path = &path[n..];
+            }
+            path = path.strip_prefix(piece)?;
+        }
+        Some(path)
     }
 
     /// The pattern as written: `/login` or `/api/*`.
@@ -340,7 +361,8 @@ impl RoutePath {
     }
 
     fn covers_prefix(&self, prefix: &[u8]) -> bool {
-        self.text.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+        // A prefix to strip is literal text, before any `*` of the path.
+        !prefix.contains(&b'*') && self.text.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
     }
 }
 
@@ -369,6 +391,7 @@ pub struct Route {
     pub mode: Option<crate::config::Mode>,
     /// Whether request bodies are held and inspected; the site's setting when absent.
     pub inspect_body: Option<bool>,
+    pub compress: Option<bool>,
     /// Timeouts for this route's upstream; `Some(None)` is "no limit".
     pub connect_timeout: Option<Duration>,
     pub read_timeout: Option<Option<Duration>>,
@@ -428,6 +451,7 @@ impl Route {
             upstream_tls_verify: raw.upstream_tls_verify,
             mode: raw.mode,
             inspect_body: raw.inspect_body,
+            compress: raw.compress,
             connect_timeout: match raw.connect_timeout_secs {
                 Some(0) => return Err(at("connect_timeout_secs must be at least 1".into())),
                 other => other.map(Duration::from_secs),
@@ -534,7 +558,21 @@ mod tests {
         assert!(RoutePath::parse("/api*").unwrap().matches(b"/api"));
         let exact = RoutePath::parse("/login").unwrap();
         assert!(exact.matches(b"/login") && !exact.matches(b"/login/x"));
-        assert!(RoutePath::parse("api").is_err() && RoutePath::parse("/a/*/b").is_err());
+        assert!(RoutePath::parse("api").is_err() && RoutePath::parse("/a/x*/b").is_err() && RoutePath::parse("/a/**/b").is_err());
+        // `*` inside a path: exactly one segment.
+        let ws = RoutePath::parse("/api/v1/drive/files/*/collab/ws").unwrap();
+        assert!(ws.matches(b"/api/v1/drive/files/9f2c/collab/ws"));
+        assert!(!ws.matches(b"/api/v1/drive/files/9f2c/collab/ws/more"), "exact at the end");
+        assert!(!ws.matches(b"/api/v1/drive/files//collab/ws"), "an empty segment is not one");
+        assert!(!ws.matches(b"/api/v1/drive/files/a/b/collab/ws"), "one segment, not two");
+        assert!(!ws.matches(b"/api/v1/drive/files/9f2c/collab"));
+        assert_eq!(ws.pattern(), "/api/v1/drive/files/*/collab/ws");
+        // ... and with everything below at the end.
+        let shares = RoutePath::parse("/shares/*/files/*").unwrap();
+        assert!(shares.matches(b"/shares/abc/files/x/y.txt") && shares.matches(b"/shares/abc/files/") && shares.matches(b"/shares/abc/files"));
+        assert!(!shares.matches(b"/shares/abc/other/x") && !shares.matches(b"/shares/files/x"));
+        let two = RoutePath::parse("/a/*/b/*/c").unwrap();
+        assert!(two.matches(b"/a/1/b/2/c") && !two.matches(b"/a/1/b/c"));
     }
 
     fn raw(text: &str) -> RawRoute {

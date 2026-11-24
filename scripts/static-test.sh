@@ -63,11 +63,25 @@ X-Content-Type-Options = "nosniff"
 path = "/api/*"
 upstreams = ["http://127.0.0.1:19211"]
 
+# On a site that compresses, one path that does not.
+[[site.route]]
+path = "/raw/*"
+upstreams = ["http://127.0.0.1:19211"]
+strip_prefix = "/raw"
+compress = false
+
 # The same files without the WAF blocking, to see what the file server does
 # by itself.
 [[site]]
 hosts = ["plain.test"]
 root = "$work/www"
+
+# On a site that does not compress, one path that does.
+[[site.route]]
+path = "/packed/*"
+upstreams = ["http://127.0.0.1:19211"]
+strip_prefix = "/packed"
+compress = true
 
 # A single-page application.
 [[site]]
@@ -202,6 +216,10 @@ lacks  "ranges are left alone"             "content-encoding" "$(head_of static.
 check  "ranges keep their length"          "100" "$(get static.test -H 'Accept-Encoding: gzip' -H 'Range: bytes=0-99' "$url/app.js" | wc -c)"
 check  "upstream responses too"            "content-encoding: gzip" "$(head_of app.test -H 'Accept-Encoding: gzip' "$url/big")"
 check  "upstream: same content"            "upstream path=/big" "$(get app.test -H 'Accept-Encoding: gzip' "$url/big" | gunzip | head -1)"
+lacks  "a route that turns it off"         "content-encoding" "$(head_of static.test -H 'Accept-Encoding: gzip' "$url/raw/big")"
+check  "… the site's other paths keep it"  "content-encoding: gzip" "$(head_of static.test -H 'Accept-Encoding: gzip' "$url/app.js")"
+check  "a route that turns it on"          "content-encoding: gzip" "$(head_of plain.test -H 'Accept-Encoding: gzip' "$url/packed/big")"
+lacks  "… the site's other paths do not"   "content-encoding" "$(head_of plain.test -H 'Accept-Encoding: gzip' "$url/app.js")"
 lacks  "sites without compress"            "content-encoding" "$(head_of spa.test -H 'Accept-Encoding: gzip' "$url/app.js")"
 
 # Error pages.

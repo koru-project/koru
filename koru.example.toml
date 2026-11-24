@@ -255,7 +255,8 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 #
 # Routes: parts of the site that go to other servers, are changed on the
 # way, or are redirected. `path` is exact, or a prefix when it ends in `*`
-# (`/api/*` also covers `/api`). The first route that matches is used; a
+# (`/api/*` also covers `/api`). Inside a path, `*` stands for exactly one
+# segment: `/files/*/collab/ws`. The first route that matches is used; a
 # request that matches none follows the site's own settings. Paths are
 # compared after decoding and resolving `..`, as the upstream will read
 # them. Access policy, rules and inspection apply to routed requests too,
@@ -278,6 +279,14 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # [[site.route]]
 # path = "/ws/*"                           # WebSockets that may be quiet for an hour
 # read_timeout_secs = 3600                 # (with no read timeout at all, the default, they are never cut)
+#
+# [[site.route]]
+# path = "/api/files/*/collab/ws"          # one segment in the middle: only these sockets get the long timeout
+# read_timeout_secs = 3600
+#
+# [[site.route]]
+# path = "/api/*"
+# compress = true                          # or false: this path's answers, whatever the site's `compress` says
 #
 # [[site.route]]
 # path = "/upload/*"                       # large, slow, encrypted uploads

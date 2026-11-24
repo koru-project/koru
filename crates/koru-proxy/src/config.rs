@@ -616,6 +616,12 @@ impl Site {
         route.and_then(|i| self.routes.get(i))
     }
 
+    /// Whether answers on `route` are compressed: the route's own setting,
+    /// else the site's.
+    pub fn compress(&self, route: Option<usize>) -> bool {
+        self.route(route).and_then(|r| r.compress).unwrap_or(self.compress)
+    }
+
     pub fn inspect_body(&self, route: Option<usize>) -> bool {
         self.route(route).and_then(|r| r.inspect_body).unwrap_or(self.inspect_body)
     }

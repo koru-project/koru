@@ -517,5 +517,21 @@
     "referer": "Yönlendiren",
     "error": "Hata",
     "live": "Canlı"
+  },
+  "streams": {
+    "title": "Doğrudan aktarım",
+    "sub": "İstedikleri sunucu adına göre açılmadan iletilen TLS bağlantıları; örneğin 443 numaralı bağlantı noktasını sitelerle paylaşan bir TURN aktarıcısı. İncelenmez. Her biri yapılandırma dosyasında bir [[stream]] bölümüdür.",
+    "add": "Doğrudan aktarım ekle",
+    "none": "Doğrudan aktarılan bir şey yok.",
+    "upstream": "Hedef sunucu",
+    "upstreamHint": "host:port, TCP üzerinden. Bağlantı istemcinin gönderdiği gibi, TLS ile birlikte ulaşır.",
+    "hostsHint": "Her satıra bir tane: doğrudan aktarılacak sunucu adları (SNI). *.example.com alt alan adlarını kapsar.",
+    "proxyProtocol": "PROXY protokolü",
+    "proxyProtocolHint": "Hedef sunucuya istemcinin adresini bildirir. Yalnızca hedef sunucu bekliyorsa.",
+    "ppNone": "Yok",
+    "connectTimeout": "Bağlantı zaman aşımı (saniye)",
+    "editTitle": "Doğrudan aktarımı düzenle",
+    "remove": "{{name}} için doğrudan aktarımı kaldır",
+    "removeBody": "Bu adlar için bağlantılar yeniden sitelere gider (ya da hiçbir site bu adları taşımıyorsa reddedilir)."
   }
 }

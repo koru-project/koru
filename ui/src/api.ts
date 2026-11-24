@@ -341,6 +341,15 @@ export interface Rule {
   when?: Condition[]
 }
 
+/** A `[[stream]]`: TLS connections passed through by server name. */
+export interface StreamConfig {
+  hosts: string[]
+  /** host:port */
+  upstream: string
+  proxy_protocol?: 'v1' | 'v2'
+  connect_timeout_secs?: number
+}
+
 export interface ConfigView {
   path: string
   text: string
@@ -420,6 +429,9 @@ export const api = {
   reload: () => call<Reload>('POST', '/config/reload'),
   addSite: (site: SiteConfig, version: string, note?: string) => call<Saved>('POST', '/config/sites', { site, version, note }),
   saveSite: (index: number, site: SiteConfig, version: string, note?: string) => call<Saved>('PUT', `/config/sites/${index}`, { site, version, note }),
+  addStream: (stream: StreamConfig, version: string) => call<Saved>('POST', '/config/streams', { stream, version }),
+  saveStream: (index: number, stream: StreamConfig, version: string) => call<Saved>('PUT', `/config/streams/${index}`, { stream, version }),
+  removeStream: (index: number, version: string) => call<Saved>('DELETE', `/config/streams/${index}${query({ version })}`),
   removeSite: (index: number, version: string) => call<Saved>('DELETE', `/config/sites/${index}${query({ version })}`),
   history: () => call<HistoryEntry[]>('GET', '/config/history'),
   historyText: (id: number) => call<{ text: string }>('GET', `/config/history/${id}`),

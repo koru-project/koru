@@ -80,6 +80,9 @@ check  "route written as a section"      '[[site.route]]' "$(cat "$work/koru.tom
 expect "route in force"                  301 -H 'Host: app.test' "http://127.0.0.1:18181/old/page"
 check  "header in force"                 'x-frame-options: DENY' "$(curl -s -D - -o /dev/null -H 'Host: app.test' "http://127.0.0.1:18181/" | tr 'XFO' 'xfo')"
 check  "status: upstream health"         '"upstream_health":[{"upstream":"http://127.0.0.1:19102","state":"up"}]' "$(curl -s -b "$jar" "$api/status")"
+version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+check  "stream checked like the file"    'needs server.listen_https' "$(post POST /config/streams "{\"version\":\"$version\",\"stream\":{\"hosts\":[\"turn.test\"],\"upstream\":\"127.0.0.1:3478\"}}")"
+check  "… and not written"               '0' "$(grep -c turn.test "$work/koru.toml")"
 check  "password hash for basic auth"    '"hash":"$argon2id$' "$(post POST /config/hash-password '{"password":"correct-horse"}')"
 check  "empty password refused"          'must be 1 to 1024' "$(post POST /config/hash-password '{"password":""}')"
 version=$(curl -s -b "$jar" "$api/config" | json '["version"]')

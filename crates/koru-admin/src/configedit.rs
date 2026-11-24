@@ -194,32 +194,59 @@ fn parse_doc(text: &str) -> Result<DocumentMut> {
     text.parse::<DocumentMut>().map_err(|e| format!("invalid configuration: {}", e.to_string().trim_end()))
 }
 
-fn sites_mut(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables> {
-    if !doc.contains_key("site") {
-        doc.insert("site", Item::ArrayOfTables(ArrayOfTables::new()));
+/// The entries the interface edits whole: `[[site]]` and `[[stream]]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    Site,
+    Stream,
+}
+
+const STREAM_ORDER: &[&str] = &["hosts", "upstream", "proxy_protocol", "connect_timeout_secs"];
+
+impl List {
+    fn key(self) -> &'static str {
+        match self {
+            List::Site => "site",
+            List::Stream => "stream",
+        }
     }
-    doc["site"].as_array_of_tables_mut().ok_or_else(|| "sites must be written as [[site]] sections to be edited here".to_string())
+
+    fn order(self) -> &'static [&'static str] {
+        match self {
+            List::Site => SITE_ORDER,
+            List::Stream => STREAM_ORDER,
+        }
+    }
 }
 
-fn site_object(site: &Value) -> Result<&Map<String, Value>> {
-    site.as_object().ok_or_else(|| "a site must be an object".to_string())
+fn entries_mut(doc: &mut DocumentMut, list: List) -> Result<&mut ArrayOfTables> {
+    let key = list.key();
+    if !doc.contains_key(key) {
+        doc.insert(key, Item::ArrayOfTables(ArrayOfTables::new()));
+    }
+    doc[key].as_array_of_tables_mut().ok_or_else(|| format!("{key}s must be written as [[{key}]] sections to be edited here"))
 }
 
-/// Replace site `index` with `site`, rewriting only the keys that changed.
-pub fn replace_site(text: &str, index: usize, site: &Value) -> Result<String> {
-    let new = site_object(site)?;
+fn entry_object(list: List, v: &Value) -> Result<&Map<String, Value>> {
+    v.as_object().ok_or_else(|| format!("a {} must be an object", list.key()))
+}
+
+/// Replace entry `index` of `list` with `v`, rewriting only the keys that changed.
+pub fn replace_entry(text: &str, list: List, index: usize, v: &Value) -> Result<String> {
+    let key = list.key();
+    let new = entry_object(list, v)?;
     let current = to_json(text)?;
-    let old = current.get("site").and_then(|s| s.get(index)).and_then(Value::as_object).ok_or_else(|| format!("there is no site #{index}"))?;
+    let old = current.get(key).and_then(|s| s.get(index)).and_then(Value::as_object).ok_or_else(|| format!("there is no {key} #{index}"))?;
     let mut doc = parse_doc(text)?;
-    let sites = sites_mut(&mut doc)?;
-    let t = sites.get_mut(index).ok_or_else(|| format!("there is no site #{index}"))?;
+    let entries = entries_mut(&mut doc, list)?;
+    let t = entries.get_mut(index).ok_or_else(|| format!("there is no {key} #{index}"))?;
     for k in old.keys() {
         if new.get(k).is_none_or(|v| is_unset(k, v)) {
             t.remove(k);
         }
     }
     let mut keys: Vec<&String> = new.keys().collect();
-    keys.sort_by_key(|k| SITE_ORDER.iter().position(|o| o == k).unwrap_or(usize::MAX));
+    keys.sort_by_key(|k| list.order().iter().position(|o| o == k).unwrap_or(usize::MAX));
     for k in keys {
         let v = &new[k];
         if is_unset(k, v) || old.get(k) == Some(v) {
@@ -235,24 +262,37 @@ pub fn replace_site(text: &str, index: usize, site: &Value) -> Result<String> {
     Ok(doc.to_string())
 }
 
-/// Append a site.
-pub fn add_site(text: &str, site: &Value) -> Result<String> {
-    let new = site_object(site)?;
+/// Append an entry to `list`.
+pub fn add_entry(text: &str, list: List, v: &Value) -> Result<String> {
+    let new = entry_object(list, v)?;
     let mut doc = parse_doc(text)?;
-    let t = table(new.iter(), SITE_ORDER)?;
-    sites_mut(&mut doc)?.push(t);
+    let t = table(new.iter(), list.order())?;
+    entries_mut(&mut doc, list)?.push(t);
     Ok(doc.to_string())
 }
 
-/// Remove site `index`.
-pub fn remove_site(text: &str, index: usize) -> Result<String> {
+/// Remove entry `index` of `list`.
+pub fn remove_entry(text: &str, list: List, index: usize) -> Result<String> {
+    let key = list.key();
     let mut doc = parse_doc(text)?;
-    let sites = sites_mut(&mut doc)?;
-    if index >= sites.len() {
-        return Err(format!("there is no site #{index}"));
+    let entries = entries_mut(&mut doc, list)?;
+    if index >= entries.len() {
+        return Err(format!("there is no {key} #{index}"));
     }
-    sites.remove(index);
+    entries.remove(index);
     Ok(doc.to_string())
+}
+
+pub fn replace_site(text: &str, index: usize, site: &Value) -> Result<String> {
+    replace_entry(text, List::Site, index, site)
+}
+
+pub fn add_site(text: &str, site: &Value) -> Result<String> {
+    add_entry(text, List::Site, site)
+}
+
+pub fn remove_site(text: &str, index: usize) -> Result<String> {
+    remove_entry(text, List::Site, index)
 }
 
 /// Replace the file so that readers see the old or the new text, never a
@@ -318,6 +358,24 @@ upstreams = ["http://127.0.0.1:4000"]
         assert_eq!(c.site_names, ["a.example", "b.example"]);
         // Unchanged: byte for byte.
         assert_eq!(replace_site(FILE, 1, &json["site"][1]).unwrap(), FILE);
+    }
+
+    #[test]
+    fn streams_are_added_edited_and_removed() {
+        let stream = json!({"upstream": "10.0.0.5:3478", "hosts": ["turn.a.example"], "proxy_protocol": "v2"});
+        let out = add_entry(FILE, List::Stream, &stream).unwrap();
+        assert!(out.contains("[[stream]]\nhosts = [\"turn.a.example\"]\nupstream = \"10.0.0.5:3478\"\nproxy_protocol = \"v2\""), "{out}");
+        assert!(out.contains("# The main site."), "the rest is kept");
+        // (Not validated: a stream needs listen_https, which FILE lacks.)
+        assert_eq!(to_json(&out).unwrap()["stream"][0]["upstream"], "10.0.0.5:3478");
+        let mut changed = stream.clone();
+        changed.as_object_mut().unwrap().remove("proxy_protocol");
+        changed["connect_timeout_secs"] = json!(3);
+        let edited = replace_entry(&out, List::Stream, 0, &changed).unwrap();
+        assert!(!edited.contains("proxy_protocol") && edited.contains("connect_timeout_secs = 3"), "{edited}");
+        let removed = remove_entry(&edited, List::Stream, 0).unwrap();
+        assert!(!removed.contains("turn.a.example"));
+        assert!(remove_entry(&removed, List::Stream, 0).unwrap_err().contains("no stream #0"));
     }
 
     #[test]

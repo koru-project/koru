@@ -782,6 +782,36 @@ async fn site_delete(State(s): State<S>, Authed(user): Authed, client: Client, P
     apply(&s, &user, client, &q.version, format!("remove site #{}", index + 1), move |t| configedit::remove_site(t, index)).await
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct StreamWrite {
+    pub version: String,
+    /// The stream's keys as in the file (`hosts`, `upstream`, `proxy_protocol`, `connect_timeout_secs`).
+    #[schema(value_type = Object)]
+    pub stream: Value,
+    pub note: Option<String>,
+}
+
+#[utoipa::path(post, path = "/api/v1/config/streams", tag = "config", request_body = StreamWrite, responses((status = 200, body = Saved), (status = 409, body = ErrorBody), (status = 422, body = ErrorBody)))]
+async fn stream_add(State(s): State<S>, Authed(user): Authed, client: Client, Json(body): Json<StreamWrite>) -> ApiResult<Saved> {
+    let n = note(body.note, &format!("add stream {}", site_label(&body.stream)));
+    let stream = body.stream;
+    apply(&s, &user, client, &body.version, n, move |t| configedit::add_entry(t, configedit::List::Stream, &stream)).await
+}
+
+#[utoipa::path(put, path = "/api/v1/config/streams/{index}", tag = "config", request_body = StreamWrite, params(("index" = usize, Path, description = "Position of the stream in the file, from 0")),
+    responses((status = 200, body = Saved), (status = 409, body = ErrorBody), (status = 422, body = ErrorBody)))]
+async fn stream_put(State(s): State<S>, Authed(user): Authed, client: Client, Path(index): Path<usize>, Json(body): Json<StreamWrite>) -> ApiResult<Saved> {
+    let n = note(body.note, &format!("edit stream {}", site_label(&body.stream)));
+    let stream = body.stream;
+    apply(&s, &user, client, &body.version, n, move |t| configedit::replace_entry(t, configedit::List::Stream, index, &stream)).await
+}
+
+#[utoipa::path(delete, path = "/api/v1/config/streams/{index}", tag = "config", params(("index" = usize, Path), VersionQuery),
+    responses((status = 200, body = Saved), (status = 409, body = ErrorBody), (status = 422, body = ErrorBody)))]
+async fn stream_delete(State(s): State<S>, Authed(user): Authed, client: Client, Path(index): Path<usize>, Query(q): Query<VersionQuery>) -> ApiResult<Saved> {
+    apply(&s, &user, client, &q.version, format!("remove stream #{}", index + 1), move |t| configedit::remove_entry(t, configedit::List::Stream, index)).await
+}
+
 #[utoipa::path(get, path = "/api/v1/config/history", tag = "config", responses((status = 200, body = Vec<db::HistoryEntry>)))]
 async fn history(State(s): State<S>, _: Authed) -> ApiResult<Vec<db::HistoryEntry>> {
     db(&s, |c| db::list_history(c)).await.map(Json)
@@ -907,7 +937,7 @@ async fn hash_password(_: Authed, Json(body): Json<HashRequest>) -> ApiResult<Ha
     info(title = "koru admin API", description = "Manage a running koru: status, events and the configuration file."),
     paths(
         auth_state, login, logout, change_password, status, traffic, requests, events, event, event_stats, detectors,
-        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, hash_password, history, history_entry, users, user_add, user_password, user_delete, audit,
+        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, stream_add, stream_put, stream_delete, hash_password, history, history_entry, users, user_add, user_password, user_delete, audit,
         crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke, crate::ca::delete
     ),
     tags(
@@ -990,6 +1020,8 @@ pub fn router(state: S) -> Router {
         .route("/config/reload", post(config_reload))
         .route("/config/sites", post(site_add))
         .route("/config/sites/{index}", put(site_put).delete(site_delete))
+        .route("/config/streams", post(stream_add))
+        .route("/config/streams/{index}", put(stream_put).delete(stream_delete))
         .route("/config/history", get(history))
         .route("/config/history/{id}", get(history_entry))
         .route("/ca", get(crate::ca::list).post(crate::ca::create))

@@ -183,7 +183,7 @@ function Users({ users, error, me }: { users?: User[]; error: unknown; me?: stri
       {setPassword.isSuccess && <Notice kind="success">{t('account.passwordSet')}</Notice>}
       <ul className="toplist">
         {users?.map((u) => (
-          <li key={u.id}>
+          <li key={u.id} style={{ alignItems: 'center' }}>
             <span>
               {u.name}
               {u.name === me && <span className="muted small"> · {t('account.you')}</span>}

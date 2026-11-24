@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { CornerUpRight, Folder, Lock, Pencil, Plus } from 'lucide-react'
 import { api } from '../api'
 import { Empty, ModeBadge, Notice, errorText } from '../components/ui'
+import Streams from './Streams'
 
 export default function Sites() {
   const { t } = useTranslation()
@@ -109,6 +110,7 @@ export default function Sites() {
           </div>
         )}
       </section>
+      {config.data && <Streams config={config.data} />}
     </>
   )
 }

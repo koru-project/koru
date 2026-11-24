@@ -522,11 +522,11 @@
   },
   "streams": {
     "title": "Doğrudan aktarım",
-    "sub": "İstedikleri sunucu adına göre açılmadan iletilen TLS bağlantıları; örneğin 443 numaralı bağlantı noktasını sitelerle paylaşan bir TURN aktarıcısı. İncelenmez. Her biri yapılandırma dosyasında bir [[stream]] bölümüdür.",
+    "sub": "HTTPS bağlantı noktasında bu sunucu adları için gelen TLS bağlantıları sitelere değil bir hedef sunucuya verilir: açılmadan ya da TLS'i burada sonlandırılarak. Örneğin 443 numaralı bağlantı noktasını paylaşan bir TURN aktarıcısı. İncelenmez. Her biri yapılandırma dosyasında bir [[stream]] bölümüdür.",
     "add": "Doğrudan aktarım ekle",
     "none": "Doğrudan aktarılan bir şey yok.",
     "upstream": "Hedef sunucu",
-    "upstreamHint": "host:port, TCP üzerinden. Bağlantı istemcinin gönderdiği gibi, TLS ile birlikte ulaşır.",
+    "upstreamHint": "host:port, TCP üzerinden.",
     "hostsHint": "Her satıra bir tane: doğrudan aktarılacak sunucu adları (SNI). *.example.com alt alan adlarını kapsar.",
     "proxyProtocol": "PROXY protokolü",
     "proxyProtocolHint": "Hedef sunucuya istemcinin adresini bildirir. Yalnızca hedef sunucu bekliyorsa.",
@@ -534,7 +534,12 @@
     "connectTimeout": "Bağlantı zaman aşımı (saniye)",
     "editTitle": "Doğrudan aktarımı düzenle",
     "remove": "{{name}} için doğrudan aktarımı kaldır",
-    "removeBody": "Bu adlar için bağlantılar yeniden sitelere gider (ya da hiçbir site bu adları taşımıyorsa reddedilir)."
+    "removeBody": "Bu adlar için bağlantılar yeniden sitelere gider (ya da hiçbir site bu adları taşımıyorsa reddedilir).",
+    "tls": "TLS",
+    "tlsHint": "Olduğu gibi iletilir: hedef sunucu TLS'i kendisi yapar. Burada sonlandırılır: koru bu sertifikayla TLS'i yapar ve düz TCP iletir; TLS'i olmayan ya da PROXY protokolünü okuması gereken hedef sunucular için.",
+    "tlsThrough": "Olduğu gibi iletilir",
+    "tlsAcme": "Burada sonlandırılır (ACME)",
+    "tlsFiles": "Burada sonlandırılır (sertifika dosyaları)"
   },
   "server": {
     "title": "Sunucu",

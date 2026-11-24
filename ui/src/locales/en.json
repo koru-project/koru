@@ -522,11 +522,11 @@
   },
   "streams": {
     "title": "Pass-through",
-    "sub": "TLS connections handed on unopened by the server name they ask for, such as a TURN relay sharing port 443 with the sites. Not inspected. Each is a [[stream]] section of the configuration file.",
+    "sub": "TLS connections for these server names on the HTTPS port, handed to an upstream instead of the sites: unopened, or with their TLS ended here. A TURN relay sharing port 443, for example. Not inspected. Each is a [[stream]] section of the configuration file.",
     "add": "Add pass-through",
     "none": "Nothing is passed through.",
     "upstream": "Upstream",
-    "upstreamHint": "host:port, reached over TCP. The connection arrives as the client sent it, TLS and all.",
+    "upstreamHint": "host:port, reached over TCP.",
     "hostsHint": "One per line: the server names (SNI) to pass through. *.example.com covers subdomains.",
     "proxyProtocol": "PROXY protocol",
     "proxyProtocolHint": "Tells the upstream the client's address. Only if the upstream expects it.",
@@ -534,7 +534,12 @@
     "connectTimeout": "Connect timeout (seconds)",
     "editTitle": "Edit pass-through",
     "remove": "Remove pass-through for {{name}}",
-    "removeBody": "Connections for these names will go to the sites again (or be refused if no site has them)."
+    "removeBody": "Connections for these names will go to the sites again (or be refused if no site has them).",
+    "tls": "TLS",
+    "tlsHint": "Passed through: the upstream does its own TLS. Ended here: koru does the TLS with this certificate and forwards plain TCP, for upstreams that have none or must read the PROXY protocol.",
+    "tlsThrough": "Passed through",
+    "tlsAcme": "Ended here (ACME)",
+    "tlsFiles": "Ended here (certificate files)"
   },
   "server": {
     "title": "Server",

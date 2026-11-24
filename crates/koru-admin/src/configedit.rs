@@ -203,7 +203,7 @@ pub enum List {
     Udp,
 }
 
-const STREAM_ORDER: &[&str] = &["hosts", "upstream", "proxy_protocol", "connect_timeout_secs"];
+const STREAM_ORDER: &[&str] = &["hosts", "upstream", "tls", "proxy_protocol", "connect_timeout_secs", "idle_timeout_secs"];
 const PORT_ORDER: &[&str] = &["name", "listen", "upstream", "proxy_protocol", "proxy_protocol_framing", "connect_timeout_secs", "idle_timeout_secs", "max_sessions", "ip_allow", "ip_deny"];
 
 impl List {

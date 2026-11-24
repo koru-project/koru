@@ -350,9 +350,9 @@ struct RawAcmeCertificate {
 }
 
 /// `tls = { cert = "…", key = "…" }` or `tls = "acme"`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
-enum RawTls {
+pub(crate) enum RawTls {
     Files {
         cert: String,
         key: String,
@@ -1190,6 +1190,27 @@ impl Config {
             && let Some(h) = hosts.iter().find(|h| sites.exact.contains_key(&normalize_host(h)))
         {
             return invalid(format!("admin.hosts: {h:?} is also a site's host; give the admin interface a name of its own"));
+        }
+        // A stream koru ends the TLS of needs a certificate like a site.
+        for (i, st) in streams.iter().enumerate() {
+            let at = format!("stream #{}", i + 1);
+            match &st.tls {
+                None => {}
+                Some(crate::stream::StreamTls::Files { cert, key }) => tls.push(TlsFiles { hosts: st.hosts.clone(), cert: cert.clone(), key: key.clone(), acme: false }),
+                Some(crate::stream::StreamTls::Acme) => {
+                    let Some(settings) = &acme else {
+                        return invalid(format!("{at}: tls = \"acme\" needs a [server.acme] section with `dir`"));
+                    };
+                    if let Some(bad) = st.hosts.iter().find(|h| h.contains('*')).filter(|_| !dns01) {
+                        return invalid(format!("{at}: tls = \"acme\" cannot cover the wildcard host {bad:?}; list the names, use certificate files, or set dns = \"cloudflare\" in [server.acme]"));
+                    }
+                    if raw.server.listen_http.is_empty() && !dns01 {
+                        return invalid(format!("{at}: tls = \"acme\" needs server.listen_http, which is where the authority checks the host"));
+                    }
+                    let (cert, key) = settings.files_for(&st.hosts[0]);
+                    tls.push(TlsFiles { hosts: st.hosts.clone(), cert, key, acme: true });
+                }
+            }
         }
         if let Some(name) = streams.iter().flat_map(|s| s.names()).find(|n| sites.exact.contains_key(*n)) {
             return invalid(format!("{name:?} is both a [[stream]] host and a site's: a connection is passed through or handled here, not both"));

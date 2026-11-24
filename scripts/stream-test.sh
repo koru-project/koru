@@ -8,13 +8,15 @@
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
-trap 'kill $v1 $v2 $bare $up $waf 2>/dev/null; rm -rf "$work"' EXIT
+trap 'kill $v1 $v2 $bare $plain $up $waf 2>/dev/null; rm -rf "$work"' EXIT
+plain=
 fail=0
 koru="$root/target/release/koru"
 
 cert() { openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=$1" -addext "subjectAltName=DNS:$2" -keyout "$work/$1.key" -out "$work/$1.crt" 2>/dev/null; }
 cert koru-site web.test
 cert turn-backend turn.test
+cert koru-turns turns.test
 
 # A TLS server of its own behind koru (standing in for a TURN relay): it
 # reads the PROXY protocol header it was told to expect, notes it, does
@@ -64,6 +66,37 @@ while True:
     conn, _ = s.accept()
     threading.Thread(target=serve, args=(conn,), daemon=True).start()
 PY
+# A plain-TCP upstream behind a stream koru ends the TLS of (a TURN server
+# that speaks no TLS itself): notes the PROXY v2 header, then echoes.
+cat > "$work/plain.py" <<'PY'
+import socket, sys, threading
+port, log = int(sys.argv[1]), sys.argv[2]
+def read(c, n):
+    d = b''
+    while len(d) < n:
+        m = c.recv(n - len(d))
+        if not m: break
+        d += m
+    return d
+def serve(c):
+    try:
+        head = read(c, 16); body = read(c, int.from_bytes(head[14:16], 'big'))
+        tlvs, at, authority = body[12:], 0, None
+        while at + 3 <= len(tlvs):
+            kind, n = tlvs[at], int.from_bytes(tlvs[at + 1:at + 3], 'big')
+            if kind == 2: authority = tlvs[at + 3:at + 3 + n].decode()
+            at += 3 + n
+        with open(log, 'a') as f: f.write(f"sig={head[:12] == bytes([13,10,13,10,0,13,10,81,85,73,84,10])} client={'.'.join(map(str, body[0:4]))} authority={authority}\n")
+        while True:
+            d = c.recv(65536)
+            if not d: break
+            c.sendall(b'plain:' + d)
+    finally:
+        c.close()
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', port)); s.listen(16)
+while True:
+    c, _ = s.accept(); threading.Thread(target=serve, args=(c,), daemon=True).start()
+PY
 cat > "$work/up.py" <<'PY'
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -97,6 +130,14 @@ hosts = ["*.sfu.test"]
 upstream = "127.0.0.1:19273"
 proxy_protocol = "v2"
 
+# koru ends this one's TLS and forwards plain TCP.
+[[stream]]
+hosts = ["turns.test"]
+upstream = "127.0.0.1:19275"
+tls = { cert = "$work/koru-turns.crt", key = "$work/koru-turns.key" }
+proxy_protocol = "v2"
+idle_timeout_secs = 1
+
 [[stream]]
 hosts = ["down.test"]
 upstream = "127.0.0.1:19279"
@@ -122,6 +163,7 @@ python3 -I "$work/up.py" 19271 2>/dev/null & up=$!
 python3 -I "$work/relay.py" 19272 v1 "$work/turn-backend.crt" "$work/turn-backend.key" "$work/v1.log" 2>/dev/null & v1=$!
 python3 -I "$work/relay.py" 19273 v2 "$work/turn-backend.crt" "$work/turn-backend.key" "$work/v2.log" 2>/dev/null & v2=$!
 python3 -I "$work/relay.py" 19274 none "$work/turn-backend.crt" "$work/turn-backend.key" "$work/bare.log" 2>/dev/null & bare=$!
+python3 -I "$work/plain.py" 19275 "$work/plain.log" 2>/dev/null & plain=$!
 "$koru" run -c "$work/koru.toml" > "$work/koru.log" 2>&1 & waf=$!
 web="--cacert $work/koru-site.crt --resolve web.test:18161:127.0.0.1"
 for _ in $(seq 50); do curl -s $web https://web.test:18161/ 2>/dev/null | grep -q web && break; sleep 0.1; done
@@ -137,6 +179,16 @@ check "… with the server name (AUTHORITY)" "authority=a.sfu.test"     "$(tail 
 check "stream: … with the port"          "to-port=18161" "$(tail -1 "$work/v2.log")"
 head -c 300000 /dev/urandom | base64 -w0 > "$work/blob"
 check "stream: a large transfer arrives whole" "$( (printf 'relay:'; cat "$work/blob") | sha256sum)" "$( (cat "$work/blob"; sleep 2) | timeout 6 openssl s_client -quiet -connect 127.0.0.1:18161 -servername turn.test 2>/dev/null | head -c 400006 | sha256sum)"
+
+# TLS ended by koru: its certificate for the name, plain TCP to the upstream.
+check "terminated: koru's certificate for it" "CN=koru-turns" "$(subject turns.test)"
+check "terminated: plain TCP both ways"   "plain:hello turns" "$(say turns.test 'hello turns')"
+check "terminated: PROXY v2 names the client" "sig=True client=127.0.0.1" "$(tail -1 "$work/plain.log")"
+check "… and the server name"             "authority=turns.test" "$(tail -1 "$work/plain.log")"
+# A client that offers an ALPN protocol of its own (TURN does) is not refused.
+check "terminated: any ALPN is accepted"  "plain:alpn" "$( (printf 'alpn\n'; sleep 0.6) | timeout 2 openssl s_client -quiet -alpn stun.turn -connect 127.0.0.1:18161 -servername turns.test 2>/dev/null | head -c 50)"
+check "terminated: closed when idle"      "plain:early" "$( (printf 'early\n'; sleep 2.5; printf 'late\n'; sleep 0.5) | timeout 5 openssl s_client -quiet -connect 127.0.0.1:18161 -servername turns.test 2>/dev/null | head -c 100)"
+lacks "… the late bytes are not answered"  "late" "$( (printf 'early\n'; sleep 2.5; printf 'late\n'; sleep 0.5) | timeout 5 openssl s_client -quiet -connect 127.0.0.1:18161 -servername turns.test 2>/dev/null | head -c 100)"
 
 # Everything else is koru's own HTTPS, as before.
 check "site: koru's certificate"         "CN=koru-site" "$(subject web.test)"

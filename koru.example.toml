@@ -360,6 +360,12 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # upstream = "10.0.0.5:5349"               # host:port
 # proxy_protocol = "v2"                    # tell the upstream the client's address: "v1" | "v2" (default: no header)
 # connect_timeout_secs = 5
+# idle_timeout_secs = 3600                 # close after this long with nothing either way (default: never)
+# With `tls`, koru ends the TLS itself (as nginx's stream { ssl }) and
+# forwards plain TCP: for an upstream without TLS of its own, or whose TLS
+# port does not read the PROXY protocol (coturn, LiveKit). Any ALPN the
+# client offers is accepted.
+# tls = "acme"                             # or { cert = "…", key = "…" }
 
 # Ports of their own, forwarded whole to an upstream: TURN on 3478, mail
 # ports, SSH. Not inspected. The listen address is bound at start (a new or

@@ -37,6 +37,18 @@ pub struct RawStream {
     proxy_protocol: Option<String>,
     #[serde(default = "default_connect_timeout")]
     connect_timeout_secs: u64,
+    /// Close after this long with nothing either way; never, unless set.
+    idle_timeout_secs: Option<u64>,
+    /// With it, koru ends the TLS itself and forwards plain TCP: `"acme"`
+    /// or `{ cert, key }`. Without it the connection is passed through.
+    tls: Option<crate::config::RawTls>,
+}
+
+/// Where the certificate of a TLS-terminating stream comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamTls {
+    Files { cert: String, key: String },
+    Acme,
 }
 
 fn default_connect_timeout() -> u64 {
@@ -233,6 +245,11 @@ pub struct StreamRoute {
     pub ip: Option<IpAddr>,
     pub proxy_protocol: Option<ProxyProtocol>,
     pub connect_timeout: Duration,
+    pub idle_timeout: Option<Duration>,
+    /// koru ends the TLS and forwards plain TCP (nginx's `stream { ssl }`).
+    pub tls: Option<StreamTls>,
+    /// The names as written, for the certificate.
+    pub hosts: Vec<String>,
 }
 
 impl StreamRoute {
@@ -261,10 +278,27 @@ impl StreamRoute {
             Some("v2") => Some(ProxyProtocol::V2),
             Some(other) => return Err(format!("proxy_protocol must be \"v1\" or \"v2\", not {other:?}")),
         };
-        if raw.connect_timeout_secs == 0 {
-            return Err("connect_timeout_secs must be at least 1".into());
+        if raw.connect_timeout_secs == 0 || raw.idle_timeout_secs == Some(0) {
+            return Err("connect_timeout_secs and idle_timeout_secs must be at least 1".into());
         }
-        Ok(Self { exact, suffixes, ip: host.parse().ok(), host, port, proxy_protocol, connect_timeout: Duration::from_secs(raw.connect_timeout_secs) })
+        let tls = match raw.tls {
+            None => None,
+            Some(crate::config::RawTls::Files { cert, key }) => Some(StreamTls::Files { cert, key }),
+            Some(crate::config::RawTls::Mode(m)) if m == "acme" => Some(StreamTls::Acme),
+            Some(crate::config::RawTls::Mode(other)) => return Err(format!("tls must be \"acme\" or {{ cert = \"…\", key = \"…\" }}, not {other:?}")),
+        };
+        Ok(Self {
+            exact,
+            suffixes,
+            ip: host.parse().ok(),
+            host,
+            port,
+            proxy_protocol,
+            connect_timeout: Duration::from_secs(raw.connect_timeout_secs),
+            idle_timeout: raw.idle_timeout_secs.map(Duration::from_secs),
+            tls,
+            hosts: raw.hosts.iter().map(|h| h.trim().to_ascii_lowercase()).collect(),
+        })
     }
 
     pub fn matches(&self, name: &str) -> bool {
@@ -451,6 +485,17 @@ pub struct Router {
     pub on_demand: Option<Arc<crate::ondemand::OnDemand>>,
     /// TLS-ALPN-01 challenges being answered.
     pub alpn: Arc<crate::acme::AlpnChallenges>,
+    /// The TLS of `[[stream]]` entries koru terminates: the same
+    /// certificates, no ALPN list (a TURN client's own is not refused), no
+    /// client certificates.
+    pub stream_tls: Option<pingora::tls::TlsAcceptor>,
+}
+
+/// The TLS setup for terminated streams, from the certificate resolver.
+pub fn stream_acceptor(certs: Arc<crate::tls::SniResolver>) -> pingora::tls::TlsAcceptor {
+    pingora::tls::install_default_crypto_provider();
+    let config = pingora::tls::ServerConfig::builder().with_no_client_auth().with_cert_resolver(certs);
+    pingora::tls::TlsAcceptor::from(Arc::new(config))
 }
 
 /// A fatal `unrecognized_name` TLS alert: the end of a handshake for a name
@@ -514,19 +559,28 @@ impl Router {
         }
     }
 
-    /// A `[[stream]]` connection: carried both ways to its upstream.
+    /// A `[[stream]]` connection: carried both ways to its upstream, as it
+    /// is or, with `tls` set, after koru has ended its TLS.
     async fn pass_through(&self, l4: pingora::protocols::l4::stream::Stream, route: &StreamRoute, name: &str, client: Option<SocketAddr>, local: Option<SocketAddr>) {
         let target = Target { host: route.host.clone(), port: route.port, ip: route.ip };
-        self.forward(l4, "stream", name, &target, route.proxy_protocol, route.connect_timeout, None, client, local, Some(name)).await;
+        if route.tls.is_none() {
+            return self.forward(l4, "stream", name, &target, route.proxy_protocol, route.connect_timeout, route.idle_timeout, client, local, Some(name)).await;
+        }
+        let Some(acceptor) = &self.stream_tls else { return };
+        match tokio::time::timeout(HELLO_WITHIN, acceptor.accept(l4)).await {
+            Ok(Ok(tls)) => self.forward(tls, "stream", name, &target, route.proxy_protocol, route.connect_timeout, route.idle_timeout, client, local, Some(name)).await,
+            Ok(Err(e)) => log::debug!("stream {name}: TLS handshake with {client:?} failed: {e}"),
+            Err(_) => {}
+        }
     }
 
     /// Carry bytes both ways between a connection and `target` until
     /// either side is done (or, with `idle`, nothing moves for that long),
     /// and write one access-log line.
     #[allow(clippy::too_many_arguments)]
-    async fn forward(
+    async fn forward<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         &self,
-        mut l4: pingora::protocols::l4::stream::Stream,
+        mut l4: S,
         kind: &str,
         name: &str,
         target: &Target,

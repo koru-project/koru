@@ -552,7 +552,14 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   or names nothing configured goes to koru's own TLS; a client that sends
   no hello within 10 seconds is dropped. Passed-through connections are
   not inspected (koru never sees inside them) and get one access-log line
-  each. Reloads change the names without dropping connections.
+  each. Reloads change the names without dropping connections. With
+  `tls` on a stream (`"acme"` or certificate files), koru ends the TLS
+  itself, as nginx's `stream { ssl }` does, and forwards plain TCP: for
+  upstreams whose TLS port cannot read a PROXY header (coturn, LiveKit).
+  That handshake uses a TLS setup of its own with the same certificates
+  and no ALPN list, so a client offering `stun.turn` is not refused as it
+  would be by the HTTP listener's. `idle_timeout_secs` closes a quiet
+  stream (nginx's `proxy_timeout`).
 
 - **The PROXY protocol, against HAProxy's specification**
   (proxy-protocol.txt, read November 2026). Receiving, from

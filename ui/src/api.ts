@@ -346,8 +346,11 @@ export interface StreamConfig {
   hosts: string[]
   /** host:port */
   upstream: string
+  /** Set: koru ends the TLS and forwards plain TCP. */
+  tls?: 'acme' | { cert: string; key: string }
   proxy_protocol?: 'v1' | 'v2'
   connect_timeout_secs?: number
+  idle_timeout_secs?: number
 }
 
 /** The [server] settings the interface edits. */

@@ -342,6 +342,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
         certs: certs.clone(),
         on_demand: on_demand.clone(),
         alpn,
+        stream_tls: certs.clone().map(stream::stream_acceptor),
     };
     let mut service = pingora::services::listening::Service::new("koru".to_string(), router);
     for addr in &listen_http {

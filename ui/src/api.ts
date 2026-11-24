@@ -249,7 +249,7 @@ export interface SiteConfig {
   /** Two-letter country codes; need a GeoIP database. */
   country_deny?: string[]
   country_allow?: string[]
-  rate_limit?: { requests: number; window_secs: number }
+  rate_limit?: RateLimitConfig
   exclude?: Exclusion[]
   rule?: Rule[]
   [key: string]: unknown
@@ -300,7 +300,7 @@ export interface Route {
   max_body_size?: number | string
   log_query?: boolean
   log_path?: 'full' | 'prefix'
-  rate_limit?: { requests: number; window_secs: number }
+  rate_limit?: RateLimitConfig
   strip_prefix?: string
   rewrite?: string
   redirect?: string
@@ -403,6 +403,15 @@ export interface PortConfig {
 }
 
 export type EntryKind = 'streams' | 'tcp' | 'udp'
+
+/** Without burst: a fixed window. With it: that many at once, then the steady rate. */
+export interface RateLimitConfig {
+  requests: number
+  window_secs: number
+  burst?: number
+  /** Limits with the same zone share one counter. */
+  zone?: string
+}
 
 export interface ConfigView {
   path: string

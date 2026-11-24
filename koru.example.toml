@@ -187,9 +187,16 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # country_allow = ["TR", "DE"]             # when set, everyone else is refused, addresses of unknown country included
 
 # At most this many requests per client address in each window; then 429.
+# With `burst`, a token bucket instead (nginx's `limit_req burst=N nodelay`):
+# a client may send that many at once, then earns `requests` per
+# `window_secs`; a request too many is refused, never delayed. Limits with
+# the same `zone` name share one counter, across routes and sites (their
+# numbers must be the same): one allowance for /login, /signup and /reset.
 # [site.rate_limit]
 # requests = 300
 # window_secs = 60
+# burst = 50
+# zone = "auth"
 
 # Headers set on requests to the upstream and on its responses to the
 # client. An empty value removes the header. koru always sets

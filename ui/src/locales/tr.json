@@ -367,7 +367,11 @@
     "inspectionSub": "Güvenlik duvarının istekleri nasıl değerlendirdiği. Kipin kendisi Genel sekmesindedir.",
     "signIn": "Oturum açma",
     "signInSub": "Herhangi bir şey sunulmadan önce kişinin kim olduğunu sor.",
-    "onDemandHint": "Her ad ilk istendiğinde, [server.acme.on_demand] içindeki sorgu adresi izin verirse onun için bir sertifika alınır. Kullanıcılarınızın bu sunucuya yönlendirdiği adlar içindir; onları yakalamak için hosts = [\"*\"] kullanın."
+    "onDemandHint": "Her ad ilk istendiğinde, [server.acme.on_demand] içindeki sorgu adresi izin verirse onun için bir sertifika alınır. Kullanıcılarınızın bu sunucuya yönlendirdiği adlar içindir; onları yakalamak için hosts = [\"*\"] kullanın.",
+    "rlBurst": "Patlama (isteğe bağlı)",
+    "rlBurstHint": "Ayarlanırsa bir istemci bir anda bu kadar istek gönderebilir, sonra yukarıdaki hızla yeni istek hakkı kazanır. Ayarlanmazsa sayım her pencerede yeniden başlar.",
+    "rlZone": "Ortak bölge (isteğe bağlı)",
+    "rlZoneHint": "Aynı bölge adını taşıyan sınırlar, yollar ve siteler arasında tek bir sayacı paylaşır. Sayıları aynı olmalıdır."
   },
   "config": {
     "title": "Yapılandırma dosyası",

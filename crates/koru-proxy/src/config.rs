@@ -365,14 +365,44 @@ pub(crate) enum RawTls {
 pub struct RawRateLimit {
     requests: u32,
     window_secs: u64,
+    /// With it, a token bucket: this many at once, then the steady rate.
+    burst: Option<u32>,
+    /// Limits with the same zone share one counter.
+    zone: Option<String>,
 }
 
 impl RawRateLimit {
     pub fn build(&self) -> Result<RateLimit, String> {
-        if self.requests == 0 || self.window_secs == 0 {
-            return Err("rate_limit: requests and window_secs must be at least 1".into());
+        if self.requests == 0 || self.window_secs == 0 || self.burst == Some(0) {
+            return Err("rate_limit: requests, window_secs and burst must be at least 1".into());
         }
-        Ok(RateLimit::new(self.requests, self.window_secs))
+        if self.burst.is_some_and(|b| b > 1_000_000) {
+            return Err("rate_limit: burst must be at most 1000000".into());
+        }
+        if self.zone.as_deref().is_some_and(|z| z.trim().is_empty()) {
+            return Err("rate_limit: zone must not be empty".into());
+        }
+        Ok(RateLimit::new(self.requests, self.window_secs).with_burst(self.burst).in_zone(self.zone.clone()))
+    }
+}
+
+/// The limits that share a counter, by zone name.
+#[derive(Default)]
+pub(crate) struct Zones(std::collections::HashMap<String, Arc<RateLimit>>);
+
+impl Zones {
+    /// The limit to use for `limit`: itself, or the one already made for
+    /// its zone (which must say the same).
+    pub(crate) fn share(&mut self, limit: Arc<RateLimit>) -> Result<Arc<RateLimit>, String> {
+        let Some(zone) = limit.zone.clone() else { return Ok(limit) };
+        match self.0.get(&zone) {
+            Some(first) if first.same_terms(&limit) => Ok(first.clone()),
+            Some(_) => Err(format!("rate_limit zone {zone:?} is given different requests, window_secs or burst in different places; a zone is one limit")),
+            None => {
+                self.0.insert(zone, limit.clone());
+                Ok(limit)
+            }
+        }
     }
 }
 
@@ -556,7 +586,7 @@ pub struct Site {
     pub country_deny: Vec<String>,
     /// When not empty, the only countries let in.
     pub country_allow: Vec<String>,
-    pub rate_limit: Option<RateLimit>,
+    pub rate_limit: Option<Arc<RateLimit>>,
     pub exclusions: Vec<Exclusion>,
     /// Answer plain-HTTP requests with a redirect to HTTPS.
     pub https_redirect: bool,
@@ -595,7 +625,7 @@ impl Site {
 
     /// The rate limit for route `route`: its own, or the site's.
     pub fn rate_limit(&self, route: Option<usize>) -> Option<&RateLimit> {
-        self.route(route).and_then(|r| r.rate_limit.as_ref()).or(self.rate_limit.as_ref())
+        self.route(route).and_then(|r| r.rate_limit.as_deref()).or(self.rate_limit.as_deref())
     }
 
     /// The forward authentication for route `route`: its own, none when
@@ -975,6 +1005,7 @@ impl Config {
 
         let mut sites = SiteTable::default();
         let mut site_names = Vec::new();
+        let mut zones = Zones::default();
         // Each authority (CA file and revocation lists) is loaded once.
         let mut loaded_cas: Vec<(CaFiles, Arc<ClientCa>)> = Vec::new();
         let mut every_site_requires = true;
@@ -1031,7 +1062,9 @@ impl Config {
             let mut routes = Vec::new();
             for raw_route in rs.route {
                 let own = pool_of(&raw_route.upstreams)?;
-                routes.push(Route::parse(raw_route, own).map_err(at)?);
+                let mut route = Route::parse(raw_route, own).map_err(at)?;
+                route.rate_limit = route.rate_limit.take().map(|l| zones.share(l)).transpose().map_err(at)?;
+                routes.push(route);
             }
             let forward_auth = rs.forward_auth.map(crate::forward::ForwardAuth::parse).transpose().map_err(|e| at(format!("forward_auth: {e}")))?.map(Arc::new);
             for name in forward_auth.iter().chain(routes.iter().filter_map(|r| r.forward_auth.as_ref()?.as_ref())).filter_map(|a| a.host_name()) {
@@ -1046,7 +1079,7 @@ impl Config {
             if allowed_methods.is_empty() || allowed_methods.iter().any(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic())) {
                 return invalid(format!("site {label}: allowed_methods must be a non-empty list of method names"));
             }
-            let rate_limit = rs.rate_limit.as_ref().map(RawRateLimit::build).transpose().map_err(at)?;
+            let rate_limit = rs.rate_limit.as_ref().map(RawRateLimit::build).transpose().map_err(at)?.map(|l| zones.share(Arc::new(l))).transpose().map_err(at)?;
             match &rs.tls {
                 Some(RawTls::Files { cert, key }) => tls.push(TlsFiles { hosts: rs.hosts.clone(), cert: cert.clone(), key: key.clone(), acme: false }),
                 Some(RawTls::Mode(mode)) if mode == "acme" => {
@@ -1544,6 +1577,28 @@ redirect = "https://a{uri}"
 
     fn err(text: &str) -> String {
         Config::parse(text).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn rate_limit_zones() {
+        let head = "[server]\nlisten_http=[\"127.0.0.1:1\"]\n";
+        let limit = |terms: &str| format!("[site.route.rate_limit]\n{terms}\n");
+        let text = format!(
+            "{head}[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\n[[site.route]]\npath=\"/login\"\n{}[[site.route]]\npath=\"/signup\"\n{}[[site.route]]\npath=\"/other\"\n{}[[site]]\nhosts=[\"b\"]\nupstreams=[\"http://b\"]\n[site.rate_limit]\nrequests=5\nwindow_secs=60\nburst=10\nzone=\"auth\"\n",
+            limit("requests=5\nwindow_secs=60\nburst=10\nzone=\"auth\""),
+            limit("requests=5\nwindow_secs=60\nburst=10\nzone=\"auth\""),
+            limit("requests=5\nwindow_secs=60\nburst=10"),
+        );
+        let c = Config::parse(&text).unwrap();
+        let a = c.sites.lookup("a").unwrap();
+        let of = |i: usize| a.routes[i].rate_limit.clone().unwrap();
+        assert!(Arc::ptr_eq(&of(0), &of(1)), "one counter for both routes");
+        assert!(!Arc::ptr_eq(&of(0), &of(2)), "no zone: its own");
+        assert!(Arc::ptr_eq(&of(0), c.sites.lookup("b").unwrap().rate_limit.as_ref().unwrap()), "and across sites");
+        assert_eq!(of(0).burst, Some(10));
+        let differs = text.replacen("requests=5\nwindow_secs=60\nburst=10\nzone=\"auth\"", "requests=6\nwindow_secs=60\nburst=10\nzone=\"auth\"", 1);
+        assert!(err(&differs).contains("a zone is one limit"));
+        assert!(err(&text.replace("burst=10", "burst=0")).contains("at least 1"));
     }
 
     #[test]

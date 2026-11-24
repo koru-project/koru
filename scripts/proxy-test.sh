@@ -117,6 +117,23 @@ path = "/login"
 requests = 2
 window_secs = 60
 
+# Two routes drawing on one counter: 3 at once, then 1 a second.
+[[site.route]]
+path = "/signup"
+[site.route.rate_limit]
+requests = 1
+window_secs = 1
+burst = 3
+zone = "auth"
+
+[[site.route]]
+path = "/reset"
+[site.route.rate_limit]
+requests = 1
+window_secs = 1
+burst = 3
+zone = "auth"
+
 [[site.route]]
 path = "/webhook/*"
 mode = "off"
@@ -272,6 +289,16 @@ for i in 1 2; do expect "route limit: request $i"      200 -H 'Host: app.test' -
 expect "route limit: request 3"            429 -H 'Host: app.test' -d 'u=a' "$url/login"
 check  "route limit: says when to come back" "retry-after: " "$(get app.test -D - -o /dev/null -d 'u=a' "$url/login" | tr 'A-Z' 'a-z')"
 expect "route limit: other paths are free" 200 -H 'Host: app.test' "$url/page"
+
+# A burst, shared by two routes (one zone).
+expect "burst: 1 of 3, on one route"       200 -H 'Host: app.test' "$url/signup"
+expect "burst: 2 of 3, on the other"       200 -H 'Host: app.test' "$url/reset"
+expect "burst: 3 of 3"                     200 -H 'Host: app.test' "$url/signup"
+expect "burst: spent, on either route"     429 -H 'Host: app.test' "$url/reset"
+expect "burst: … the other one too"        429 -H 'Host: app.test' "$url/signup"
+sleep 1.2
+expect "burst: a second earns one more"    200 -H 'Host: app.test' "$url/reset"
+expect "burst: … and only one"             429 -H 'Host: app.test' "$url/signup"
 
 # The site's response headers are on what koru answers itself, too.
 check  "headers on a block"                "x-frame-options: deny" "$(get app.test -D - -o /dev/null "$url/page?id=1%27%20or%20%271%27=%271" | tr 'A-Z' 'a-z')"

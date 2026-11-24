@@ -98,6 +98,8 @@ const SITE_ORDER: &[&str] = &[
     "locations",
     "requests",
     "window_secs",
+    "burst",
+    "zone",
 ];
 
 /// Objects written as `[section]` tables rather than inline `{ … }`.

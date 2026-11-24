@@ -668,6 +668,12 @@ export default function SiteEditor() {
               <Field label={t('site.rlWindow')} htmlFor={`${id}-rlw`}>
                 <NumberInput id={`${id}-rlw`} min={1} value={draft.rate_limit.window_secs} onChange={(v) => set({ rate_limit: { ...draft.rate_limit!, window_secs: v ?? 0 } })} />
               </Field>
+              <Field label={t('site.rlBurst')} htmlFor={`${id}-rlb`} hint={t('site.rlBurstHint')}>
+                <NumberInput id={`${id}-rlb`} min={1} value={draft.rate_limit.burst} onChange={(v) => set({ rate_limit: { ...draft.rate_limit!, burst: v } })} />
+              </Field>
+              <Field label={t('site.rlZone')} htmlFor={`${id}-rlz`} hint={t('site.rlZoneHint')}>
+                <input id={`${id}-rlz`} type="text" autoComplete="off" spellCheck={false} value={draft.rate_limit.zone ?? ''} onChange={(e) => set({ rate_limit: { ...draft.rate_limit!, zone: e.target.value.trim() === '' ? undefined : e.target.value } })} />
+              </Field>
             </div>
           )}
         </Section>

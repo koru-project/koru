@@ -401,7 +401,7 @@ pub struct Route {
     pub log_query: Option<bool>,
     pub log_path: Option<LogPath>,
     /// Its own request limit per client address, instead of the site's.
-    pub rate_limit: Option<crate::policy::RateLimit>,
+    pub rate_limit: Option<Arc<crate::policy::RateLimit>>,
     pub rewrite: Rewrite,
     pub redirect: Option<Redirect>,
     pub request_headers: HeaderOps,
@@ -461,7 +461,7 @@ impl Route {
             max_body_size: raw.max_body_size.as_ref().map(RawSize::bytes).transpose().map_err(|e| at(format!("max_body_size: {e}")))?.map(|n| Some(n).filter(|&n| n > 0)),
             log_query: raw.log_query,
             log_path: raw.log_path,
-            rate_limit: raw.rate_limit.as_ref().map(crate::config::RawRateLimit::build).transpose().map_err(at)?,
+            rate_limit: raw.rate_limit.as_ref().map(crate::config::RawRateLimit::build).transpose().map_err(at)?.map(Arc::new),
             rewrite,
             redirect,
             request_headers: HeaderOps::parse(&raw.request_headers).map_err(|e| at(format!("request_headers: {e}")))?,

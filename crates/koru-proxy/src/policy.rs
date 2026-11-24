@@ -148,35 +148,73 @@ const SHARDS: usize = 16;
 /// Per-shard entry count at which finished windows are swept out.
 const SWEEP_AT: usize = 20_000;
 
-/// A fixed-window request counter per client address.
+/// A request limit per client address.
+///
+/// Without `burst`, a fixed window: `requests` in each `window_secs`.
+/// With `burst`, a token bucket (nginx's `limit_req … burst=N nodelay`):
+/// a client may send `burst` requests at once, and earns new ones at
+/// `requests` per `window_secs`; a request with no token left is refused,
+/// never delayed.
+///
+/// Limits with the same `zone` name share one counter, wherever they are
+/// written: several routes, or several sites.
 #[derive(Debug)]
 pub struct RateLimit {
     pub requests: u32,
     pub window_secs: u64,
+    pub burst: Option<u32>,
+    pub zone: Option<String>,
     started: Instant,
+    /// Fixed window: (window number, requests in it). Bucket: (when last
+    /// seen in milliseconds, tokens left in thousandths).
     shards: [Mutex<HashMap<u128, (u64, u32)>>; SHARDS],
 }
 
 impl RateLimit {
     pub fn new(requests: u32, window_secs: u64) -> Self {
-        Self { requests, window_secs, started: Instant::now(), shards: std::array::from_fn(|_| Mutex::new(HashMap::new())) }
+        Self { requests, window_secs, burst: None, zone: None, started: Instant::now(), shards: std::array::from_fn(|_| Mutex::new(HashMap::new())) }
     }
 
-    /// Count one request. Returns the seconds until the window resets when
-    /// the client is over its limit.
+    pub fn with_burst(mut self, burst: Option<u32>) -> Self {
+        self.burst = burst;
+        self
+    }
+
+    pub fn in_zone(mut self, zone: Option<String>) -> Self {
+        self.zone = zone;
+        self
+    }
+
+    /// Whether two limits say the same thing (for a shared zone).
+    pub fn same_terms(&self, other: &RateLimit) -> bool {
+        (self.requests, self.window_secs, self.burst) == (other.requests, other.window_secs, other.burst)
+    }
+
+    /// Count one request. Returns the seconds to wait when the client is
+    /// over its limit.
     pub fn check(&self, ip: IpAddr) -> Result<(), u64> {
-        self.check_at(ip, self.started.elapsed().as_secs())
+        match self.burst {
+            None => self.check_at(ip, self.started.elapsed().as_secs()),
+            Some(burst) => self.take_token(ip, burst, self.started.elapsed().as_millis() as u64),
+        }
+    }
+
+    fn key(ip: IpAddr) -> u128 {
+        // One IPv6 customer holds a whole /64.
+        match ip {
+            IpAddr::V4(v4) => u128::from(u32::from(v4)),
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(u128::from(v6) >> 64 | 1 << 127, |v4| u128::from(u32::from(v4))),
+        }
+    }
+
+    fn shard(&self, key: u128) -> std::sync::MutexGuard<'_, HashMap<u128, (u64, u32)>> {
+        self.shards[(key as usize ^ (key >> 64) as usize) % SHARDS].lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn check_at(&self, ip: IpAddr, now: u64) -> Result<(), u64> {
-        // One IPv6 customer holds a whole /64.
-        let key = match ip {
-            IpAddr::V4(v4) => u128::from(u32::from(v4)),
-            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(u128::from(v6) >> 64 | 1 << 127, |v4| u128::from(u32::from(v4))),
-        };
+        let key = Self::key(ip);
         let window = now / self.window_secs;
-        let shard = &self.shards[(key as usize ^ (key >> 64) as usize) % SHARDS];
-        let mut map = shard.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = self.shard(key);
         if map.len() >= SWEEP_AT {
             map.retain(|_, (w, _)| *w == window);
         }
@@ -187,6 +225,31 @@ impl RateLimit {
         entry.1 = entry.1.saturating_add(1);
         if entry.1 > self.requests { Err(self.window_secs - now % self.window_secs) } else { Ok(()) }
     }
+
+    /// The token bucket: tokens are kept in thousandths.
+    fn take_token(&self, ip: IpAddr, burst: u32, now_ms: u64) -> Result<(), u64> {
+        let key = Self::key(ip);
+        let full = u64::from(burst) * 1000;
+        // `requests` tokens a window is `requests / window_secs` thousandths
+        // of a token a millisecond.
+        let (rate, window) = (u64::from(self.requests), self.window_secs.max(1));
+        let earned = |ms: u64| ms.saturating_mul(rate) / window;
+        let mut map = self.shard(key);
+        if map.len() >= SWEEP_AT {
+            // A bucket that has had time to fill again is as good as a new one.
+            map.retain(|_, (seen, left)| u64::from(*left) + earned(now_ms.saturating_sub(*seen)) < full);
+        }
+        let entry = map.entry(key).or_insert((now_ms, full as u32));
+        let tokens = (u64::from(entry.1) + earned(now_ms.saturating_sub(entry.0))).min(full);
+        if tokens >= 1000 {
+            *entry = (now_ms, (tokens - 1000) as u32);
+            Ok(())
+        } else {
+            // Not counted: waiting is what refills it.
+            let wait_ms = ((1000 - tokens) * window).div_ceil(rate);
+            Err(wait_ms.div_ceil(1000).max(1))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -195,6 +258,33 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn bursts() {
+        // 2 a second, 5 at once.
+        let l = RateLimit::new(2, 1).with_burst(Some(5));
+        let (a, b) = (ip("198.51.100.1"), ip("198.51.100.2"));
+        for _ in 0..5 {
+            assert_eq!(l.take_token(a, 5, 0), Ok(()));
+        }
+        assert_eq!(l.take_token(a, 5, 0), Err(1), "the burst is spent; wait for a token");
+        assert_eq!(l.take_token(b, 5, 0), Ok(()), "another client has its own");
+        // Half a second earns one token, not two.
+        assert_eq!(l.take_token(a, 5, 500), Ok(()));
+        assert!(l.take_token(a, 5, 500).is_err());
+        // A refusal costs nothing: after a second, two more.
+        assert_eq!((l.take_token(a, 5, 1500), l.take_token(a, 5, 1500), l.take_token(a, 5, 1500).is_err()), (Ok(()), Ok(()), true));
+        // Left alone, it fills to the burst and no further.
+        for _ in 0..5 {
+            assert_eq!(l.take_token(a, 5, 600_000), Ok(()));
+        }
+        assert!(l.take_token(a, 5, 600_000).is_err());
+        // A slow rate: 1 an hour, burst 1. The wait is told in seconds.
+        let slow = RateLimit::new(1, 3600).with_burst(Some(1));
+        assert_eq!(slow.take_token(a, 1, 0), Ok(()));
+        assert_eq!(slow.take_token(a, 1, 1_800_000), Err(1800));
+        assert_eq!(slow.take_token(a, 1, 3_600_000), Ok(()));
     }
 
     #[test]

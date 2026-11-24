@@ -30,8 +30,9 @@ or only logs them while you find out what your traffic looks like.
 **Reverse proxy**
 
 - HTTP/1.1, HTTP/2, WebSocket, streaming responses, gRPC.
-- Automatic certificates (ACME): HTTP-01, or DNS-01 through Cloudflare for
-  wildcards and internal names. Or your own certificate files.
+- Automatic certificates (ACME): HTTP-01, or DNS-01 for wildcards and
+  internal names (Cloudflare built in; any other provider through a
+  command or endpoint of yours). Or your own certificate files.
 - On-demand TLS: certificates fetched for your users' own domains on their
   first visit, when your backend says the name is theirs.
 - Routes by path with their own upstreams, prefix stripping, rewrites,
@@ -301,7 +302,8 @@ tuning the engine, so expect lower numbers on traffic it has not seen.
 - HTTP/3, inspection of TCP and UDP traffic (it is forwarded as it is),
   response caching, FastCGI.
 - Load balancing other than round-robin.
-- DNS providers other than Cloudflare for DNS-01.
+- Built-in DNS-01 providers other than Cloudflare (any provider works
+  through a command or endpoint of yours).
 - Roles in the admin interface: every admin can change everything.
 - Inspection of response bodies, or of request bodies beyond
   `body_inspect_limit`.

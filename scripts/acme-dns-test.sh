@@ -163,5 +163,76 @@ for i in $(seq 1 20); do grep -q 'Invalid access token' "$work/koru3.log" && bre
 check "a refused token is reported"      "Cloudflare API: status 403: Invalid access token" "$(grep -m1 'Invalid access token' "$work/koru3.log")"
 check "existing certificate still served" "200" "$(curl -sk -o /dev/null -w '%{http_code}' $resolve https://sonarr.wild.test:18446/)"
 
+# The two generic providers, each for a wildcard of its own, with nothing
+# of Cloudflare's. A command of yours (as lego's exec provider calls it):
+kill $waf; wait $waf 2>/dev/null
+cat > "$work/hook.sh" <<SH
+#!/bin/sh
+# \$1 present|cleanup, \$2 the record's full name, \$3 its value.
+echo "\$1 \$2" >> "$work/hook.log"
+case "\$1" in
+  present) curl -s -X POST -d "{\\"host\\":\\"\$2\\",\\"value\\":\\"\$3\\"}" http://127.0.0.1:8055/set-txt >/dev/null ;;
+  cleanup) curl -s -X POST -d "{\\"host\\":\\"\$2\\"}" http://127.0.0.1:8055/clear-txt >/dev/null ;;
+esac
+SH
+chmod +x "$work/hook.sh"
+other() {
+cat > "$work/other.toml" <<TOML
+[server]
+listen_https = ["127.0.0.1:18446"]
+
+[server.acme]
+dir = "$work/acme-$1"
+directory = "https://localhost:14000/dir"
+root_cert = "$work/pebble-root.pem"
+dns_resolvers = ["127.0.0.1:8053"]
+$2
+
+[[server.acme.certificate]]
+hosts = ["*.$1.test"]
+
+[[site]]
+hosts = ["app.$1.test"]
+upstreams = ["http://127.0.0.1:19005"]
+TOML
+"$root/target/release/koru" run -c "$work/other.toml" > "$work/koru-$1.log" 2>&1 & waf=$!
+for i in $(seq 1 90); do [ -s "$work/acme-$1/certs/_.$1.test.crt" ] && break; sleep 1; done
+sleep 1
+}
+other exec "dns = \"exec\"
+dns_exec = [\"$work/hook.sh\"]"
+check "exec: a wildcard certificate"     "DNS:*.exec.test" "$(openssl x509 -in "$work/acme-exec/certs/_.exec.test.crt" -noout -ext subjectAltName 2>/dev/null | tr -d '\n')"
+check "exec: told to publish the record" "present _acme-challenge.exec.test." "$(cat "$work/hook.log" 2>/dev/null)"
+check "exec: … and to remove it"         "cleanup _acme-challenge.exec.test." "$(cat "$work/hook.log" 2>/dev/null)"
+check "exec: served"                     "app host=app.exec.test" "$(curl -sk --resolve app.exec.test:18446:127.0.0.1 https://app.exec.test:18446/)"
+
+# An endpoint of yours (as lego's httpreq provider calls it), with basic auth.
+kill $waf; wait $waf 2>/dev/null
+cat > "$work/httpreq.py" <<'PY'
+import base64, json, sys, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+log = sys.argv[2]
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)))
+        ok = self.headers.get('Authorization') == 'Basic ' + base64.b64encode(b'koru:s3cret').decode()
+        with open(log, 'a') as f: f.write(f"{self.path} {body['fqdn']} auth={ok}\n")
+        if ok:
+            action, payload = ('set-txt', {"host": body["fqdn"], "value": body["value"]}) if self.path == '/present' else ('clear-txt', {"host": body["fqdn"]})
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:8055/{action}", data=json.dumps(payload).encode(), method='POST'), timeout=5).read()
+        self.send_response(200 if ok else 401); self.send_header('Content-Length', '0'); self.end_headers()
+    def log_message(self, *a): pass
+ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
+PY
+python3 -I "$work/httpreq.py" 19242 "$work/httpreq.log" 2>/dev/null & hr=$!
+printf 'koru:s3cret\n' > "$work/httpreq-auth"
+other httpreq "dns = \"httpreq\"
+dns_httpreq = \"http://127.0.0.1:19242\"
+dns_httpreq_auth_file = \"$work/httpreq-auth\""
+check "httpreq: a wildcard certificate"  "DNS:*.httpreq.test" "$(openssl x509 -in "$work/acme-httpreq/certs/_.httpreq.test.crt" -noout -ext subjectAltName 2>/dev/null | tr -d '\n')"
+check "httpreq: asked to publish, with its password" "/present _acme-challenge.httpreq.test. auth=True" "$(cat "$work/httpreq.log" 2>/dev/null)"
+check "httpreq: … and to remove"         "/cleanup _acme-challenge.httpreq.test. auth=True" "$(cat "$work/httpreq.log" 2>/dev/null)"
+kill $hr 2>/dev/null
+
 [ $fail = 0 ] && echo "all passed" || { echo "--- api"; tail -8 "$work/api.log"; echo "--- koru log"; grep -i "acme\|error" "$work"/koru*.log | tail -12 | cut -c1-320; echo "--- pebble"; docker logs koru-pebble 2>&1 | tail -6 | cut -c1-300; }
 exit $fail

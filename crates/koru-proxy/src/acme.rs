@@ -191,7 +191,7 @@ pub struct AcmeManager {
     /// Signalled on reload so new sites do not wait for the next check.
     pub wake: Arc<Notify>,
     /// Where DNS-01 records are published; HTTP-01 is used without it.
-    pub dns: Option<crate::dns01::Cloudflare>,
+    pub dns: Option<crate::dns01::Publisher>,
     /// For `notify`.
     pub http: Arc<crate::client::Client>,
 }

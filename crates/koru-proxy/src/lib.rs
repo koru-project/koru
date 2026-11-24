@@ -405,7 +405,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     }
     if let (Some(settings), Some(resolver)) = (acme_settings, certs) {
         log::info!("acme: certificates from {} are kept in {}", settings.directory, settings.dir.display());
-        let dns = settings.dns.clone().map(|dns| dns01::Cloudflare::new(dns, http.clone()));
+        let dns = settings.dns.clone().map(|dns| dns01::Publisher::new(dns, http.clone()));
         server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake, dns, http: http.clone() }));
     }
     server.add_service(background_service("udp", udp::UdpService { bound: udp_bound, runtime: runtime.clone(), resolver: resolver.clone() }));

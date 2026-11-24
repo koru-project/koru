@@ -74,6 +74,16 @@ listen_http = ["0.0.0.0:8080"]
 # cloudflare_token_file = "/etc/koru/cloudflare-token"   # or CLOUDFLARE_API_TOKEN in the environment
 # dns_resolvers = ["1.1.1.1:53", "8.8.8.8:53"]           # asked whether the record is visible (default)
 #
+# Any other DNS provider, through a command or an endpoint of yours. Both
+# are called as lego's providers of the same names are, so scripts and
+# services written for lego work as they are (and acme.sh's hooks, wrapped):
+# dns = "exec"
+# dns_exec = ["/usr/local/bin/dns-hook"]    # run, without a shell, as: dns-hook present|cleanup <record's full name.> <value>
+#                                           # (also in KORU_DNS_ACTION, KORU_DNS_FQDN, KORU_DNS_VALUE); exit 0 when done
+# dns = "httpreq"
+# dns_httpreq = "http://127.0.0.1:8053"     # POST <url>/present and <url>/cleanup with {"fqdn": "…", "value": "…"}
+# dns_httpreq_auth_file = "/etc/koru/httpreq-auth"   # "user:password" for HTTP basic authentication (optional)
+#
 # For other services that use these certificates (a mail server, a TURN
 # relay): who may read the files, and how they learn of a new one. They
 # are in <dir>/certs/<first name>.crt and .key.

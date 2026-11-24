@@ -674,6 +674,20 @@ Tested end to end by `scripts/proxy-test.sh`, `scripts/static-test.sh`,
 Not yet: other load-balancing policies, FastCGI (as needed).
 Caching and HTTP/3 are out of scope for now.
 
+### DNS-01 with any provider
+
+Cloudflare is built in. Rather than build in more, or a plugin system for
+them, two generic providers hand the one thing a provider does (publish a
+TXT record, remove it) to the operator: `dns = "exec"` runs a command,
+without a shell, as `<command> present|cleanup <fqdn.> <value>`, with a
+two-minute limit and its error output in koru's log; `dns = "httpreq"`
+posts `{"fqdn", "value"}` to `<url>/present` and `/cleanup`, with optional
+basic authentication. Both are lego's conventions for its providers of
+the same names, so what exists for lego works unchanged, and acme.sh's DNS
+hooks with a few lines of wrapper. The visibility check against
+`dns_resolvers` runs for every provider. Tested against Pebble in
+`scripts/acme-dns-test.sh`.
+
 ### Certificates other services use
 
 A mail server or a TURN relay can use the certificates koru keeps, rather
@@ -1050,12 +1064,6 @@ Asked for and not built yet, with how each would be done.
   crawlers by verified reverse DNS, the ACME challenge path. It stops
   scripts that do not run JavaScript, not a headless browser: say so in
   the docs. No third-party CAPTCHA. Milestone 5's "bot challenge".
-- **DNS-01 providers other than Cloudflare, without building them in.**
-  Two generic providers cover nearly everything, as lego's `exec` and
-  `httpreq` do: `dns = "exec"` runs a command of yours with `present` or
-  `cleanup`, the record name and the value (any acme.sh or lego DNS script
-  can be wrapped); `dns = "httpreq"` posts the same to a URL. `dns01.rs`
-  already has the one seam needed (`publish` and `remove`).
 - **Zero-downtime binary upgrades.** A new koru process takes over the
   listening sockets and the old one finishes its connections, as nginx's
   USR2 upgrade and HAProxy's reload do. Two ways: systemd socket

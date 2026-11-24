@@ -266,6 +266,11 @@ struct RawAcme {
     dns: Option<String>,
     cloudflare_token_file: Option<String>,
     cloudflare_api: Option<String>,
+    /// `dns = "exec"`: the command that publishes and removes the record.
+    dns_exec: Option<Vec<String>>,
+    /// `dns = "httpreq"`: the endpoint, and `user:password` for it.
+    dns_httpreq: Option<String>,
+    dns_httpreq_auth_file: Option<String>,
     dns_resolvers: Option<Vec<String>>,
     /// Certificates not tied to one site, such as a wildcard many sites share.
     #[serde(default)]
@@ -912,14 +917,25 @@ impl Config {
                 if a.dir.trim().is_empty() {
                     return invalid("server.acme.dir must name a directory");
                 }
+                let resolvers = |list: Option<Vec<String>>| -> Result<Vec<std::net::SocketAddr>, ConfigError> {
+                    list.unwrap_or_else(|| crate::dns01::PUBLIC_RESOLVERS.map(String::from).to_vec())
+                        .iter()
+                        .map(|r| r.parse().map_err(|_| ConfigError::Invalid(format!("server.acme.dns_resolvers: {r:?} is not an ip:port address"))))
+                        .collect()
+                };
+                let cloudflare_keys = a.cloudflare_token_file.is_some() || a.cloudflare_api.is_some();
+                let hook_keys = a.dns_exec.is_some() || a.dns_httpreq.is_some() || a.dns_httpreq_auth_file.is_some();
                 let dns = match a.dns.as_deref() {
                     None => {
-                        if a.cloudflare_token_file.is_some() || a.cloudflare_api.is_some() || a.dns_resolvers.is_some() {
-                            return invalid("server.acme: the cloudflare_* and dns_resolvers settings need dns = \"cloudflare\"");
+                        if cloudflare_keys || hook_keys || a.dns_resolvers.is_some() {
+                            return invalid("server.acme: the cloudflare_*, dns_exec, dns_httpreq and dns_resolvers settings need `dns` (\"cloudflare\", \"exec\" or \"httpreq\")");
                         }
                         None
                     }
                     Some("cloudflare") => {
+                        if hook_keys {
+                            return invalid("server.acme: dns_exec and dns_httpreq are for dns = \"exec\" and \"httpreq\"");
+                        }
                         let api = a.cloudflare_api.unwrap_or_else(|| crate::dns01::CLOUDFLARE_API.to_string()).trim_end_matches('/').to_string();
                         if !api.starts_with("https://") && !api.starts_with("http://") {
                             return invalid("server.acme.cloudflare_api must be a URL");
@@ -929,11 +945,28 @@ impl Config {
                         {
                             return invalid(format!("server.acme.cloudflare_token_file: {file} is not a file"));
                         }
-                        let resolvers = a.dns_resolvers.unwrap_or_else(|| crate::dns01::PUBLIC_RESOLVERS.map(String::from).to_vec());
-                        let resolvers = resolvers.iter().map(|r| r.parse().map_err(|_| ConfigError::Invalid(format!("server.acme.dns_resolvers: {r:?} is not an ip:port address")))).collect::<Result<Vec<_>, _>>()?;
-                        Some(crate::dns01::DnsSettings { api, token_file: a.cloudflare_token_file.map(Into::into), resolvers })
+                        Some(crate::dns01::DnsSettings { provider: crate::dns01::Provider::Cloudflare, api, token_file: a.cloudflare_token_file.map(Into::into), resolvers: resolvers(a.dns_resolvers)? })
                     }
-                    Some(other) => return invalid(format!("server.acme.dns: {other:?} is not a supported provider (supported: \"cloudflare\")")),
+                    Some("exec") => {
+                        let command = a.dns_exec.unwrap_or_default();
+                        if command.first().is_none_or(|p| p.trim().is_empty()) || cloudflare_keys || a.dns_httpreq.is_some() || a.dns_httpreq_auth_file.is_some() {
+                            return invalid("server.acme: dns = \"exec\" needs dns_exec = [\"/path/to/command\", …], and nothing of the other providers");
+                        }
+                        Some(crate::dns01::DnsSettings { provider: crate::dns01::Provider::Exec(command), api: String::new(), token_file: None, resolvers: resolvers(a.dns_resolvers)? })
+                    }
+                    Some("httpreq") => {
+                        let url = a.dns_httpreq.unwrap_or_default();
+                        if !(url.starts_with("http://") || url.starts_with("https://")) || cloudflare_keys || a.dns_exec.is_some() {
+                            return invalid("server.acme: dns = \"httpreq\" needs dns_httpreq = \"http(s)://…\", and nothing of the other providers");
+                        }
+                        if let Some(file) = &a.dns_httpreq_auth_file
+                            && !Path::new(file).is_file()
+                        {
+                            return invalid(format!("server.acme.dns_httpreq_auth_file: {file} is not a file"));
+                        }
+                        Some(crate::dns01::DnsSettings { provider: crate::dns01::Provider::HttpReq { url, auth_file: a.dns_httpreq_auth_file.map(Into::into) }, api: String::new(), token_file: None, resolvers: resolvers(a.dns_resolvers)? })
+                    }
+                    Some(other) => return invalid(format!("server.acme.dns: {other:?} is not a supported provider (supported: \"cloudflare\", \"exec\", \"httpreq\")")),
                 };
                 acme_certificates = a.certificate;
                 let on_demand = a.on_demand.map(RawOnDemand::build).transpose().map_err(ConfigError::Invalid)?;
@@ -1514,7 +1547,7 @@ redirect = "https://a{uri}"
         assert_eq!(Config::parse(&file("dns=\"cloudflare\"", wild)).unwrap().acme.unwrap().dns.unwrap().resolvers.len(), 2, "public resolvers by default");
         assert!(err(&file("", wild)).contains("a wildcard certificate needs dns"));
         assert!(err(&file("dns=\"route53\"", wild)).contains("not a supported provider"));
-        assert!(err(&file("cloudflare_token_file=\"/x\"", "")).contains("need dns"));
+        assert!(err(&file("cloudflare_token_file=\"/x\"", "")).contains("need `dns`"));
         assert!(err(&file("dns=\"cloudflare\"\ncloudflare_token_file=\"/nonexistent-koru\"", wild)).contains("is not a file"));
         assert!(err(&file("dns=\"cloudflare\"\ndns_resolvers=[\"one.one.one.one\"]", wild)).contains("ip:port"));
         assert!(err(&file("dns=\"cloudflare\"", "[[server.acme.certificate]]\nhosts=[]")).contains("hosts must not be empty"));
@@ -1614,6 +1647,21 @@ redirect = "https://a{uri}"
 
     fn err(text: &str) -> String {
         Config::parse(text).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn dns_providers() {
+        let head = "[server]\nlisten_https=[\"127.0.0.1:2\"]\n[server.acme]\ndir=\"/tmp/x\"\n";
+        let tail = "[[server.acme.certificate]]\nhosts=[\"*.a.example\"]\n[[site]]\nhosts=[\"x.a.example\"]\nupstreams=[\"http://a\"]\n";
+        let provider = |dns: &str| Config::parse(&format!("{head}{dns}\n{tail}")).map(|c| c.acme.unwrap().dns.unwrap().provider);
+        assert_eq!(provider("dns=\"exec\"\ndns_exec=[\"/usr/local/bin/hook\", \"--zone\", \"a\"]").unwrap(), crate::dns01::Provider::Exec(vec!["/usr/local/bin/hook".into(), "--zone".into(), "a".into()]));
+        assert_eq!(provider("dns=\"httpreq\"\ndns_httpreq=\"http://127.0.0.1:8080\"").unwrap(), crate::dns01::Provider::HttpReq { url: "http://127.0.0.1:8080".into(), auth_file: None });
+        let e = |dns: &str| provider(dns).unwrap_err().to_string();
+        assert!(e("dns=\"exec\"").contains("needs dns_exec"));
+        assert!(e("dns=\"httpreq\"\ndns_httpreq=\"ftp://x\"").contains("needs dns_httpreq"));
+        assert!(e("dns=\"exec\"\ndns_exec=[\"/x\"]\ncloudflare_api=\"https://x\"").contains("nothing of the other providers"));
+        assert!(e("dns_exec=[\"/x\"]").contains("need `dns`"));
+        assert!(e("dns=\"route53\"").contains("\"exec\", \"httpreq\""));
     }
 
     #[test]

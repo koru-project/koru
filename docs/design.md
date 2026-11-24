@@ -1076,7 +1076,7 @@ Asked for and not built yet, with how each would be done.
   dependency and a real attack surface, so only when a use needs it;
   (3) an embedded script language (Rhai, Lua) for small request rules.
   Each is opt-in per route; none may run before the firewall decides.
-- **Response body inspection.** Not planned: see "Known gaps". Others do
+- **Response body inspection.** Not planned for now. Others do
   it to catch data leaving (card numbers, stack traces, SQL errors that
   confirm an injection) and to rewrite pages; it means buffering or
   scanning every response, at a real cost in latency and memory.

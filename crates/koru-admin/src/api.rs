@@ -594,6 +594,39 @@ async fn on_demand(State(s): State<S>, _: Authed) -> Json<Option<koru_proxy::ond
     Json(s.handles.on_demand.as_ref().map(|od| od.snapshot()))
 }
 
+/// The clients banned now (`[site.ban]`), longest first.
+#[utoipa::path(get, path = "/api/v1/bans", tag = "status", responses((status = 200, body = Object, description = "a list of {site, client, seconds_left}")))]
+async fn bans(_: Authed) -> Json<Vec<koru_proxy::ban::Ban>> {
+    Json(koru_proxy::ban::state().list())
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct BanLift {
+    /// The site's name: its first host.
+    pub site: String,
+    /// The client's address; for IPv6 any address of its /64, with or without `/64`.
+    pub client: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BanLifted {
+    /// False when the client was not banned (any more).
+    pub lifted: bool,
+}
+
+/// End a client's ban before its time.
+#[utoipa::path(post, path = "/api/v1/bans/lift", tag = "status", request_body = BanLift, responses((status = 200, body = BanLifted), (status = 422, body = ErrorBody)))]
+async fn ban_lift(State(s): State<S>, Authed(user): Authed, client: Client, Json(body): Json<BanLift>) -> ApiResult<BanLifted> {
+    let address = body.client.trim().trim_end_matches("/64");
+    let banned: std::net::IpAddr = address.parse().map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "client is not an IP address"))?;
+    let lifted = koru_proxy::ban::state().lift(&body.site, banned);
+    if lifted {
+        let (name, ip, detail) = (user.name, client.ip.to_string(), format!("{} on {}", body.client.trim(), body.site));
+        db(&s, move |c| db::audit(c, &name, Some(&ip), "lift ban", &detail)).await?;
+    }
+    Ok(Json(BanLifted { lifted }))
+}
+
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct StatsQuery {
@@ -987,7 +1020,7 @@ async fn hash_password(_: Authed, Json(body): Json<HashRequest>) -> ApiResult<Ha
     paths(
         auth_state, login, logout, change_password, status, traffic, requests, events, event, event_stats, detectors,
         config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, entry_add, entry_put, entry_delete, server_put, hash_password, history, history_entry, users, user_add, user_password, user_delete, audit,
-        crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke, crate::ca::delete, on_demand
+        crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke, crate::ca::delete, on_demand, bans, ban_lift
     ),
     tags(
         (name = "auth", description = "Sessions. Mutating requests need the header `X-Koru: 1`."),
@@ -1057,6 +1090,8 @@ pub fn router(state: S) -> Router {
         .route("/status", get(status))
         .route("/tls/on-demand", get(on_demand))
         .route("/traffic", get(traffic))
+        .route("/bans", get(bans))
+        .route("/bans/lift", post(ban_lift))
         .route("/events", get(events))
         .route("/events/stats", get(event_stats))
         .route("/events/{id}", get(event))

@@ -1,0 +1,24 @@
+// Linode (Akamai): https://techdocs.akamai.com/linode-api/reference/post-domain-record
+// A personal access token with Domains read/write. Linode's name servers
+// take up changes every few minutes, so issuing waits longer here.
+(
+    name: "linode",
+    title: "Linode",
+    api: "https://api.linode.com/v4",
+    token_env: ["LINODE_TOKEN"],
+    auth: ("Authorization", "Bearer {token}"),
+    zone: (
+        path: "/domains",
+        headers: [("X-Filter", "{\"domain\":\"{zone}\"}")],
+        id: Some("/data/0/id"),
+    ),
+    create: (
+        method: "POST",
+        path: "/domains/{zone_id}/records",
+        body: Some({"type": "TXT", "name": "{relative}", "target": "{value}", "ttl_sec": 300}),
+        id: Some("/id"),
+    ),
+    remove: (method: "DELETE", path: "/domains/{zone_id}/records/{id}"),
+    errors: ["/errors/0/reason"],
+    hint: "is the domain under Domains in this account, and has the token Domains read/write?",
+)

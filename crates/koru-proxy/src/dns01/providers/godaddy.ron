@@ -1,0 +1,22 @@
+// GoDaddy, the v3 API: https://developer.godaddy.com/doc/endpoint/domains
+// A personal access token with the scope domains.dns:update (the older
+// key-and-secret pair is not accepted by v3). GoDaddy gives API access
+// to some accounts only; a 403 here is GoDaddy saying this one has none.
+// TTLs start at 600 seconds.
+(
+    name: "godaddy",
+    title: "GoDaddy",
+    api: "https://api.godaddy.com/v3/domains",
+    token_env: ["GODADDY_API_TOKEN"],
+    auth: ("Authorization", "Bearer {token}"),
+    zone: (path: "/zones/{zone}/dns-records?pageSize=1", miss: [400, 422]),
+    create: (
+        method: "POST",
+        path: "/zones/{zone}/dns-records",
+        body: Some({"name": "{relative}", "type": "TXT", "data": "{value}", "ttl": 600}),
+        id: Some("/recordId"),
+    ),
+    remove: (method: "DELETE", path: "/zones/{zone}/dns-records/{id}"),
+    errors: ["/message", "/details/0/description"],
+    hint: "is the domain in this account, and does the token have the scope domains.dns:update?",
+)

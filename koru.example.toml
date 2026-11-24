@@ -96,12 +96,34 @@ listen_http = ["0.0.0.0:8080"]
 #
 # Prove control of names through DNS instead (the DNS-01 challenge):
 # needed for wildcard certificates and for names that only resolve
-# internally. koru publishes a TXT record through the Cloudflare API, waits
-# until public DNS shows it, and removes it again. Port 80 is not needed.
-# The token needs Zone:Read and DNS:Edit for the zone.
+# internally. koru publishes a TXT record through your DNS provider's API,
+# waits until public DNS shows it, and removes it again. Port 80 is not
+# needed. `koru dns-test -c koru.toml example.com` tries it out (two records
+# published, seen, removed) before a certificate depends on it.
+#
+# Providers with one API token, given in a file or in the environment:
+#   "cloudflare"    CLOUDFLARE_API_TOKEN     Zone:Read and DNS:Edit for the zone
+#   "digitalocean"  DO_AUTH_TOKEN            read and write access to domains
+#   "hetzner"       HETZNER_API_TOKEN        a Hetzner Console project token, read and write
+#   "godaddy"       GODADDY_API_TOKEN        a personal access token with domains.dns:update
+#   "gandi"         GANDIV5_PERSONAL_ACCESS_TOKEN
+#   "linode"        LINODE_TOKEN             Domains read/write; set dns_wait_secs = 900
+#   "vultr"         VULTR_API_KEY
 # dns = "cloudflare"
-# cloudflare_token_file = "/etc/koru/cloudflare-token"   # or CLOUDFLARE_API_TOKEN in the environment
-# dns_resolvers = ["1.1.1.1:53", "8.8.8.8:53"]           # asked whether the record is visible (default)
+# dns_token_file = "/etc/koru/dns-token"
+#
+# Providers with several secrets, each under its usual name, in a file of
+# NAME=value lines (or in the environment):
+#   "route53"  AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY (AWS_SESSION_TOKEN; AWS_HOSTED_ZONE_ID)
+#   "gcloud"   GCE_SERVICE_ACCOUNT_FILE: the service account's JSON key (GCE_PROJECT; GCE_ZONE_ID)
+#   "azure"    AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_SUBSCRIPTION_ID
+#              (AZURE_RESOURCE_GROUP and AZURE_ZONE_NAME)
+#   "ovh"      OVH_APPLICATION_KEY, OVH_APPLICATION_SECRET, OVH_CONSUMER_KEY (OVH_ENDPOINT: ovh-eu, ovh-ca, ovh-us)
+# dns = "route53"
+# dns_credentials_file = "/etc/koru/dns-credentials"   # mode 0600; read at each use
+#
+# dns_resolvers = ["1.1.1.1:53", "8.8.8.8:53"]   # asked whether the record is visible (default)
+# dns_wait_secs = 120                             # how long it may take to become visible
 #
 # Any other DNS provider, through a command or an endpoint of yours. Both
 # are called as lego's providers of the same names are, so scripts and
@@ -194,7 +216,27 @@ listen_http = ["0.0.0.0:8080"]
 
 [[site]]
 hosts = ["example.com", "*.example.com"]   # "*" matches any other host
-upstreams = ["http://127.0.0.1:3000"]      # several entries are used in turn; host names are resolved and cached by TTL
+upstreams = ["http://127.0.0.1:3000"]      # several entries share the requests (see `balance`); host names are resolved and cached by TTL
+# How several upstreams share requests:
+#   "round_robin"        each in turn (default)
+#   "least_connections"  the one with the fewest requests in progress
+#   "random"             any one
+#   "first"              the first that is up; the others are spares
+#   "client_ip"          one client address always reaches the same upstream
+#   "cookie"             one browser always reaches the same upstream ("sticky
+#                        sessions"): koru sets a session cookie, koru_upstream,
+#                        that names the upstream without showing its address
+# balance = "least_connections"
+# balance = { policy = "cookie", cookie = "srv" }   # the cookie under another name
+#
+# A connection that cannot be made is always tried on the next upstream.
+# With `retry`, so is a request an upstream answered badly: with one of
+# these statuses, or ("timeout") not in time or not at all. Requests that
+# may not be safe to send twice (POST, PATCH) are only retried with
+# non_idempotent = true, and bodies over 64 KiB never. When every upstream
+# fails, the client gets the last one's answer.
+# retry = { on = [502, 503, 504, "timeout"] }
+# retry = { on = ["5xx"], attempts = 1, non_idempotent = true }   # one other upstream at most
 # For gRPC, speak HTTP/2 to the upstream: "h2c://host:port" (without TLS, as
 # most gRPC servers listen) or "h2://host:port" (with TLS). gRPC bodies are
 # streams of binary messages: they pass through uninspected, like
@@ -288,6 +330,18 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # window_secs = 60
 # burst = 50
 # zone = "auth"
+#
+# Temporary bans: a client refused `after` times within `within_secs` gets
+# 403 for everything on this site for `for_secs`, without its requests
+# being looked at. Counted: requests blocked by the firewall or a rule
+# ("block"), over the rate limit ("rate_limit"), wrong passwords ("auth").
+# One event is logged when a ban starts; the admin interface lists bans and
+# can lift them. ip_trust addresses are never banned.
+# [site.ban]
+# after = 20
+# within_secs = 60                         # default
+# for_secs = 600                           # default
+# count = ["block", "rate_limit", "auth"]  # default: all three
 
 # The browser challenge: before a client reaches the site, its browser runs
 # a short script and gets a pass (a signed cookie, 12 hours unless set).

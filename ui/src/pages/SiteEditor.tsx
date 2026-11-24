@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ArrowDown, ArrowUp, Plus, Trash2, UserRound } from 'lucide-react'
-import { ApiError, api, type BasicAuth, type Challenge, type ChallengeMode, type Condition, type Exclusion, type Headers, type HealthCheck, type Route, type Rule, type SiteConfig, type Test } from '../api'
+import { ApiError, api, type BalancePolicy, type BasicAuth, type Challenge, type ChallengeMode, type Condition, type Exclusion, type Headers, type HealthCheck, type Route, type Rule, type SiteConfig, type Test } from '../api'
 import { Dialog, Field, HeadersInput, LinesInput, Notice, clean, errorText } from '../components/ui'
 
 const TESTS: Test[] = ['contains', 'equals', 'prefix', 'suffix', 'regex', 'exists']
@@ -57,7 +57,7 @@ export function kindOf(site: SiteConfig): Kind {
 export function forKind(site: SiteConfig, kind: Kind): SiteConfig {
   const out = { ...site }
   if (kind !== 'proxy') {
-    for (const k of ['upstreams', 'health_check', 'upstream_tls_verify', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'request_headers'] as const) delete out[k]
+    for (const k of ['upstreams', 'balance', 'retry', 'health_check', 'upstream_tls_verify', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'request_headers'] as const) delete out[k]
   }
   if (kind !== 'files') {
     for (const k of ['root', 'index', 'fallback', 'browse', 'precompressed', 'substitute'] as const) delete out[k]
@@ -122,7 +122,7 @@ function tidyRoute(r: Route): Route {
   if (r.mode) route.mode = r.mode
   if (r.challenge) route.challenge = r.challenge
   // Settings the editor has no fields for yet are kept as they are.
-  for (const k of ['inspect_body', 'compress', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit'] as const) {
+  for (const k of ['inspect_body', 'compress', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit', 'balance', 'retry'] as const) {
     if (r[k] !== undefined) Object.assign(route, { [k]: r[k] })
   }
   if (r.strip_prefix?.trim()) route.strip_prefix = r.strip_prefix.trim()
@@ -202,6 +202,28 @@ function AuthEditor({ id, value, onChange }: { id: string; value: BasicAuth | un
   )
 }
 
+/** `retry.on` as one text field: what is typed stays as typed until it is left. */
+function RetryCauses({ id, value, onChange }: { id: string; value: (number | string)[]; onChange: (on: (number | string)[]) => void }) {
+  const [text, setText] = useState(retryText(value))
+  return <input id={id} type="text" className="mono" placeholder="502, 503, 504, timeout" value={text} onChange={(e) => { setText(e.target.value); onChange(retryCauses(e.target.value)) }} />
+}
+
+/** A site's balancing policy, whichever way the file writes it. */
+export function policyOf(site: Pick<SiteConfig, 'balance'>): BalancePolicy {
+  return (typeof site.balance === 'string' ? site.balance : site.balance?.policy) ?? 'round_robin'
+}
+
+/** What `retry.on` says, as the text of one field, and back. */
+export function retryText(on: (number | string)[] | undefined): string {
+  return (on ?? []).join(', ')
+}
+export function retryCauses(text: string): (number | string)[] {
+  return text
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map((w) => (/^\d+$/.test(w) ? Number(w) : w.toLowerCase()))
+}
+
 /** Remove empty values so the file only gets the keys that mean something. */
 export function tidy(site: SiteConfig): SiteConfig {
   const out: SiteConfig = { ...site, hosts: clean(site.hosts), upstreams: clean(site.upstreams) }
@@ -212,6 +234,11 @@ export function tidy(site: SiteConfig): SiteConfig {
   else delete out.index
   if (!out.root) delete out.fallback
   if (!out.compress) delete out.compress
+  // One upstream has no one to share with, and no other to retry on.
+  if ((out.upstreams?.length ?? 0) < 2 || policyOf(out) === 'round_robin') delete out.balance
+  if ((out.upstreams?.length ?? 0) < 2 || !out.retry?.on.length) delete out.retry
+  else if (!out.retry.non_idempotent) delete out.retry.non_idempotent
+  if (!out.ban?.after) delete out.ban
   const challenge = tidyChallenge(challengeOf(out))
   if (challenge) out.challenge = challenge
   else delete out.challenge
@@ -431,6 +458,17 @@ export default function SiteEditor() {
             {kind === 'proxy' && (
             <Field label={t('sites.upstreams')} htmlFor={`${id}-up`} hint={t('site.upstreamsHint')}>
               <LinesInput id={`${id}-up`} value={draft.upstreams ?? []} onChange={(v) => set({ upstreams: v })} placeholder="http://127.0.0.1:3000" />
+            </Field>
+            )}
+            {kind === 'proxy' && (draft.upstreams ?? []).filter((u) => u.trim()).length > 1 && (
+            <Field label={t('site.balance')} htmlFor={`${id}-bal`} hint={t(`site.balanceHint_${policyOf(draft)}`)}>
+              <select id={`${id}-bal`} value={policyOf(draft)} onChange={(e) => set({ balance: e.target.value as BalancePolicy })}>
+                {(['round_robin', 'least_connections', 'random', 'first', 'client_ip', 'cookie'] as const).map((p) => (
+                  <option key={p} value={p}>
+                    {t(`site.balance_${p}`)}
+                  </option>
+                ))}
+              </select>
             </Field>
             )}
             {kind === 'files' && (
@@ -711,6 +749,26 @@ export default function SiteEditor() {
               </Field>
             </div>
           )}
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={!!draft.ban} onChange={(e) => set({ ban: e.target.checked ? { after: 20, within_secs: 60, for_secs: 600 } : undefined })} />
+            {t('site.ban')}
+          </label>
+          {draft.ban && (
+            <>
+              <p className="small muted">{t('site.banHint')}</p>
+              <div className="grid-2">
+                <Field label={t('site.banAfter')} htmlFor={`${id}-bna`}>
+                  <NumberInput id={`${id}-bna`} min={1} value={draft.ban.after} onChange={(v) => set({ ban: { ...draft.ban!, after: v ?? 0 } })} />
+                </Field>
+                <Field label={t('site.banWithin')} htmlFor={`${id}-bnw`}>
+                  <NumberInput id={`${id}-bnw`} min={1} placeholder="60" value={draft.ban.within_secs} onChange={(v) => set({ ban: { ...draft.ban!, within_secs: v } })} />
+                </Field>
+                <Field label={t('site.banFor')} htmlFor={`${id}-bnf`}>
+                  <NumberInput id={`${id}-bnf`} min={1} placeholder="600" value={draft.ban.for_secs} onChange={(v) => set({ ban: { ...draft.ban!, for_secs: v } })} />
+                </Field>
+              </div>
+            </>
+          )}
         </Section>
 
         <Section title={t('site.challenge')} sub={t('site.challengeSub')}>
@@ -897,6 +955,25 @@ export default function SiteEditor() {
             <input type="checkbox" checked={draft.upstream_tls_verify === false} onChange={(e) => set({ upstream_tls_verify: e.target.checked ? false : undefined })} />
             {t('site.upstreamNoVerify')}
           </label>
+          {(draft.upstreams ?? []).filter((u) => u.trim()).length > 1 && (
+            <>
+              <label className="check" style={{ marginTop: 12 }}>
+                <input type="checkbox" checked={!!draft.retry} onChange={(e) => set({ retry: e.target.checked ? { on: [502, 503, 504] } : undefined })} />
+                {t('site.retry')}
+              </label>
+              {draft.retry && (
+                <div className="grid-2">
+                  <Field label={t('site.retryOn')} htmlFor={`${id}-rto`} hint={t('site.retryOnHint')}>
+                    <RetryCauses id={`${id}-rto`} value={draft.retry.on} onChange={(on) => set({ retry: { ...draft.retry!, on } })} />
+                  </Field>
+                  <label className="check">
+                    <input type="checkbox" checked={!!draft.retry.non_idempotent} onChange={(e) => set({ retry: { ...draft.retry!, non_idempotent: e.target.checked || undefined } })} />
+                    {t('site.retryAny')}
+                  </label>
+                </div>
+              )}
+            </>
+          )}
           <label className="check" style={{ marginTop: 12 }}>
             <input type="checkbox" checked={!!check} onChange={(e) => set({ health_check: e.target.checked ? { path: '/' } : undefined })} />
             {t('site.healthCheck')}

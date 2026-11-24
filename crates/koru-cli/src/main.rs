@@ -61,6 +61,16 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         timeout: u64,
     },
+    /// Try out the DNS provider of [server.acme]: publish two TXT records
+    /// at the host's `_acme-challenge` name (what a wildcard certificate
+    /// needs), wait until they are visible, and remove them. Exit status 0
+    /// when all of it worked; run it before relying on DNS for certificates.
+    DnsTest {
+        #[arg(short, long, default_value = "koru.toml")]
+        config: PathBuf,
+        /// A host name the certificates are for, such as example.com.
+        host: String,
+    },
     /// Run the engine on raw HTTP request files and print the verdicts.
     Inspect {
         /// Files containing one raw HTTP request each.
@@ -162,6 +172,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 Err(e) => {
                     eprintln!("unhealthy: {e}");
+                    Ok(ExitCode::FAILURE)
+                }
+            }
+        }
+        Command::DnsTest { config, host } => {
+            let cfg = Config::load(&config)?;
+            match koru_proxy::dns01::try_out(&cfg, &host) {
+                Ok(()) => {
+                    println!("ok: the DNS provider can publish and remove challenge records for {host}");
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => {
+                    eprintln!("failed: {e}");
                     Ok(ExitCode::FAILURE)
                 }
             }

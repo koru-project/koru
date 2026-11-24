@@ -1,0 +1,20 @@
+// Cloudflare: https://developers.cloudflare.com/api/resources/dns/subresources/records/
+// A token with Zone:Read and DNS:Edit for the zone.
+(
+    name: "cloudflare",
+    title: "Cloudflare",
+    api: "https://api.cloudflare.com/client/v4",
+    token_env: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_DNS_API_TOKEN"],
+    auth: ("Authorization", "Bearer {token}"),
+    zone: (path: "/zones?name={zone}", id: Some("/result/0/id")),
+    create: (
+        method: "POST",
+        path: "/zones/{zone_id}/dns_records",
+        body: Some({"type": "TXT", "name": "{name}", "content": "{value}", "ttl": 60, "comment": "koru ACME challenge"}),
+        id: Some("/result/id"),
+    ),
+    remove: (method: "DELETE", path: "/zones/{zone_id}/dns_records/{id}"),
+    success: Some("/success"),
+    errors: ["/errors/0/message"],
+    hint: "does the token have Zone:Read and DNS:Edit for it?",
+)

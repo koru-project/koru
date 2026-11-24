@@ -14,6 +14,7 @@ use pingora::services::background::BackgroundService;
 use pingora::upstreams::peer::HttpPeer;
 use serde::{Deserialize, Serialize};
 
+use crate::balance::{self, Candidate, Hint, InFlight, Policy};
 use crate::config::Site;
 use crate::proxy::SharedRuntime;
 use crate::resolve::Resolver;
@@ -90,6 +91,10 @@ struct Member {
     /// Check results in a row that contradict the verdict.
     streak: AtomicU32,
     next_check: AtomicU64,
+    /// Requests in progress here.
+    in_flight: Arc<AtomicUsize>,
+    /// Its name in the balancing cookie and in hashes.
+    tag: String,
 }
 
 /// The state of one upstream, for the admin interface.
@@ -98,6 +103,8 @@ pub struct MemberStatus {
     pub upstream: String,
     /// `up`, `resting` (a connection just failed) or `down` (health check).
     pub state: &'static str,
+    /// Requests in progress on it.
+    pub in_flight: usize,
 }
 
 /// A group of interchangeable upstreams.
@@ -105,15 +112,48 @@ pub struct MemberStatus {
 pub struct Pool {
     members: Vec<Member>,
     next: AtomicUsize,
+    policy: Policy,
 }
 
 impl Pool {
     pub fn new(upstreams: Vec<Upstream>) -> Self {
         let members = upstreams
             .into_iter()
-            .map(|upstream| Member { upstream, resting_until: AtomicU64::new(0), unhealthy: AtomicBool::new(false), streak: AtomicU32::new(0), next_check: AtomicU64::new(0) })
+            .map(|upstream| Member {
+                tag: balance::tag(&[], &upstream.to_string()),
+                upstream,
+                resting_until: AtomicU64::new(0),
+                unhealthy: AtomicBool::new(false),
+                streak: AtomicU32::new(0),
+                next_check: AtomicU64::new(0),
+                in_flight: Arc::default(),
+            })
             .collect();
-        Self { members, next: AtomicUsize::new(0) }
+        Self { members, next: AtomicUsize::new(0), policy: Policy::default() }
+    }
+
+    /// Share requests by `policy`; `key` is the server's secret, which the
+    /// upstreams' names to clients are made with.
+    pub fn balanced(mut self, policy: Policy, key: &[u8]) -> Self {
+        for m in &mut self.members {
+            m.tag = balance::tag(key, &m.upstream.to_string());
+        }
+        self.policy = policy;
+        self
+    }
+
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    /// Upstream `i`'s name in the balancing cookie.
+    pub fn tag(&self, i: usize) -> &str {
+        &self.members[i].tag
+    }
+
+    /// Count a request in progress on upstream `i`, until the value is dropped.
+    pub fn enter(&self, i: usize) -> InFlight {
+        InFlight::enter(&self.members[i].in_flight)
     }
 
     pub fn len(&self) -> usize {
@@ -137,15 +177,20 @@ impl Pool {
         !m.unhealthy.load(Ordering::Relaxed) && m.resting_until.load(Ordering::Relaxed) <= now
     }
 
-    /// The next upstream in turn, skipping those in `tried` and those that
-    /// are down. When all the rest are down one is tried anyway: better a
-    /// slow answer than none, and it may have come back.
-    pub fn pick(&self, tried: &[usize]) -> Option<usize> {
-        let n = self.members.len();
-        let start = self.next.fetch_add(1, Ordering::Relaxed);
+    /// The upstream for a request, by the pool's policy, skipping those in
+    /// `tried` and those that are down. When all the rest are down one is
+    /// tried anyway: better a slow answer than none, and it may have come
+    /// back.
+    pub fn pick(&self, tried: &[usize], hint: &Hint<'_>) -> Option<usize> {
+        let turn = self.next.fetch_add(1, Ordering::Relaxed);
         let now = now_ms();
-        let turn = (0..n).map(|k| (start + k) % n).filter(|i| !tried.contains(i));
-        turn.clone().find(|&i| self.usable(i, now)).or_else(|| turn.clone().next())
+        let candidate = |i: usize| Candidate { index: i, tag: &self.members[i].tag, in_flight: self.members[i].in_flight.load(Ordering::Relaxed) };
+        let untried = (0..self.members.len()).filter(|i| !tried.contains(i));
+        let up: Vec<_> = untried.clone().filter(|&i| self.usable(i, now)).map(candidate).collect();
+        if !up.is_empty() {
+            return balance::choose(&self.policy, &up, hint, turn);
+        }
+        balance::choose(&self.policy, &untried.map(candidate).collect::<Vec<_>>(), hint, turn)
     }
 
     /// A connection to upstream `i` failed. True when this is news.
@@ -193,6 +238,7 @@ impl Pool {
             .iter()
             .map(|m| MemberStatus {
                 upstream: m.upstream.to_string(),
+                in_flight: m.in_flight.load(Ordering::Relaxed),
                 state: if m.unhealthy.load(Ordering::Relaxed) {
                     "down"
                 } else if m.resting_until.load(Ordering::Relaxed) > now {
@@ -353,7 +399,7 @@ mod tests {
     #[test]
     fn takes_turns() {
         let p = pool(3);
-        let order: Vec<usize> = (0..5).map(|_| p.pick(&[]).unwrap()).collect();
+        let order: Vec<usize> = (0..5).map(|_| p.pick(&[], &Hint::default()).unwrap()).collect();
         assert_eq!(order, [0, 1, 2, 0, 1]);
     }
 
@@ -362,23 +408,23 @@ mod tests {
         let p = pool(3);
         assert!(p.connect_failed(1), "the first failure is news");
         assert!(!p.connect_failed(1));
-        let picks: Vec<usize> = (0..6).map(|_| p.pick(&[]).unwrap()).collect();
+        let picks: Vec<usize> = (0..6).map(|_| p.pick(&[], &Hint::default()).unwrap()).collect();
         assert!(!picks.contains(&1), "{picks:?}");
         assert_eq!(p.status()[1].state, "resting");
         p.connected(1);
-        assert!((0..3).map(|_| p.pick(&[]).unwrap()).any(|i| i == 1));
+        assert!((0..3).map(|_| p.pick(&[], &Hint::default()).unwrap()).any(|i| i == 1));
     }
 
     #[test]
     fn retries_skip_what_was_tried() {
         let p = pool(2);
-        assert_eq!(p.pick(&[0]), Some(1));
-        assert_eq!(p.pick(&[0, 1]), None);
+        assert_eq!(p.pick(&[0], &Hint::default()), Some(1));
+        assert_eq!(p.pick(&[0, 1], &Hint::default()), None);
         // Everything is down: try one all the same.
         p.connect_failed(0);
         p.connect_failed(1);
-        assert!(p.pick(&[]).is_some());
-        assert_eq!(p.pick(&[1]), Some(0));
+        assert!(p.pick(&[], &Hint::default()).is_some());
+        assert_eq!(p.pick(&[1], &Hint::default()), Some(0));
     }
 
     #[test]
@@ -390,7 +436,7 @@ mod tests {
         assert_eq!(p.checked(0, false, &check), None);
         assert_eq!(p.checked(0, false, &check), Some(false));
         assert_eq!(p.status()[0].state, "down");
-        assert!((0..4).all(|_| p.pick(&[]) == Some(1)));
+        assert!((0..4).all(|_| p.pick(&[], &Hint::default()) == Some(1)));
         assert_eq!(p.checked(0, true, &check), None);
         assert_eq!(p.checked(0, true, &check), Some(true));
         assert_eq!(p.status()[0].state, "up");

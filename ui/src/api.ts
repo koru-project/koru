@@ -199,6 +199,34 @@ export interface EventStats {
   total: number
 }
 
+/** How requests are shared among a site's upstreams. */
+export type BalancePolicy = 'round_robin' | 'least_connections' | 'random' | 'first' | 'client_ip' | 'cookie'
+
+/** When a request an upstream failed is sent to another. */
+export interface Retry {
+  /** Statuses (502), "5xx", and "timeout". */
+  on: (number | string)[]
+  /** Other upstreams tried at most; all of them when absent. */
+  attempts?: number
+  /** Also requests that may not be safe to send twice (POST, PATCH). */
+  non_idempotent?: boolean
+}
+
+/** When a client refused too often is refused everything for a while. */
+export interface BanConfig {
+  after: number
+  within_secs?: number
+  for_secs?: number
+  count?: ('block' | 'rate_limit' | 'auth')[]
+}
+
+/** A ban in force. */
+export interface Ban {
+  site: string
+  client: string
+  seconds_left: number
+}
+
 /** When clients must pass the browser challenge. */
 export type ChallengeMode = 'off' | 'suspicious' | 'always'
 
@@ -222,6 +250,10 @@ export interface SiteConfig {
   challenge?: ChallengeMode | Challenge
   hosts: string[]
   upstreams?: string[]
+  /** The policy alone, or a table (a cookie's name). */
+  balance?: BalancePolicy | { policy: BalancePolicy; cookie?: string }
+  retry?: Retry
+  ban?: BanConfig
   /** A directory to serve instead of forwarding. */
   root?: string
   index?: string[]
@@ -336,6 +368,8 @@ export interface Route {
   max_body_size?: number | string
   log_query?: boolean
   log_path?: 'full' | 'prefix'
+  balance?: SiteConfig['balance']
+  retry?: Retry
   rate_limit?: RateLimitConfig
   strip_prefix?: string
   rewrite?: string
@@ -522,6 +556,8 @@ export const api = {
   changePassword: (current: string, next: string) => call<void>('POST', '/auth/password', { current, new: next }),
   status: () => call<Status>('GET', '/status'),
   onDemand: () => call<OnDemandState | null>('GET', '/tls/on-demand'),
+  bans: () => call<Ban[]>('GET', '/bans'),
+  liftBan: (site: string, client: string) => call<{ lifted: boolean }>('POST', '/bans/lift', { site, client }),
   traffic: (minutes: number) => call<{ minutes: MinuteCounts[] }>('GET', `/traffic${query({ minutes })}`),
   events: (f: EventFilter, before?: string | null, limit = 50) => call<EventPage>('GET', `/events${query({ ...f, before, limit })}`),
   event: (id: string) => call<KoruEvent>('GET', `/events/${encodeURIComponent(id)}`),

@@ -10,7 +10,7 @@ or only logs them while you find out what your traffic looks like.
 
 > **Status: pre-release (0.1.0).** Everything below is built and covered by
 > tests, but koru has not yet run in front of real traffic or under load,
-> and its ACME, Cloudflare and OIDC support has only been tested against
+> and its ACME, DNS-provider and OIDC support has only been tested against
 > stand-ins. Start in `detect` mode, on something you can roll back.
 > No licence has been chosen yet.
 
@@ -25,7 +25,8 @@ or only logs them while you find out what your traffic looks like.
   was decoded, which detector, what score.
 - Per site or per route: `off`, `detect` (log only) or `block`.
 - Your own rules, exclusions for false positives, IP allow/deny lists,
-  rate limits, and allow/deny by country with a GeoIP database.
+  rate limits, temporary bans for clients that keep being refused, and
+  allow/deny by country with a GeoIP database.
 - Against floods: limits on connections, in all and per client, and
   slow connections cut off (TLS handshakes and request heads that do not
   finish). Not against attacks that fill the line itself: those are
@@ -38,14 +39,18 @@ or only logs them while you find out what your traffic looks like.
 
 - HTTP/1.1, HTTP/2, WebSocket, streaming responses, gRPC.
 - Automatic certificates (ACME): HTTP-01, or DNS-01 for wildcards and
-  internal names (Cloudflare built in; any other provider through a
-  command or endpoint of yours). Or your own certificate files.
+  internal names, through Cloudflare, Route 53, Google Cloud DNS, Azure
+  DNS, DigitalOcean, Hetzner, GoDaddy, OVH, Gandi, Linode or Vultr (any
+  other provider through a command or endpoint of yours). Or your own
+  certificate files.
 - On-demand TLS: certificates fetched for your users' own domains on their
   first visit, when your backend says the name is theirs.
 - Routes by path with their own upstreams, prefix stripping, rewrites,
   redirects and header changes.
-- Several upstreams per site, failover when one refuses connections, and
-  health checks.
+- Several upstreams per site: shared in turn, by fewest requests in
+  progress, at random, first-with-spares, by client address or by cookie
+  (sticky sessions); failover when one refuses connections, retries on
+  another when one answers 5xx or not at all, and health checks.
 - Static files with optional directory listings, response compression
   (zstd, brotli, gzip), custom error pages.
 - Access control: basic authentication, forward authentication (ask
@@ -317,6 +322,7 @@ koru admin user add admin -c koru.toml   # the first one; add the rest on the Ac
 | `koru run -c koru.toml` | Run the proxy. `SIGHUP` reloads the file. |
 | `koru run -c koru.toml --upgrade` | Take over from the running koru without dropping connections (see below). |
 | `koru check -c koru.toml` | Validate a configuration and exit. |
+| `koru dns-test -c koru.toml HOST` | Try out the DNS provider of `[server.acme]`: publish, see and remove challenge records for HOST. |
 | `koru health -c koru.toml` | Ask the running koru whether it is serving (`server.health_path`); exit status 0 or 1. For container health checks. |
 | `koru admin user add NAME -c koru.toml` | Create an admin user (also `list`, `passwd`, `remove`). |
 | `koru hash-password` | Hash a password for `[site.basic_auth]`. |
@@ -364,9 +370,9 @@ tuning the engine, so expect lower numbers on traffic it has not seen.
 
 - HTTP/3, inspection of TCP and UDP traffic (it is forwarded as it is),
   response caching, FastCGI.
-- Load balancing other than round-robin.
-- Built-in DNS-01 providers other than Cloudflare (any provider works
-  through a command or endpoint of yours).
+- Weights for upstreams, and health checks per route.
+- State shared between several koru: rate limits, bans and the browser
+  challenge's suspects are each process's own.
 - Roles in the admin interface: every admin can change everything.
 - Inspection of response bodies, or of request bodies beyond
   `body_inspect_limit`.

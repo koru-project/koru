@@ -159,6 +159,8 @@ hosts = ["admin.test"]
 [[site]]
 hosts = ["app.test"]
 upstreams = ["http://127.0.0.1:19102"]
+mode = "block"
+ban = { after = 2, for_secs = 300 }
 TOML
 "$koru" run -c "$work/tls.toml" > "$work/koru-tls.log" 2>&1 & waf=$!
 tapi=https://127.0.0.1:18191/api/v1
@@ -170,6 +172,22 @@ check  "https: certificate names"        "admin.test" "$(openssl s_client -conne
 check  "https: cookie marked Secure"     "SameSite=Strict; Max-Age=604800; Secure" "$(curl -sk -D - -o /dev/null -X POST -H 'X-Koru: 1' -H 'Content-Type: application/json' -d '{"username":"admin","password":"another long password"}' "$tapi/auth/login")"
 check  "https: fingerprint logged"       "certificate SHA-256 fingerprint" "$(cat "$work/koru-tls.log")"
 [ "$(stat -c %a "$work/admin-tls.key")" = 600 ] && echo "ok    https: key readable by owner only" || { echo "FAIL  key mode"; fail=1; }
+
+# Bans: listed, and lifted, from the admin interface.
+tjar="$work/tjar"
+tpost() { curl -sk -b "$tjar" -c "$tjar" -X POST -H 'X-Koru: 1' -H 'Content-Type: application/json' "$tapi$1" -d "$2"; }
+site() { status -H "Host: app.test" "http://127.0.0.1:18181/${1:-}"; }
+tpost /auth/login '{"username":"admin","password":"another long password"}' > /dev/null
+check  "bans: none to begin with"        "[]" "$(curl -sk -b "$tjar" "$tapi/bans")"
+attack="?q=%27%20OR%201%3D1%20UNION%20SELECT%20password%20FROM%20users--"
+check  "bans: two attacks, then banned"  "403 403 403" "$(site "$attack") $(site "$attack") $(site)"
+check  "bans: listed, with the time left" '"site":"app.test","client":"127.0.0.1","seconds_left":' "$(curl -sk -b "$tjar" "$tapi/bans")"
+check  "bans: signed out, not shown"     "401" "$(status -k "$tapi/bans")"
+check  "bans: not an address"            "not an IP address" "$(tpost /bans/lift '{"site":"app.test","client":"someone"}')"
+check  "bans: lifted"                    '"lifted":true' "$(tpost /bans/lift '{"site":"app.test","client":"127.0.0.1"}')"
+check  "bans: served again"              "200" "$(site)"
+check  "bans: lifting twice says so"     '"lifted":false' "$(tpost /bans/lift '{"site":"app.test","client":"127.0.0.1"}')"
+check  "bans: the lifting is on record"  "lift ban" "$(curl -sk -b "$tjar" "$tapi/audit")"
 
 [ $fail = 0 ] && echo "all passed" || { echo "--- koru log"; tail -15 "$work/koru.log"; }
 exit $fail

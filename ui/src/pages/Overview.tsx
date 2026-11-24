@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, type Certificate, type SiteStatus, type Top } from '../api'
 import { StackedBars } from '../components/StackedBars'
@@ -50,6 +50,57 @@ function UpstreamHealth({ site }: { site: SiteStatus }) {
       <span className={`badge ${out.length === all.length ? 'bad' : 'warn'}`}>{label}</span>
       <div className="muted small mono">{out.map((u) => `${u.upstream} (${t(`overview.upstream_${u.state}`)})`).join(', ')}</div>
     </>
+  )
+}
+
+/** The clients banned now, each with a way out. Nothing when no one is. */
+function Bans() {
+  const { t } = useTranslation()
+  const client = useQueryClient()
+  const bans = useQuery({ queryKey: ['bans'], queryFn: api.bans, refetchInterval: 15_000 })
+  const lift = useMutation({
+    mutationFn: (b: { site: string; client: string }) => api.liftBan(b.site, b.client),
+    onSettled: () => client.invalidateQueries({ queryKey: ['bans'] }),
+  })
+  if (!bans.data?.length) return null
+  return (
+    <section className="card" style={{ marginTop: 16 }}>
+      <div className="card-head">
+        <div>
+          <h2>{t('overview.bansTitle')}</h2>
+          <p>{t('overview.bansSub')}</p>
+        </div>
+      </div>
+      {lift.isError && <Notice kind="error">{errorText(lift.error)}</Notice>}
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>{t('overview.banClient')}</th>
+              <th>{t('overview.banSite')}</th>
+              <th className="num">{t('overview.banLeft')}</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {bans.data.map((b) => (
+              <tr key={`${b.site} ${b.client}`}>
+                <td className="mono">
+                  <Link to={`/events?${new URLSearchParams({ client: b.client.replace(/\/64$/, '') })}`}>{b.client}</Link>
+                </td>
+                <td>{b.site}</td>
+                <td className="num">{duration(b.seconds_left)}</td>
+                <td className="num">
+                  <button type="button" className="btn small" disabled={lift.isPending} onClick={() => lift.mutate(b)}>
+                    {t('overview.banLift')}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   )
 }
 
@@ -194,6 +245,8 @@ export default function Overview() {
           </div>
         )}
       </section>
+
+      <Bans />
 
       {s && s.certificates.length > 0 && (
         <section className="card" style={{ marginTop: 16 }}>

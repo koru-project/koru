@@ -1,0 +1,24 @@
+// Gandi LiveDNS: https://api.gandi.net/docs/livedns/
+// A personal access token. All values of a name are one set: a value is
+// added through the endpoint Gandi has for proving ownership, and taken
+// out of the set again by itself.
+(
+    name: "gandi",
+    title: "Gandi",
+    api: "https://api.gandi.net/v5/livedns",
+    token_env: ["GANDIV5_PERSONAL_ACCESS_TOKEN", "GANDI_PERSONAL_ACCESS_TOKEN"],
+    auth: ("Authorization", "Bearer {token}"),
+    zone: (path: "/domains/{zone}"),
+    create: (
+        method: "POST",
+        path: "/domains/{zone}/verification/{relative}/TXT",
+        body: Some({"rrset_values": ["\"{value}\""]}),
+    ),
+    remove: (
+        method: "PATCH",
+        path: "/domains/{zone}/records/{relative}/TXT",
+        body: Some({"remove_rrset_values": ["\"{value}\""]}),
+    ),
+    errors: ["/message"],
+    hint: "does the domain use LiveDNS, and may the token manage its DNS records?",
+)

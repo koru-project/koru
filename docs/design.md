@@ -834,13 +834,109 @@ Tested end to end by `scripts/proxy-test.sh`, `scripts/static-test.sh`,
 `scripts/gate-test.sh`, `scripts/privacy-test.sh` and
 `scripts/stream-test.sh`.
 
-Not yet: other load-balancing policies, FastCGI (as needed).
+Not yet: weights for upstreams, FastCGI (as needed).
 Caching and HTTP/3 are out of scope for now.
 
-### DNS-01 with any provider
+### Several upstreams: sharing, retries, sticky sessions
 
-Cloudflare is built in. Rather than build in more, or a plugin system for
-them, two generic providers hand the one thing a provider does (publish a
+Three small modules, each with one job, so that `proxy.rs` only asks
+them questions:
+
+- `balance.rs` chooses among the upstreams it is offered and knows
+  nothing of health: `round_robin` (default), `least_connections` (a
+  counter per upstream, held by a guard in the request's context and
+  released when the request ends or moves on; equals take turns, or an
+  idle pool would send everything to its first upstream), `random`,
+  `first` (the others are spares), `client_ip` and `cookie`.
+  `client_ip` is rendezvous hashing: the upstream with the highest
+  hash(client, upstream) wins, so when one goes only its own clients
+  move, and they come back when it does. A /64 is one IPv6 client.
+- `upstream.rs` (`Pool`) knows which upstreams are up and which were
+  tried for this request, and offers the rest. When none of the rest is
+  up it offers them anyway: a slow answer beats none.
+- `retry.rs` says when a request an upstream failed goes to another.
+  A connection that could not be made is always retried (nothing was
+  sent). After that only where `retry` asks: on the statuses named
+  (`upstream_response_filter` turns the answer down before any of it
+  reaches the client, and Pingora's loop asks `upstream_peer` again), or
+  on `"timeout"` (no answer in time, or the connection dropped before
+  one). Safe by default: only idempotent methods unless
+  `non_idempotent = true`, and never when Pingora no longer holds the
+  whole request body (over 64 KiB) or part of an answer has been sent.
+  The last upstream's answer is passed on as it is, so a site whose
+  upstreams all say 503 answers 503, not a 502 of koru's making.
+
+Sticky sessions (`balance = "cookie"`): the cookie's value is a tag,
+the first 8 bytes of SHA-256 over the server's secret and the upstream's
+address, so it names an upstream without showing where it is and cannot
+be computed for a guessed address. It is a session cookie (`HttpOnly`,
+`SameSite=Lax`, `Secure` over TLS), set when a browser has none, or has
+one for an upstream that is gone or down. The secret is
+`server.challenge_secret_file`; without it each process makes its own,
+and browsers are placed afresh after a restart. Several koru in front of
+the same upstreams need the same secret to agree on the tags.
+
+Tested by `scripts/balance-test.sh`.
+
+### Temporary bans
+
+`ban.rs`: `[site.ban]` counts a client's refusals (firewall and rule
+blocks, rate-limit refusals, wrong passwords; `count` picks) and, at
+`after` within `within_secs`, refuses everything from it for `for_secs`
+with 403 and `Retry-After`, before anything else is looked at. This is
+what fail2ban does from logs, without the logs. The state is the
+process's own and outlasts a reload; one event (`action: "ban"`) is
+written when a ban starts and none for the requests refused under it,
+which are only counted. `koru_banned_clients` is in the metrics; the
+admin interface lists bans and lifts them (`/api/v1/bans`). Trusted
+addresses are never counted. A /64 is one IPv6 client.
+
+### DNS-01 providers
+
+`dns01/` holds a `Backend` trait (publish a value, remove that value)
+and three kinds of provider behind it:
+
+- **Described in a file** (`dns01/providers/*.ron`, read by `rest.rs`):
+  Cloudflare, DigitalOcean, Hetzner, GoDaddy, Gandi, Linode, Vultr. Their
+  APIs are the same three calls with a token (find the zone, create a
+  record, delete it) and differ only in addresses, field names and where
+  the new record's id is. A file says those; adding a provider of this
+  kind is adding a file and its name to the list in `rest.rs`. A unit
+  test reads every file and checks that it removes a record by id or by
+  value, never by name alone.
+- **In a module of their own**, because they sign requests or keep all
+  values of a name in one set that is read, changed and written back:
+  `route53.rs` (Signature Version 4, XML; checked against AWS's
+  published signing examples), `gcloud.rs` (a service account's key
+  signs a token request; a change swaps the old set for the new one in
+  one step that fails if the set changed meanwhile), `azure.rs` (client
+  credentials; the zone and its resource group are found among the
+  subscription's zones), `ovh.rs` (SHA-1 request signatures against
+  OVH's clock; a refresh after each change).
+- **Yours** (`hooks.rs`): `exec` and `httpreq`, below.
+
+A wildcard certificate with its apex needs two values at one name at the
+same time, so every provider adds one value and removes one value,
+whatever else is there. Secrets are named as lego names them and come
+from `dns_credentials_file` (`NAME=value` lines) or the environment;
+single-token providers also take `dns_token_file`. Files are read at each
+use. `koru dns-test` publishes two values, waits for them and removes
+them: the way to find a wrong token before a renewal does.
+
+`scripts/dns-providers-test.sh` runs every provider against a stand-in
+written from the provider's documentation, which checks tokens,
+signatures (AWS, OVH, Google's JWT with openssl), quoting and names. That
+shows koru speaks each API as documented. None has been run against the
+provider itself.
+
+Not built in: Metunic. It has an API with DNS record calls, but only for
+its partner accounts and without public documentation; what is known of
+it comes from third parties and could not be tried. Until its
+documentation is at hand: `exec` or `httpreq`, or a CNAME from
+`_acme-challenge` to a zone at a provider above.
+
+Rather than a plugin system for the providers that are not built in,
+two generic providers hand the one thing a provider does (publish a
 TXT record, remove it) to the operator: `dns = "exec"` runs a command,
 without a shell, as `<command> present|cleanup <fqdn.> <value>`, with a
 two-minute limit and its error output in koru's log; `dns = "httpreq"`
@@ -1177,17 +1273,16 @@ and for differential tests; the engine does not use it.
   issued by public authorities yet in any case.
 - Listener addresses only change on restart; everything else reloads on
   SIGHUP.
-- Reverse proxy: load balancing is round-robin only; a request is retried
-  on another upstream only when the connection fails, not on a 5xx answer
-  or a timeout after the request was sent; health checks and timeouts are
-  per site, not per route; a route's response headers (unlike the site's) are not put on
-  answers koru writes itself; static files
-  have no directory listings, no pre-compressed (`.gz`/`.br`) variants and
-  are compressed again on every request; basic authentication has no
-  lockout of its own (set a rate limit); route paths have
-  no regular expressions. Throughput and latency under load have not been
-  measured.
-- CRS rule conversion and the bot challenge are not started.
+- Reverse proxy: upstreams have no weights; a retried request is never
+  sent to the same upstream again, so a site with one upstream has no
+  retries; health checks are per site, not per route; a route's response
+  headers (unlike the site's) are not put on answers koru writes itself;
+  files that are not pre-compressed are compressed again on every
+  request. Throughput and latency under load have not been measured.
+- Several koru side by side share nothing but the certificate store:
+  rate limits, bans, the challenge's suspects and requests-in-progress
+  counts are each process's own.
+- CRS rule conversion is not started.
 - mTLS: certificates are checked per host, never per path (TLS cannot ask
   for one only under `/admin`); koru's authority does not renew
   certificates automatically (issue a new one).
@@ -1197,21 +1292,24 @@ and for differential tests; the engine does not use it.
   external CA that offers it without a CRL. OCSP stapling for server
   certificates is not planned (Let's Encrypt ended OCSP in 2025; browsers
   use their own revocation lists).
-- Admin interface: local users are managed only on the command line; there
+- Admin interface: there
   are no roles (every user may change everything), and no second factor
   except what an OIDC provider enforces. Live
   traffic counters reset on restart. Rules from a changed `[[site.rule.when]]`
   list are written back as `[[site.rule.when]]` sections; rewriting a whole
   rule loses comments inside it.
 - ACME: HTTP-01 needs the host reachable on port 80 from the authority
-  and cannot issue wildcards; DNS-01 (`dns = "cloudflare"`) can, and
-  needs no inbound port, but Cloudflare is the only DNS provider. With
+  and cannot issue wildcards; DNS-01 can, and needs no inbound port. With
   DNS-01 set, every certificate is issued that way. Both have been tested
-  against Pebble (`scripts/acme-test.sh`, `scripts/acme-dns-test.sh`, the
-  latter with a stand-in for the Cloudflare API), not against Let's
-  Encrypt or Cloudflare themselves.
-- Rate limiting is a fixed window per client address and per process, and
-  its counters reset on reload.
+  against Pebble (`scripts/acme-test.sh`, `scripts/acme-dns-test.sh`), and
+  the DNS providers against stand-ins for their APIs
+  (`scripts/dns-providers-test.sh`), not against Let's Encrypt or any
+  provider itself. The Gandi, GoDaddy and Vultr descriptions rest on
+  details their documentation leaves open (quoting of values, the status
+  for a name that is no zone); `koru dns-test` settles them on a real
+  account.
+- Rate limiting is per client address and per process, and its counters
+  start again on reload. Bans do not.
 - 8 BlazeHTTP attacks are missed: inert-looking HTML (`<a download>`,
   `<object><param>`, `background=` attributes), a Python expression
   injection, an encrypted body, and a doubly encoded bare query string.

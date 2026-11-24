@@ -49,6 +49,8 @@ rustix = { version = "1", default-features = false, features = ["std", "net", "p
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
+sha1 = "0.10"
+ron = "0.10"
 hmac = "0.12"
 socket2 = "0.6"
 time = "0.3"

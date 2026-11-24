@@ -1,0 +1,19 @@
+// DigitalOcean: https://docs.digitalocean.com/reference/api/ (Domain Records)
+// A token that may read and write domains. Each value is a record of its own.
+(
+    name: "digitalocean",
+    title: "DigitalOcean",
+    api: "https://api.digitalocean.com",
+    token_env: ["DO_AUTH_TOKEN", "DIGITALOCEAN_TOKEN"],
+    auth: ("Authorization", "Bearer {token}"),
+    zone: (path: "/v2/domains/{zone}"),
+    create: (
+        method: "POST",
+        path: "/v2/domains/{zone}/records",
+        body: Some({"type": "TXT", "name": "{relative}", "data": "{value}", "ttl": 30}),
+        id: Some("/domain_record/id"),
+    ),
+    remove: (method: "DELETE", path: "/v2/domains/{zone}/records/{id}"),
+    errors: ["/message"],
+    hint: "is the domain added under Networking > Domains, and may the token read and write domains?",
+)

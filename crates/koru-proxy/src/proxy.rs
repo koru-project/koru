@@ -2,6 +2,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::net::IpAddr;
+
+use crate::ban::Offence;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -147,6 +149,12 @@ pub struct Ctx {
     /// The address connected to for `picked`.
     picked_ip: Option<std::net::IpAddr>,
     tried: Vec<usize>,
+    /// The request counts as in progress on `picked` while this lives.
+    in_flight: Option<crate::balance::InFlight>,
+    /// The cookie that keeps this browser on `picked`, to set on the answer.
+    sticky: Option<String>,
+    /// The upstream's answer was turned down in favour of another upstream.
+    retrying: bool,
     /// A named upstream that refused: look it up again before the retry.
     recheck: Option<(usize, std::net::IpAddr)>,
     /// Each request rechecks a name once.
@@ -243,7 +251,25 @@ fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, b
     let event_id = new_event_id();
     let reason = if attack { "attack detected" } else { "below threshold" };
     log_event(rt, site, session, client, Outcome { event_id: &event_id, action, reason, verdict: Some(&verdict) });
-    if block { Decision::Block { status: site.block_status, event_id, error: "blocked by koru" } } else { Decision::Forward }
+    if block {
+        strike(rt, site, session, client, Offence::Block);
+        Decision::Block { status: site.block_status, event_id, error: "blocked by koru" }
+    } else {
+        Decision::Forward
+    }
+}
+
+/// Count a refusal towards a ban, where the site bans; the refusal that
+/// brings the ban is the one event written about it.
+fn strike(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, offence: Offence) {
+    let (Some(ban), Some(ip)) = (&site.ban, client) else { return };
+    if !ban.count.contains(&offence) || site.ip_trust.contains(ip) {
+        return;
+    }
+    if crate::ban::state().strike(&site.name, ip, ban) {
+        let reason = format!("banned for {}s: refused {} times within {}s", ban.lasts.as_secs(), ban.after, ban.within.as_secs());
+        log_event(rt, site, session, client, Outcome { event_id: &new_event_id(), action: "ban", reason: &reason, verdict: None });
+    }
 }
 
 fn request_host(session: &Session) -> Option<&str> {
@@ -285,6 +311,9 @@ fn is_grpc(session: &Session) -> bool {
     session.req_header().headers.get(http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("application/grpc"))
 }
 
+/// What a banned client is told.
+const BANNED: &str = "too many refused requests; try again later";
+
 /// A stable word for what an answer of koru's own means, for clients that
 /// act on it (`"code"` in the JSON body): the text in `"error"` may change.
 fn error_code(status: u16, error: &str) -> &'static str {
@@ -295,6 +324,9 @@ fn error_code(status: u16, error: &str) -> &'static str {
     // A client can tell "load a page first" from "you may not".
     if error == "browser check required" {
         return "challengeRequired";
+    }
+    if error == BANNED {
+        return "banned";
     }
     match status {
         401 => "unauthorized",
@@ -682,7 +714,7 @@ impl KoruProxy {
             }
             upstreams.sort();
             upstreams.dedup();
-            let body = rt.telemetry.prometheus(&upstreams) + &crate::listeners::GATE.prometheus();
+            let body = rt.telemetry.prometheus(&upstreams) + &crate::listeners::GATE.prometheus() + &crate::ban::prometheus();
             let mut resp = ResponseHeader::build(200, Some(3))?;
             resp.insert_header(http::header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")?;
             resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
@@ -725,6 +757,17 @@ impl KoruProxy {
                     return refuse(session, &rt, &site, client, 403, "client country is not on the allow list", None).await;
                 }
             }
+        }
+        // A banned client is refused whatever it asks for, and without a
+        // line in the event log: the ban itself was the event.
+        if let (Some(ip), false, Some(_)) = (client, trusted, &site.ban)
+            && let Some(left) = crate::ban::state().banned(&site.name, ip)
+        {
+            if let Some(c) = rt.counters(&site) {
+                rt.telemetry.action(c, "block");
+            }
+            answer(session, Some(&site), 403, BANNED, None, &[(http::header::RETRY_AFTER, left.as_secs().max(1).to_string())]).await?;
+            return Ok(true);
         }
         // Not the ACME challenge path: a certificate authority checking a name
         // for someone else's ACME client (a mail server behind a route here)
@@ -784,6 +827,7 @@ impl KoruProxy {
         if let (Some(limit), Some(ip), false) = (limit, client, trusted)
             && let Err(retry) = limit.check(ip)
         {
+            strike(&rt, &site, session, client, Offence::RateLimit);
             return refuse(session, &rt, &site, client, 429, "rate limit exceeded", Some(retry)).await;
         }
         // The browser challenge, for sites that have it somewhere.
@@ -815,6 +859,9 @@ impl KoruProxy {
                             let id = new_event_id();
                             let reason = format!("wrong user name or password (user {:?})", user.chars().take(64).collect::<String>());
                             log_event(&rt, &site, session, client, Outcome { event_id: &id, action: "block", reason: &reason, verdict: None });
+                            if !trusted {
+                                strike(&rt, &site, session, client, Offence::Auth);
+                            }
                             Some(id)
                         }
                         _ => None,
@@ -874,7 +921,10 @@ impl KoruProxy {
             if let Some(rule) = decision {
                 let reason = format!("rule: {}", rule.name);
                 match rule.action {
-                    rules::Action::Block => return refuse(session, &rt, &site, client, rule.status.unwrap_or(site.block_status), &reason, None).await,
+                    rules::Action::Block => {
+                        strike(&rt, &site, session, client, Offence::Block);
+                        return refuse(session, &rt, &site, client, rule.status.unwrap_or(site.block_status), &reason, None).await;
+                    }
                     // Allowed requests are routine (health checks, webhooks)
                     // and are not logged; add a `log` rule to record them.
                     _ => return Ok(false),
@@ -1327,13 +1377,79 @@ impl ProxyHttp for KoruProxy {
                 route.response_headers.apply_response(response, &ctx.nonce)?;
             }
         }
+        if let Some(cookie) = ctx.sticky.take() {
+            response.append_header(http::header::SET_COOKIE, cookie)?;
+        }
         Ok(())
+    }
+
+    /// An upstream's answer with a status the site retries on: turn it
+    /// down and send the request to another upstream, while there is one
+    /// and the request can still be sent again. The last upstream's answer
+    /// goes to the client, whatever it is.
+    async fn upstream_response_filter(&self, session: &mut Session, response: &mut ResponseHeader, ctx: &mut Self::CTX) -> Result<()> {
+        let (Some(site), Some(i)) = (ctx.site.as_ref(), ctx.picked) else { return Ok(()) };
+        let (Some(retry), Some(pool)) = (site.retry(ctx.route), site.pool(ctx.route)) else { return Ok(()) };
+        let status = response.status.as_u16();
+        if !retry.on_status(status)
+            || !retry.allows(&session.req_header().method)
+            || session.downstream_session.retry_buffer_truncated()
+            || !retry.has_more(ctx.tried.len() + 1, pool.len())
+        {
+            return Ok(());
+        }
+        log::warn!("site {}: upstream {} answered {status}; sending the request to another", site.name, pool.upstream(i));
+        ctx.tried.push(i);
+        ctx.picked = None;
+        ctx.in_flight = None;
+        ctx.retrying = true;
+        let mut e = pingora::Error::explain(pingora::ErrorType::HTTPStatus(status), "the upstream's answer is retried on another upstream");
+        e.set_retry(true);
+        Err(e)
+    }
+
+    /// A request failed after it was sent. Pingora's own rule (send it
+    /// again when the connection was a reused one that had gone stale, and
+    /// the request is safe to repeat), plus the site's `retry`.
+    fn error_while_proxy(&self, peer: &HttpPeer, session: &mut Session, e: Box<pingora::Error>, ctx: &mut Self::CTX, client_reused: bool) -> Box<pingora::Error> {
+        use pingora::{ErrorSource, ErrorType};
+        let mut e = e.more_context(format!("Peer: {peer}"));
+        // Nothing of an answer has reached the client, and koru still
+        // holds all of the request.
+        let resendable = !session.downstream_session.retry_buffer_truncated() && session.response_written().is_none();
+        if std::mem::take(&mut ctx.retrying) {
+            e.set_retry(resendable);
+            return e;
+        }
+        let unanswered = matches!(e.esource(), ErrorSource::Upstream) && matches!(e.etype(), ErrorType::ReadTimedout | ErrorType::WriteTimedout | ErrorType::ConnectionClosed | ErrorType::ReadError | ErrorType::WriteError);
+        if resendable
+            && unanswered
+            && let (Some(site), Some(i)) = (ctx.site.as_ref(), ctx.picked)
+            && let (Some(retry), Some(pool)) = (site.retry(ctx.route), site.pool(ctx.route))
+            && retry.timeout
+            && retry.allows(&session.req_header().method)
+            && retry.has_more(ctx.tried.len() + 1, pool.len())
+        {
+            log::warn!("site {}: upstream {} did not answer ({}); sending the request to another", site.name, pool.upstream(i), e.etype().as_str());
+            ctx.tried.push(i);
+            ctx.picked = None;
+            ctx.in_flight = None;
+            e.set_retry(true);
+            return e;
+        }
+        if !session.req_header().method.is_idempotent() || !resendable {
+            e.set_retry(false);
+        } else {
+            e.retry.decide_reuse(client_reused);
+        }
+        e
     }
 
     /// A connection could not be made: leave that upstream alone for a
     /// while and, when the site has another, send the request there.
     /// Nothing has been sent yet, so this is safe for any request.
     fn fail_to_connect(&self, _session: &mut Session, _peer: &HttpPeer, ctx: &mut Self::CTX, mut e: Box<pingora::Error>) -> Box<pingora::Error> {
+        ctx.in_flight = None;
         let (Some(site), Some(i)) = (ctx.site.as_ref(), ctx.picked.take()) else { return e };
         let Some(pool) = site.pool(ctx.route) else { return e };
         // A name may have moved (a recreated container): look it up again
@@ -1477,7 +1593,7 @@ impl ProxyHttp for KoruProxy {
         rt.telemetry.record_request(record);
     }
 
-    async fn upstream_peer(&self, _session: &mut Session, ctx: &mut Self::CTX) -> Result<Box<HttpPeer>> {
+    async fn upstream_peer(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<Box<HttpPeer>> {
         let Some(site) = ctx.site.as_ref() else {
             return pingora::Error::e_explain(pingora::ErrorType::InternalError, "no site selected");
         };
@@ -1497,8 +1613,14 @@ impl ProxyHttp for KoruProxy {
                 ctx.tried.push(i);
             }
         }
+        // What the request brings to the choice of upstream.
+        let cookie = pool.policy().cookie().and_then(|name| {
+            let header = session.req_header().headers.get(http::header::COOKIE)?.to_str().ok()?;
+            crate::balance::cookie_value(Some(header), name).map(str::to_string)
+        });
+        let hint = crate::balance::Hint { client: ctx.client, cookie: cookie.as_deref() };
         loop {
-            let Some(i) = again.take().or_else(|| pool.pick(&ctx.tried)) else {
+            let Some(i) = again.take().or_else(|| pool.pick(&ctx.tried, &hint)) else {
                 return pingora::Error::e_explain(pingora::ErrorType::ConnectNoRoute, "no upstream could be reached");
             };
             let up = pool.upstream(i);
@@ -1517,6 +1639,10 @@ impl ProxyHttp for KoruProxy {
             };
             ctx.picked = Some(i);
             ctx.picked_ip = Some(ip);
+            ctx.in_flight = Some(pool.enter(i));
+            // A browser without the cookie, or with one for an upstream
+            // that is gone or down, is told where it is now.
+            ctx.sticky = pool.policy().cookie().filter(|_| cookie.as_deref() != Some(pool.tag(i))).map(|name| crate::balance::set_cookie(name, pool.tag(i), ctx.tls));
             // The name, not the address, is what the upstream's certificate and
             // virtual hosting expect.
             let mut peer = HttpPeer::new(std::net::SocketAddr::new(ip, up.port), up.tls, up.host.clone())?;

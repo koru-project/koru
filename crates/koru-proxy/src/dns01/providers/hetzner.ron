@@ -1,0 +1,25 @@
+// Hetzner DNS in the Cloud API: https://docs.hetzner.cloud/reference/cloud#zones
+// A token of the Hetzner Console project that holds the zone, with read
+// and write access. (The API at dns.hetzner.com was shut down in 2026;
+// its tokens do not work here.) All values of a name are one set, which
+// values are added to and removed from.
+(
+    name: "hetzner",
+    title: "Hetzner",
+    api: "https://api.hetzner.cloud/v1",
+    token_env: ["HETZNER_API_TOKEN"],
+    auth: ("Authorization", "Bearer {token}"),
+    zone: (path: "/zones/{zone}"),
+    create: (
+        method: "POST",
+        path: "/zones/{zone}/rrsets/{relative}/TXT/actions/add_records",
+        body: Some({"records": [{"value": "\"{value}\""}]}),
+    ),
+    remove: (
+        method: "POST",
+        path: "/zones/{zone}/rrsets/{relative}/TXT/actions/remove_records",
+        body: Some({"records": [{"value": "\"{value}\""}]}),
+    ),
+    errors: ["/error/message"],
+    hint: "is the zone in the project the token belongs to, and is the token read and write?",
+)

@@ -2,6 +2,8 @@
 
 pub mod acme;
 pub mod auth;
+pub mod balance;
+pub mod ban;
 pub mod blockpage;
 pub mod challenge;
 pub mod client;
@@ -19,6 +21,7 @@ pub mod policy;
 pub mod proxy;
 pub mod proxyproto;
 pub mod resolve;
+pub mod retry;
 pub mod route;
 pub mod stream;
 pub mod rules;

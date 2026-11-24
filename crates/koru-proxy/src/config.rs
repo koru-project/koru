@@ -281,8 +281,16 @@ struct RawAcme {
     email: Option<String>,
     directory: Option<String>,
     root_cert: Option<String>,
-    /// `"cloudflare"`: prove control of names through DNS (DNS-01).
+    /// A DNS provider's name: prove control of names through DNS (DNS-01).
     dns: Option<String>,
+    /// A file holding the provider's API token, for providers with one.
+    dns_token_file: Option<String>,
+    /// A file of `NAME=value` lines: the provider's secrets, by the names
+    /// they have in the environment.
+    dns_credentials_file: Option<String>,
+    /// The provider's API, when it is not the usual one.
+    dns_api: Option<String>,
+    /// Older names of `dns_token_file` and `dns_api`.
     cloudflare_token_file: Option<String>,
     cloudflare_api: Option<String>,
     /// `dns = "exec"`: the command that publishes and removes the record.
@@ -291,6 +299,8 @@ struct RawAcme {
     dns_httpreq: Option<String>,
     dns_httpreq_auth_file: Option<String>,
     dns_resolvers: Option<Vec<String>>,
+    /// How long a published record may take to become visible, in seconds.
+    dns_wait_secs: Option<u64>,
     /// Certificates not tied to one site, such as a wildcard many sites share.
     #[serde(default)]
     certificate: Vec<RawAcmeCertificate>,
@@ -468,6 +478,12 @@ struct RawSite {
     hosts: Vec<String>,
     #[serde(default)]
     upstreams: Vec<String>,
+    /// How requests are shared among the upstreams.
+    balance: Option<crate::balance::RawBalance>,
+    /// When a request an upstream failed is sent to another.
+    retry: Option<crate::retry::RawRetry>,
+    /// When a client refused too often is refused everything for a while.
+    ban: Option<crate::ban::RawBan>,
     redirect: Option<String>,
     redirect_status: Option<u16>,
     #[serde(default = "default_connect_timeout")]
@@ -600,6 +616,11 @@ pub struct Site {
     /// Largest request body accepted, in bytes.
     pub max_body_size: Option<u64>,
     pub health_check: Option<HealthCheck>,
+    /// When a request an upstream failed is sent to another; a route may
+    /// have its own.
+    pub retry: Option<crate::retry::Retry>,
+    /// When a client refused too often is refused everything for a while.
+    pub ban: Option<crate::ban::Settings>,
     /// Headers set on what goes to the upstream, and on what comes back.
     pub request_headers: HeaderOps,
     pub response_headers: HeaderOps,
@@ -682,6 +703,12 @@ impl Site {
             Some(r) if r.pool.is_some() => None,
             _ => self.files.as_ref(),
         }
+    }
+
+    /// When a failed request is sent to another upstream on route `route`:
+    /// the route's own terms, or the site's.
+    pub fn retry(&self, route: Option<usize>) -> Option<&crate::retry::Retry> {
+        self.route(route).and_then(|r| r.retry.as_ref()).or(self.retry.as_ref())
     }
 
     /// The rate limit for route `route`: its own, or the site's.
@@ -1013,50 +1040,73 @@ impl Config {
                         .map(|r| r.parse().map_err(|_| ConfigError::Invalid(format!("server.acme.dns_resolvers: {r:?} is not an ip:port address"))))
                         .collect()
                 };
-                let cloudflare_keys = a.cloudflare_token_file.is_some() || a.cloudflare_api.is_some();
+                // `cloudflare_token_file` and `cloudflare_api` are the older
+                // names of `dns_token_file` and `dns_api`.
+                if (a.cloudflare_token_file.is_some() || a.cloudflare_api.is_some()) && a.dns.as_deref() != Some("cloudflare") {
+                    return invalid("server.acme: cloudflare_token_file and cloudflare_api are for dns = \"cloudflare\"; other providers take dns_token_file, dns_credentials_file and dns_api");
+                }
+                if (a.cloudflare_token_file.is_some() && a.dns_token_file.is_some()) || (a.cloudflare_api.is_some() && a.dns_api.is_some()) {
+                    return invalid("server.acme: give dns_token_file or cloudflare_token_file (and dns_api or cloudflare_api), not both");
+                }
+                let token_file = a.dns_token_file.or(a.cloudflare_token_file);
+                let api = a.dns_api.or(a.cloudflare_api).map(|u| u.trim_end_matches('/').to_string());
+                let api_keys = token_file.is_some() || a.dns_credentials_file.is_some() || api.is_some();
                 let hook_keys = a.dns_exec.is_some() || a.dns_httpreq.is_some() || a.dns_httpreq_auth_file.is_some();
+                for (key, file) in [("dns_token_file", &token_file), ("dns_credentials_file", &a.dns_credentials_file)] {
+                    if let Some(file) = file
+                        && !std::path::Path::new(file).is_file()
+                    {
+                        return invalid(format!("server.acme.{key}: {file} is not a file"));
+                    }
+                }
+                if api.as_deref().is_some_and(|u| !u.starts_with("https://") && !u.starts_with("http://")) {
+                    return invalid("server.acme.dns_api must be a URL");
+                }
+                if a.dns_wait_secs.is_some_and(|s| s == 0 || s > 3600) {
+                    return invalid("server.acme.dns_wait_secs must be from 1 to 3600");
+                }
+                let wait = a.dns_wait_secs.map_or(crate::dns01::VISIBLE_WITHIN, Duration::from_secs);
+                let credentials = crate::dns01::Credentials { file: a.dns_credentials_file.map(Into::into), token_file: token_file.map(Into::into) };
                 let dns = match a.dns.as_deref() {
                     None => {
-                        if cloudflare_keys || hook_keys || a.dns_resolvers.is_some() {
-                            return invalid("server.acme: the cloudflare_*, dns_exec, dns_httpreq and dns_resolvers settings need `dns` (\"cloudflare\", \"exec\" or \"httpreq\")");
+                        if api_keys || hook_keys || a.dns_resolvers.is_some() || a.dns_wait_secs.is_some() {
+                            return invalid("server.acme: the dns_* settings need `dns`, the name of a DNS provider");
                         }
                         None
                     }
-                    Some("cloudflare") => {
-                        if hook_keys {
-                            return invalid("server.acme: dns_exec and dns_httpreq are for dns = \"exec\" and \"httpreq\"");
-                        }
-                        let api = a.cloudflare_api.unwrap_or_else(|| crate::dns01::CLOUDFLARE_API.to_string()).trim_end_matches('/').to_string();
-                        if !api.starts_with("https://") && !api.starts_with("http://") {
-                            return invalid("server.acme.cloudflare_api must be a URL");
-                        }
-                        if let Some(file) = &a.cloudflare_token_file
-                            && !Path::new(file).is_file()
-                        {
-                            return invalid(format!("server.acme.cloudflare_token_file: {file} is not a file"));
-                        }
-                        Some(crate::dns01::DnsSettings { provider: crate::dns01::Provider::Cloudflare, api, token_file: a.cloudflare_token_file.map(Into::into), resolvers: resolvers(a.dns_resolvers)? })
-                    }
                     Some("exec") => {
                         let command = a.dns_exec.unwrap_or_default();
-                        if command.first().is_none_or(|p| p.trim().is_empty()) || cloudflare_keys || a.dns_httpreq.is_some() || a.dns_httpreq_auth_file.is_some() {
+                        if command.first().is_none_or(|p| p.trim().is_empty()) || api_keys || a.dns_httpreq.is_some() || a.dns_httpreq_auth_file.is_some() {
                             return invalid("server.acme: dns = \"exec\" needs dns_exec = [\"/path/to/command\", …], and nothing of the other providers");
                         }
-                        Some(crate::dns01::DnsSettings { provider: crate::dns01::Provider::Exec(command), api: String::new(), token_file: None, resolvers: resolvers(a.dns_resolvers)? })
+                        Some(crate::dns01::DnsSettings { provider: crate::dns01::Provider::Exec(command), api: None, credentials, resolvers: resolvers(a.dns_resolvers)?, wait })
                     }
                     Some("httpreq") => {
                         let url = a.dns_httpreq.unwrap_or_default();
-                        if !(url.starts_with("http://") || url.starts_with("https://")) || cloudflare_keys || a.dns_exec.is_some() {
+                        if !(url.starts_with("http://") || url.starts_with("https://")) || api_keys || a.dns_exec.is_some() {
                             return invalid("server.acme: dns = \"httpreq\" needs dns_httpreq = \"http(s)://…\", and nothing of the other providers");
                         }
                         if let Some(file) = &a.dns_httpreq_auth_file
-                            && !Path::new(file).is_file()
+                            && !std::path::Path::new(file).is_file()
                         {
                             return invalid(format!("server.acme.dns_httpreq_auth_file: {file} is not a file"));
                         }
-                        Some(crate::dns01::DnsSettings { provider: crate::dns01::Provider::HttpReq { url, auth_file: a.dns_httpreq_auth_file.map(Into::into) }, api: String::new(), token_file: None, resolvers: resolvers(a.dns_resolvers)? })
+                        Some(crate::dns01::DnsSettings { provider: crate::dns01::Provider::HttpReq { url, auth_file: a.dns_httpreq_auth_file.map(Into::into) }, api: None, credentials, resolvers: resolvers(a.dns_resolvers)?, wait })
                     }
-                    Some(other) => return invalid(format!("server.acme.dns: {other:?} is not a supported provider (supported: \"cloudflare\", \"exec\", \"httpreq\")")),
+                    Some(name) => {
+                        let Some(provider) = crate::dns01::Provider::named(name) else {
+                            return invalid(format!("server.acme.dns: {name:?} is not a supported provider (supported: {})", crate::dns01::Provider::names().join(", ")));
+                        };
+                        if hook_keys {
+                            return invalid("server.acme: dns_exec and dns_httpreq are for dns = \"exec\" and \"httpreq\"");
+                        }
+                        // One token is all a provider described in a file needs; the
+                        // others take several secrets, by name.
+                        if !matches!(provider, crate::dns01::Provider::Rest(_)) && credentials.token_file.is_some() {
+                            return invalid(format!("server.acme: dns = {name:?} needs more than one secret; put them in the file named by dns_credentials_file (or in the environment), not in dns_token_file"));
+                        }
+                        Some(crate::dns01::DnsSettings { provider, api, credentials, resolvers: resolvers(a.dns_resolvers)?, wait })
+                    }
                 };
                 acme_certificates = a.certificate;
                 let on_demand = a.on_demand.map(RawOnDemand::build).transpose().map_err(ConfigError::Invalid)?;
@@ -1224,19 +1274,32 @@ impl Config {
             if rs.body_timeout_secs == 0 {
                 return invalid(format!("site {label}: body_timeout_secs must be at least 1"));
             }
-            let mut pool_of = |list: &[String]| -> Result<Option<Pool>, ConfigError> {
+            let balance = rs.balance.as_ref().map(crate::balance::RawBalance::parse).transpose().map_err(at)?;
+            if balance.is_some() && rs.upstreams.is_empty() {
+                return invalid(format!("site {label}: balance shares requests among `upstreams`; the site has none"));
+            }
+            // Upstreams are named to clients (the balancing cookie) with
+            // the server's secret; without one, with this process's own.
+            let tag_key: &[u8] = challenge_key.as_ref().map_or_else(|| crate::challenge::state().key(), |k| k.as_slice());
+            let mut pool_of = |list: &[String], policy: Option<&crate::balance::Policy>| -> Result<Option<Pool>, ConfigError> {
                 let upstreams = list.iter().map(|u| Upstream::parse(u)).collect::<Result<Vec<_>, _>>().map_err(ConfigError::Invalid)?;
                 for u in upstreams.iter().filter(|u| u.ip.is_none()) {
                     if !upstream_names.contains(&u.host) {
                         upstream_names.push(u.host.clone());
                     }
                 }
-                Ok(if upstreams.is_empty() { None } else { Some(Pool::new(upstreams)) })
+                Ok(if upstreams.is_empty() { None } else { Some(Pool::new(upstreams).balanced(policy.or(balance.as_ref()).cloned().unwrap_or_default(), tag_key)) })
             };
-            let pool = pool_of(&rs.upstreams)?;
+            let pool = pool_of(&rs.upstreams, None)?;
+            let retry = rs.retry.as_ref().map(crate::retry::RawRetry::parse).transpose().map_err(at)?;
+            let ban = rs.ban.as_ref().map(crate::ban::RawBan::parse).transpose().map_err(at)?;
             let mut routes = Vec::new();
             for raw_route in rs.route {
-                let own = pool_of(&raw_route.upstreams)?;
+                let own_policy = raw_route.balance.as_ref().map(crate::balance::RawBalance::parse).transpose().map_err(at)?;
+                if own_policy.is_some() && raw_route.upstreams.is_empty() {
+                    return invalid(format!("site {label}: a route's balance is for its own `upstreams`; this route uses the site's, so set balance on the site"));
+                }
+                let own = pool_of(&raw_route.upstreams, own_policy.as_ref())?;
                 let mut route = Route::parse(raw_route, own).map_err(at)?;
                 route.rate_limit = route.rate_limit.take().map(|l| zones.share(l)).transpose().map_err(at)?;
                 routes.push(route);
@@ -1343,6 +1406,8 @@ impl Config {
                 write_timeout: Some(rs.write_timeout_secs).filter(|&s| s > 0).map(Duration::from_secs),
                 max_body_size,
                 health_check,
+                retry,
+                ban,
                 request_headers,
                 response_headers,
                 files,
@@ -1539,7 +1604,7 @@ upstreams = ["http://b"]
         let c = Config::parse(BASE).unwrap();
         let s = c.sites.lookup("example.com").unwrap();
         let pool = s.pool(None).unwrap();
-        let ports: Vec<u16> = (0..3).map(|_| pool.upstream(pool.pick(&[]).unwrap()).port).collect();
+        let ports: Vec<u16> = (0..3).map(|_| pool.upstream(pool.pick(&[], &crate::balance::Hint::default()).unwrap()).port).collect();
         assert_eq!(ports, [9000, 443, 9000]);
     }
 
@@ -1650,13 +1715,26 @@ redirect = "https://a{uri}"
         // No listen_http is needed: nothing is proved over HTTP.
         let c = Config::parse(&file("dns=\"cloudflare\"\ndns_resolvers=[\"127.0.0.1:8053\"]", wild)).unwrap();
         let dns = c.acme.as_ref().unwrap().dns.as_ref().unwrap();
-        assert_eq!((dns.api.as_str(), dns.token_file.as_ref(), dns.resolvers.len()), (crate::dns01::CLOUDFLARE_API, None, 1));
+        assert_eq!((dns.api.as_ref(), dns.credentials.token_file.as_ref(), dns.resolvers.len()), (None, None, 1));
+        assert_eq!(dns.provider, crate::dns01::Provider::Rest("cloudflare".into()));
         assert_eq!(c.tls.len(), 1);
         assert_eq!((c.tls[0].hosts.len(), c.tls[0].acme, c.tls[0].cert.as_str()), (2, true, "/tmp/x/certs/_.home.example.crt"));
         assert_eq!(Config::parse(&file("dns=\"cloudflare\"", wild)).unwrap().acme.unwrap().dns.unwrap().resolvers.len(), 2, "public resolvers by default");
         assert!(err(&file("", wild)).contains("a wildcard certificate needs dns"));
-        assert!(err(&file("dns=\"route53\"", wild)).contains("not a supported provider"));
-        assert!(err(&file("cloudflare_token_file=\"/x\"", "")).contains("need `dns`"));
+        assert!(err(&file("dns=\"bind\"", wild)).contains("not a supported provider (supported: azure, cloudflare, digitalocean"));
+        assert!(err(&file("cloudflare_token_file=\"/x\"", "")).contains("are for dns = \"cloudflare\""));
+        assert!(err(&file("dns_api=\"https://x\"", "")).contains("need `dns`"));
+        assert_eq!(Config::parse(&file("dns=\"linode\"\ndns_wait_secs=900", wild)).unwrap().acme.unwrap().dns.unwrap().wait, Duration::from_secs(900));
+        assert_eq!(dns.wait, Duration::from_secs(120));
+        assert!(err(&file("dns=\"linode\"\ndns_wait_secs=0", wild)).contains("1 to 3600"));
+        for name in ["route53", "gcloud", "azure", "ovh", "hetzner", "digitalocean", "godaddy", "gandi", "linode", "vultr"] {
+            assert!(Config::parse(&file(&format!("dns=\"{name}\""), wild)).is_ok(), "{name}");
+        }
+        assert_eq!(Config::parse(&file("dns=\"hetzner\"\ndns_api=\"http://127.0.0.1:9/v1/\"", wild)).unwrap().acme.unwrap().dns.unwrap().api.as_deref(), Some("http://127.0.0.1:9/v1"));
+        assert!(err(&file("dns=\"hetzner\"\ndns_api=\"api.example\"", wild)).contains("must be a URL"));
+        assert!(err(&file("dns=\"hetzner\"\ndns_credentials_file=\"/nonexistent-koru\"", wild)).contains("is not a file"));
+        assert!(err(&file("dns=\"route53\"\ndns_token_file=\"/etc/hostname\"", wild)).contains("more than one secret"));
+        assert!(err(&file("dns=\"cloudflare\"\ndns_token_file=\"/etc/hostname\"\ncloudflare_token_file=\"/etc/hostname\"", wild)).contains("not both"));
         assert!(err(&file("dns=\"cloudflare\"\ncloudflare_token_file=\"/nonexistent-koru\"", wild)).contains("is not a file"));
         assert!(err(&file("dns=\"cloudflare\"\ndns_resolvers=[\"one.one.one.one\"]", wild)).contains("ip:port"));
         assert!(err(&file("dns=\"cloudflare\"", "[[server.acme.certificate]]\nhosts=[]")).contains("hosts must not be empty"));
@@ -1768,9 +1846,10 @@ redirect = "https://a{uri}"
         let e = |dns: &str| provider(dns).unwrap_err().to_string();
         assert!(e("dns=\"exec\"").contains("needs dns_exec"));
         assert!(e("dns=\"httpreq\"\ndns_httpreq=\"ftp://x\"").contains("needs dns_httpreq"));
-        assert!(e("dns=\"exec\"\ndns_exec=[\"/x\"]\ncloudflare_api=\"https://x\"").contains("nothing of the other providers"));
+        assert!(e("dns=\"exec\"\ndns_exec=[\"/x\"]\ndns_api=\"https://x\"").contains("nothing of the other providers"));
         assert!(e("dns_exec=[\"/x\"]").contains("need `dns`"));
-        assert!(e("dns=\"route53\"").contains("\"exec\", \"httpreq\""));
+        assert!(e("dns=\"bind\"").contains("exec, gandi, gcloud, godaddy, hetzner, httpreq"));
+        assert_eq!(provider("dns=\"route53\"").unwrap(), crate::dns01::Provider::Route53);
     }
 
     #[test]

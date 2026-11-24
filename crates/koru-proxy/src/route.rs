@@ -26,6 +26,10 @@ pub struct RawRoute {
     pub path_regex: Option<String>,
     #[serde(default)]
     pub upstreams: Vec<String>,
+    /// How requests are shared among this route's own upstreams.
+    pub balance: Option<crate::balance::RawBalance>,
+    /// When a request an upstream failed is sent to another, here.
+    pub retry: Option<crate::retry::RawRetry>,
     pub strip_prefix: Option<String>,
     pub rewrite: Option<String>,
     pub redirect: Option<String>,
@@ -535,6 +539,8 @@ pub struct Route {
     pub log_path: Option<LogPath>,
     /// Its own request limit per client address, instead of the site's.
     pub rate_limit: Option<Arc<crate::policy::RateLimit>>,
+    /// Its own terms for sending a failed request to another upstream.
+    pub retry: Option<crate::retry::Retry>,
     pub rewrite: Rewrite,
     pub redirect: Option<Redirect>,
     pub request_headers: HeaderOps,
@@ -573,6 +579,10 @@ impl Route {
         if raw.browse && raw.root.is_none() {
             return Err(at("browse lists the directories of `root`; this route has none".into()));
         }
+        let retry = raw.retry.as_ref().map(crate::retry::RawRetry::parse).transpose().map_err(at)?;
+        if retry.is_some() && (raw.root.is_some() || redirect.is_some()) {
+            return Err(at("retry is for requests sent to upstreams; this route sends none".into()));
+        }
         let substitute = Substitute::parse(&raw.substitute).map_err(at)?;
         let files = raw.root.as_deref().map(|root| Files::parse_with(root, raw.index.as_deref(), raw.fallback.as_deref(), raw.browse)).transpose().map_err(at)?.map(|f| f.with(substitute, raw.precompressed));
         let basic_auth = raw.basic_auth.map(BasicAuth::parse).transpose().map_err(|e| at(format!("basic_auth: {e}")))?.map(Arc::new);
@@ -590,6 +600,7 @@ impl Route {
         Ok(Self {
             path,
             pool,
+            retry,
             files,
             basic_auth,
             forward_auth,

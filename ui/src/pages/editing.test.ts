@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ambiguousPath, buildExclusion } from './ExcludeDialog'
-import { challengeOf, forKind, kindOf, tidy, tidyChallenge } from './SiteEditor'
+import { challengeOf, forKind, kindOf, tidy, tidyChallenge, policyOf, retryCauses, retryText } from './SiteEditor'
 import { formatHeaders, parseHeaders } from '../components/ui'
 import type { Finding } from '../api'
 import { bytes, countryName, flag } from '../format'
@@ -254,5 +254,43 @@ describe('the browser challenge', () => {
     expect(out.challenge).toEqual({ mode: 'always', difficulty: 18 })
     expect(out.route).toEqual([{ path: '/api/*', challenge: 'off' }, { path: '/x' }])
     expect(tidy({ hosts: ['a'], upstreams: ['http://x'], challenge: 'off' }).challenge).toBeUndefined()
+  })
+})
+
+describe('several upstreams', () => {
+  const two = ['http://a:1', 'http://b:1']
+
+  it('keeps a policy, a retry and a ban that say something', () => {
+    const site = tidy({ hosts: ['a.example'], upstreams: two, balance: 'cookie', retry: { on: [502, 'timeout'], non_idempotent: false }, ban: { after: 5, for_secs: 60 } })
+    expect(site.balance).toBe('cookie')
+    expect(site.retry).toEqual({ on: [502, 'timeout'] })
+    expect(site.ban).toEqual({ after: 5, for_secs: 60 })
+  })
+
+  it('drops what says nothing: the default policy, a retry on nothing, a ban after no refusals', () => {
+    const site = tidy({ hosts: ['a.example'], upstreams: two, balance: 'round_robin', retry: { on: [] }, ban: { after: 0 } })
+    expect('balance' in site || 'retry' in site || 'ban' in site).toBe(false)
+  })
+
+  it('one upstream has no one to share with or to retry on', () => {
+    const site = tidy({ hosts: ['a.example'], upstreams: ['http://a:1'], balance: 'cookie', retry: { on: [503] } })
+    expect('balance' in site || 'retry' in site).toBe(false)
+  })
+
+  it('a named cookie is a table, and stays one', () => {
+    const balance = { policy: 'cookie' as const, cookie: 'srv' }
+    expect(policyOf({ balance })).toBe('cookie')
+    expect(tidy({ hosts: ['a.example'], upstreams: two, balance }).balance).toEqual(balance)
+    expect(policyOf({})).toBe('round_robin')
+  })
+
+  it('reads retry causes as typed', () => {
+    expect(retryCauses('502, 503 TIMEOUT 5xx')).toEqual([502, 503, 'timeout', '5xx'])
+    expect(retryText([502, 'timeout'])).toBe('502, timeout')
+  })
+
+  it('a site that serves files has neither', () => {
+    const site = forKind({ hosts: ['a.example'], root: '/srv', balance: 'random', retry: { on: [503] } }, 'files')
+    expect('balance' in site || 'retry' in site).toBe(false)
   })
 })

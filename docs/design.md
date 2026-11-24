@@ -571,9 +571,106 @@ Tested end to end by `scripts/proxy-test.sh`, `scripts/static-test.sh`,
 `scripts/gate-test.sh`, `scripts/privacy-test.sh` and
 `scripts/stream-test.sh`.
 
-Not yet: other load-balancing policies, metrics, on-demand TLS, FastCGI
-(as needed). Caching, TCP/UDP proxying and HTTP/3
+Not yet: other load-balancing policies, metrics, on-demand TLS (designed
+below), FastCGI (as needed). Caching, TCP/UDP proxying and HTTP/3
 are out of scope for now.
+
+### On-demand TLS (designed, not built)
+
+A certificate fetched during the first handshake for a name that is not in
+the configuration: for services whose users point their own domains at
+them. Agreed with Kutup (November 2026); to be built after the licence
+decision and the first publish. Kutup does not need it yet: none of its
+names are on customers' domains (no MTA-STS, WKD, BIMI or autoconfig there).
+
+Configuration:
+
+```toml
+[server.acme.on_demand]
+ask = "http://backend:3000/api/internal/tls-allowed"   # ?name=<name>; 200 = issue
+ask_timeout_secs = 3
+allowed_suffixes = []          # optional pre-filter, checked before ask
+max_certificates = 1000
+max_concurrent_issuance = 4
+issue_per_hour = 20
+refusal_cache_secs = 600
+# notify = "http://backend:3000/api/internal/tls-events"   # optional
+# notify_secret_file = "/etc/koru/notify-secret"
+
+[[site]]
+hosts = ["*"]
+tls = "on-demand"
+upstreams = ["http://app:3000"]
+```
+
+- **The ask check is the security boundary, and fails closed.** Only a 200
+  allows; any other status, a timeout, a connection error or a redirect
+  (never followed) is a refusal. The full requested name is sent
+  (`?name=openpgpkey.customer.com`), never a registered domain koru
+  worked out: the backend decides on exact names, and koru does not split
+  names into domains and labels. Ask answers are not logged.
+- **Names are checked before anyone is asked.** Lower-cased, a trailing dot
+  removed; refused: non-ASCII (SNI is ASCII by specification, so this keeps
+  IDNA out of the boundary), IP literals, names without a dot, over 253
+  characters or with a label over 63, wildcards, anything outside
+  `allowed_suffixes` when set.
+- **Answers are cached both ways**: allowed for about an hour, refused for
+  `refusal_cache_secs` with backoff. Ask calls are rate-limited per client
+  address and overall, with a cap on calls at once, so a flood of random
+  names cannot become a flood of ask calls. Memory stays bounded.
+- **No server name, an IP, or a refusal: the handshake ends with
+  `unrecognized_name`.** No default certificate, which would show a
+  stranger which domain is behind the server. Never an issuance.
+- **Where the work happens.** The pre-handshake peek in `stream::Router`
+  (where the server name and the PROXY header are read today) checks the
+  name, asks, loads from disk or issues, and only then starts the
+  handshake. The rustls certificate lookup during the handshake only reads
+  a bounded in-memory cache: no disk, no network, nothing that waits.
+- **Validation: TLS-ALPN-01 first**, since the trigger is a handshake on 443
+  and that challenge is answered on 443 too (the resolver sees the offered
+  ALPN and serves the challenge certificate for `acme-tls/1`); HTTP-01 as
+  the fallback when port 80 is reachable. DNS-01 cannot work: customers'
+  DNS is not ours. To check before building: what instant-acme 0.8 gives
+  for TLS-ALPN-01, and whether `acme-tls/1` can join Pingora's ALPN list
+  without disturbing other connections.
+- **The wait.** One order per name at a time (concurrent first handshakes
+  share it), at most `max_concurrent_issuance` orders at once with a short
+  queue; past that, the handshake is refused rather than everyone stalled.
+  The whole issuance is time-boxed to about 10 to 15 seconds; if it takes
+  longer, this handshake fails but the order goes on, and the next visit
+  gets the certificate.
+- **The CA's limits.** Validation failures back off per name (1 minute, 10
+  minutes, an hour, a day). Each customer domain is usually its own
+  registered domain, so the limits that matter are Let's Encrypt's 300 new
+  orders per account per 3 hours and its failed-validation limit per name;
+  the admin shows the headroom on both and warns as it runs low. A second
+  CA as fallback is optional. Pebble in the automated tests, Let's
+  Encrypt's staging CA in manual ones.
+- **Renewal asks again.** A name no longer allowed is not renewed and its
+  certificate is removed. On-demand certificates live in their own
+  subdirectory of `acme.dir`, capped at `max_certificates`, and are loaded
+  into a bounded in-memory LRU. ACME Renewal Information (ARI) if
+  instant-acme supports it (to check). No OCSP: Let's Encrypt ended it in
+  2025.
+- **Host must equal the server name** on on-demand sites, else 421
+  Misdirected Request (as client-certificate sites already do): one
+  customer's connection cannot be used for another customer's name.
+- **Notifications (optional, low priority).** If `notify` is set, a POST of
+  `{name, event: issued|renewed|dropped|failed, not_after}`, signed with an
+  HMAC from `notify_secret_file`, fire-and-forget with a short timeout and
+  a few retries, never holding up an issuance. Lets the backend show
+  "certificate active" next to a custom domain.
+- **Admin and logs.** A list of on-demand certificates: name, issued,
+  expires, last ask answer, failure backoff. Events for issued, refused,
+  failed and rate-limited.
+- **One instance only, for now.** Several koru instances sharing a
+  certificate store would each order the same name; that needs a lock per
+  name in the store (as Caddy has). Not designed yet.
+- **Tests**: ask down (no issuance, a clean handshake failure, other sites
+  unaffected); 100 handshakes at once for one new name (one order); 1,000
+  random names (ask within its limits, nothing issued, memory bounded); a
+  name removed from ask (not renewed); Host different from the server name
+  (421).
 
 ## Builds and containers
 

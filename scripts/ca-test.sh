@@ -105,6 +105,13 @@ check "api: carol refused, no SIGHUP" "curl-exit" "$(get carol)"
 check "api: audit trail"             '"action":"certificate revoked"' "$(curl -s -b jar "$api/audit")"
 check "api: new authority"           '"name":"Partners"' "$(post /ca '{"name":"Partners"}')"
 [ -f admin/ca/partners/ca.crt ] && echo "ok    api: created next to the database" || { echo "FAIL  api: authority directory"; fail=1; }
+partners=$(cd admin/ca/partners && pwd -P)
+check "api: delete needs the name typed" 'type the authority' "$(post /ca/delete "{\"dir\":\"$partners\",\"confirm\":\"partners\"}")"
+check "api: an authority in use stays" 'still used by app.test' "$(post /ca/delete "{\"dir\":\"$dir\",\"confirm\":\"Example staff\"}")"
+post /ca/delete "{\"dir\":\"$partners\",\"confirm\":\"Partners\"}" > /dev/null
+[ ! -e admin/ca/partners ] && echo "ok    api: authority deleted" || { echo "FAIL  api: authority still there"; fail=1; }
+check "api: gone from the list"       'gone' "$(curl -s -b jar "$api/ca" | grep -q '"name":"Partners"' || echo gone)"
+check "api: deletion audited"         '"action":"authority deleted"' "$(curl -s -b jar "$api/audit")"
 
 [ $fail = 0 ] && echo "all passed" || { echo "--- koru log"; tail -15 koru.log; }
 exit $fail

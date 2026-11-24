@@ -252,7 +252,7 @@ tls = "self-signed"
 ```
 
 ```sh
-koru admin user add admin -c koru.toml
+koru admin user add admin -c koru.toml   # the first one; add the rest on the Account page
 ```
 
 ## Trying it safely

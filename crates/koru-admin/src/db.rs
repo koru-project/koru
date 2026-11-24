@@ -193,9 +193,20 @@ pub fn delete_user(conn: &Connection, name: &str) -> Result<()> {
     if n == 0 { Err(format!("no user {name:?}")) } else { Ok(()) }
 }
 
-pub fn list_users(conn: &Connection) -> Result<Vec<User>> {
-    let mut st = conn.prepare("SELECT id, name, created FROM users ORDER BY name").map_err(db_err)?;
-    st.query_map([], |r| Ok(User { id: r.get(0)?, name: r.get(1)?, created: r.get(2)? })).map_err(db_err)?.collect::<std::result::Result<_, _>>().map_err(db_err)
+/// A user as the admin's user list shows them.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct UserEntry {
+    pub id: i64,
+    pub name: String,
+    /// Seconds since the epoch.
+    pub created: i64,
+    /// Signs in through the identity provider (OIDC), with no password here.
+    pub sso: bool,
+}
+
+pub fn list_users(conn: &Connection) -> Result<Vec<UserEntry>> {
+    let mut st = conn.prepare("SELECT id, name, created, password = '!' FROM users ORDER BY name").map_err(db_err)?;
+    st.query_map([], |r| Ok(UserEntry { id: r.get(0)?, name: r.get(1)?, created: r.get(2)?, sso: r.get(3)? })).map_err(db_err)?.collect::<std::result::Result<_, _>>().map_err(db_err)
 }
 
 pub fn user_count(conn: &Connection) -> Result<i64> {

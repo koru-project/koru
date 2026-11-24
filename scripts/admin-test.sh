@@ -95,6 +95,21 @@ check  "hand edit shows as pending"      '"pending_changes":true' "$(curl -s -b 
 check  "apply the file"                  '"ok":true' "$(post POST /config/reload)"
 check  "nothing pending after"           '"pending_changes":false' "$(curl -s -b "$jar" "$api/status")"
 
+# Other admins: added, their password set, removed.
+check  "user added"                      '' "$(post POST /users '{"name":"bob","password":"bobs long password"}')"
+check  "user listed"                     '"name":"bob"' "$(post GET /users)"
+check  "short password refused"          'at least 12' "$(post POST /users '{"name":"carol","password":"short"}')"
+check  "a name taken is refused"         'already exists' "$(post POST /users '{"name":"bob","password":"another long one"}')"
+check  "bob signs in"                    '"name":"bob"' "$(curl -s -c "$work/bob" -X POST -H 'X-Koru: 1' -H 'Content-Type: application/json' -d '{"username":"bob","password":"bobs long password"}' "$api/auth/login")"
+check  "bob's password set"              '' "$(post PUT /users/bob/password '{"password":"bobs new long password"}')"
+expect "… which ends his session"        401 -b "$work/bob" "$api/status"
+check  "own password needs the current"  'with your current one' "$(post PUT /users/admin/password '{"password":"whatever long enough"}')"
+check  "cannot remove yourself"          'cannot remove yourself' "$(post DELETE /users/admin)"
+curl -s -c "$work/bob" -X POST -H 'X-Koru: 1' -H 'Content-Type: application/json' -d '{"username":"bob","password":"bobs new long password"}' "$api/auth/login" > /dev/null
+check  "user removed"                    '' "$(post DELETE /users/bob)"
+expect "… and signed out"                401 -b "$work/bob" "$api/status"
+check  "user changes audited"            '"action":"user removed"' "$(post GET /audit)"
+
 check  "password change"                 '' "$(post POST /auth/password '{"current":"correct-horse-battery","new":"another long password"}')"
 check  "old password no longer works"    "wrong user name or password" "$(post POST /auth/login '{"username":"admin","password":"correct-horse-battery"}')"
 post POST /auth/logout > /dev/null

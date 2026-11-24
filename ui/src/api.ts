@@ -41,6 +41,8 @@ export interface User {
   id: number
   name: string
   created: number
+  /** In the user list: signs in through the identity provider, with no password here. */
+  sso?: boolean
 }
 
 export interface AuthState {
@@ -422,9 +424,13 @@ export const api = {
   history: () => call<HistoryEntry[]>('GET', '/config/history'),
   historyText: (id: number) => call<{ text: string }>('GET', `/config/history/${id}`),
   users: () => call<User[]>('GET', '/users'),
+  addUser: (name: string, password: string) => call<void>('POST', '/users', { name, password }),
+  setUserPassword: (name: string, password: string) => call<void>('PUT', `/users/${encodeURIComponent(name)}/password`, { password }),
+  removeUser: (name: string) => call<void>('DELETE', `/users/${encodeURIComponent(name)}`),
   authorities: () => call<Authority[]>('GET', '/ca'),
   createAuthority: (name: string, years?: number) => call<Authority>('POST', '/ca', { name, years }),
   issueCert: (r: { dir: string; name: string; email?: string; days?: number; legacy?: boolean; password?: string }) => call<IssuedCert>('POST', '/ca/issue', r),
+  deleteAuthority: (dir: string, confirm: string) => call<void>('POST', '/ca/delete', { dir, confirm }),
   revokeCert: (dir: string, serial: string) => call<{ record: CertRecord; reload: Reload | null }>('POST', '/ca/revoke', { dir, serial }),
   audit: (limit = 100, before?: number | null) => call<AuditEntry[]>('GET', `/audit${query({ limit, before })}`),
 }

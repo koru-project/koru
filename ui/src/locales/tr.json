@@ -425,8 +425,21 @@
     "tooShort": "Yeni parola en az {{n}} karakter olmalı.",
     "mismatch": "Yeni parolalar birbirini tutmuyor.",
     "users": "Kullanıcılar",
-    "usersHint": "Kullanıcılar sunucuda koru komutuyla yönetilir:",
-    "since": "{{when}} tarihinden beri"
+    "usersHint": "Bu yönetim arayüzüne girebilen herkes. Her biri her şeyi değiştirebilir.",
+    "since": "{{when}} tarihinden beri",
+    "addUser": "Kullanıcı ekle",
+    "userName": "Kullanıcı adı",
+    "userNameHint": "Harf, rakam, nokta, tire ve alt çizgi.",
+    "newUserHint": "En az {{n}} karakter. Kişiye yüz yüze ya da güvendiğiniz bir kanaldan iletin.",
+    "you": "siz",
+    "sso": "kimlik sağlayıcı ile giriş yapıyor",
+    "setPassword": "Parola belirle",
+    "setPasswordFor": "{{name}} için parola belirle",
+    "setPasswordBody": "Açık oturumları kapatılır. Birisi parolasını unuttuğunda bunu kullanın.",
+    "passwordSet": "Parola belirlendi. Oturumları kapatıldı.",
+    "removeUser": "{{name}} kullanıcısını kaldır",
+    "removeBody": "{{name}} artık giriş yapamaz ve oturumları hemen sona erer. Denetim kaydı yaptıklarını saklar.",
+    "removeSsoBody": "{{name}} şimdi oturumdan çıkarılır. Kimlik sağlayıcı izin verdiği sürece yeniden giriş yapabilir; dışarıda tutmak için onu orada ya da allowed_users listesinden kaldırın."
   },
   "certs": {
     "title": "İstemci sertifikaları",
@@ -470,7 +483,13 @@
     "status_revoked": "İptal edildi",
     "revoke": "İptal et",
     "revokeTitle": "Bu sertifika iptal edilsin mi?",
-    "revokeBody": "{{name}} bundan sonra, bu yetkilinin iptal listesini kullanan her sitede ve yönetim arayüzünde reddedilecek. Geri alınamaz; bunun yerine yeni bir sertifika verin."
+    "revokeBody": "{{name}} bundan sonra, bu yetkilinin iptal listesini kullanan her sitede ve yönetim arayüzünde reddedilecek. Geri alınamaz; bunun yerine yeni bir sertifika verin.",
+    "deleteAuthority": "Sil",
+    "deleteInUse": "{{list}} tarafından kullanılıyor: önce oradaki istemci sertifikası otoritesinden kaldırın.",
+    "deleteTitle": "{{name}} silinsin mi",
+    "deleteBody_one": "Özel anahtarı ve {{count}} sertifikasının kaydı kalıcı olarak silinir. O sertifika artık hiçbir yerde doğrulanamaz.",
+    "deleteBody_other": "Özel anahtarı ve {{count}} sertifikasının kayıtları kalıcı olarak silinir. Sertifikaları artık hiçbir yerde doğrulanamaz.",
+    "deleteType": "Onaylamak için {{name}} yazın"
   },
   "requests": {
     "title": "İstekler",

@@ -795,9 +795,74 @@ async fn history_entry(State(s): State<S>, _: Authed, Path(id): Path<i64>) -> Ap
 
 // ---------------------------------------------------------------- users and audit
 
-#[utoipa::path(get, path = "/api/v1/users", tag = "users", responses((status = 200, body = Vec<User>)))]
-async fn users(State(s): State<S>, _: Authed) -> ApiResult<Vec<User>> {
+#[utoipa::path(get, path = "/api/v1/users", tag = "users", responses((status = 200, body = Vec<db::UserEntry>)))]
+async fn users(State(s): State<S>, _: Authed) -> ApiResult<Vec<db::UserEntry>> {
     db(&s, |c| db::list_users(c)).await.map(Json)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewUser {
+    pub name: String,
+    pub password: String,
+}
+
+#[utoipa::path(post, path = "/api/v1/users", tag = "users", request_body = NewUser,
+    responses((status = 204, description = "Added"), (status = 422, body = ErrorBody)))]
+async fn user_add(State(s): State<S>, Authed(user): Authed, client: Client, Json(body): Json<NewUser>) -> Result<StatusCode, ApiError> {
+    let ip = client.ip.to_string();
+    // Its errors are the request's: a bad name, a short password, a name taken.
+    db(&s, move |c| {
+        if let Err(e) = db::add_user(c, body.name.trim(), &body.password) {
+            return Ok(Err(invalid(e)));
+        }
+        db::audit(c, &user.name, Some(&ip), "user added", body.name.trim())?;
+        Ok(Ok(StatusCode::NO_CONTENT))
+    })
+    .await?
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewPassword {
+    pub password: String,
+}
+
+#[utoipa::path(put, path = "/api/v1/users/{name}/password", tag = "users", params(("name" = String, Path)), request_body = NewPassword,
+    responses((status = 204, description = "Set; their sessions are ended"), (status = 404, body = ErrorBody), (status = 422, body = ErrorBody)))]
+async fn user_password(State(s): State<S>, Authed(user): Authed, client: Client, Path(name): Path<String>, Json(body): Json<NewPassword>) -> Result<StatusCode, ApiError> {
+    if name == user.name {
+        return Err(invalid("change your own password with your current one, under Your password"));
+    }
+    let ip = client.ip.to_string();
+    db(&s, move |c| {
+        let Some((_, hash)) = db::find_user(c, &name)? else { return Ok(Err(err(StatusCode::NOT_FOUND, format!("no user {name:?}")))) };
+        if hash == "!" {
+            return Ok(Err(invalid(format!("{name} signs in through the identity provider and has no password here"))));
+        }
+        if let Err(e) = db::set_password(c, &name, &body.password) {
+            return Ok(Err(invalid(e)));
+        }
+        db::audit(c, &user.name, Some(&ip), "password set", &name)?;
+        Ok(Ok(StatusCode::NO_CONTENT))
+    })
+    .await?
+}
+
+#[utoipa::path(delete, path = "/api/v1/users/{name}", tag = "users", params(("name" = String, Path)),
+    responses((status = 204, description = "Removed; their sessions are ended"), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)))]
+async fn user_delete(State(s): State<S>, Authed(user): Authed, client: Client, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    if name == user.name {
+        return Err(err(StatusCode::CONFLICT, "you cannot remove yourself; another admin can"));
+    }
+    let ip = client.ip.to_string();
+    db(&s, move |c| {
+        if db::find_user(c, &name)?.is_none() {
+            return Ok(Err(err(StatusCode::NOT_FOUND, format!("no user {name:?}"))));
+        }
+        db::delete_user(c, &name)?;
+        db::audit(c, &user.name, Some(&ip), "user removed", &name)?;
+        Ok(Ok(StatusCode::NO_CONTENT))
+    })
+    .await?
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -842,8 +907,8 @@ async fn hash_password(_: Authed, Json(body): Json<HashRequest>) -> ApiResult<Ha
     info(title = "koru admin API", description = "Manage a running koru: status, events and the configuration file."),
     paths(
         auth_state, login, logout, change_password, status, traffic, requests, events, event, event_stats, detectors,
-        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, hash_password, history, history_entry, users, audit,
-        crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke
+        config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, hash_password, history, history_entry, users, user_add, user_password, user_delete, audit,
+        crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke, crate::ca::delete
     ),
     tags(
         (name = "auth", description = "Sessions. Mutating requests need the header `X-Koru: 1`."),
@@ -930,7 +995,10 @@ pub fn router(state: S) -> Router {
         .route("/ca", get(crate::ca::list).post(crate::ca::create))
         .route("/ca/issue", post(crate::ca::issue))
         .route("/ca/revoke", post(crate::ca::revoke))
-        .route("/users", get(users))
+        .route("/ca/delete", post(crate::ca::delete))
+        .route("/users", get(users).post(user_add))
+        .route("/users/{name}", axum::routing::delete(user_delete))
+        .route("/users/{name}/password", put(user_password))
         .route("/audit", get(audit))
         .route("/openapi.json", get(openapi));
     Router::new().nest("/api/v1", api).fallback(static_file).layer(middleware::from_fn(guard)).with_state(state)

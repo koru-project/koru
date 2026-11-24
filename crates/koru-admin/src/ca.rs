@@ -1,5 +1,5 @@
 //! Client certificate authorities managed by koru (see `koru-ca`), in the
-//! admin interface: list, create, issue, revoke.
+//! admin interface: list, create, issue, revoke, delete.
 //!
 //! Only authorities koru knows about can be used here: those the
 //! configuration points a `client_ca` at, and those created under the admin
@@ -256,6 +256,39 @@ pub async fn revoke(State(s): State<S>, Authed(user): Authed, client: Client, Js
     db(&s, move |c| crate::db::audit(c, &u, Some(&ip), "certificate revoked", &detail)).await?;
     let reload = apply_crl(&s).await;
     Ok(Json(Revoked { record: record(&r, now()), reload }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct DeleteAuthority {
+    pub dir: String,
+    /// Its name, typed again: deleting the private key cannot be undone.
+    pub confirm: String,
+}
+
+#[utoipa::path(post, path = "/api/v1/ca/delete", tag = "ca", request_body = DeleteAuthority,
+    responses((status = 204, description = "Deleted, with its private key and records"), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody, description = "A site or the admin still uses it"), (status = 422, body = ErrorBody)))]
+pub async fn delete(State(s): State<S>, Authed(user): Authed, client: Client, Json(body): Json<DeleteAuthority>) -> Result<StatusCode, crate::api::ApiError> {
+    let (dir, used_by, _) = find(&s, &body.dir)?;
+    if !used_by.is_empty() {
+        return Err(err(StatusCode::CONFLICT, format!("still used by {}: remove it from their client_ca first", used_by.join(", "))));
+    }
+    // Only what koru made: an authority directly under its own ca/
+    // directory, not a symbolic link, never a path elsewhere.
+    let home = std::fs::canonicalize(home(&s)).map_err(|e| internal(e.to_string()))?;
+    let real = std::fs::symlink_metadata(&dir).map(|m| m.is_dir()).unwrap_or(false);
+    if dir.parent() != Some(home.as_path()) || !real || !koru_ca::is_authority(&dir) {
+        return Err(invalid(format!("{} was not created here; delete it yourself if you no longer need it", dir.display())));
+    }
+    let d = dir.clone();
+    let name = blocking(move || Ca::open(&d).map(|ca| ca.name().to_string())).await.map_err(internal)?;
+    if body.confirm.trim() != name {
+        return Err(invalid(format!("type the authority's name, {name:?}, to delete it")));
+    }
+    let d = dir.clone();
+    blocking(move || std::fs::remove_dir_all(&d).map_err(|e| format!("cannot delete {}: {e}", d.display()))).await.map_err(internal)?;
+    let (u, ip, detail) = (user.name, client.ip.to_string(), format!("{name} in {}", dir.display()));
+    db(&s, move |c| crate::db::audit(c, &u, Some(&ip), "authority deleted", &detail)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Revocation lists are valid for 30 days: rewrite them well before that,

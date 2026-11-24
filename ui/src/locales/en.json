@@ -425,8 +425,21 @@
     "tooShort": "The new password must be at least {{n}} characters.",
     "mismatch": "The new passwords differ.",
     "users": "Users",
-    "usersHint": "Users are managed on the server with the koru command:",
-    "since": "since {{when}}"
+    "usersHint": "Everyone who can sign in to this admin interface. Each can change everything.",
+    "since": "since {{when}}",
+    "addUser": "Add user",
+    "userName": "User name",
+    "userNameHint": "Letters, digits, dots, hyphens and underscores.",
+    "newUserHint": "At least {{n}} characters. Give it to them in person or through a channel you trust.",
+    "you": "you",
+    "sso": "signs in through the identity provider",
+    "setPassword": "Set password",
+    "setPasswordFor": "Set the password of {{name}}",
+    "setPasswordBody": "Their current sessions will be signed out. Use this when someone has forgotten their password.",
+    "passwordSet": "Password set. Their sessions were signed out.",
+    "removeUser": "Remove {{name}}",
+    "removeBody": "{{name}} will no longer be able to sign in, and their sessions end now. The audit trail keeps what they did.",
+    "removeSsoBody": "{{name}} is signed out now. They can sign in again through the identity provider while it allows them; to keep them out, remove them there or from allowed_users."
   },
   "certs": {
     "title": "Client certificates",
@@ -470,7 +483,13 @@
     "status_revoked": "Revoked",
     "revoke": "Revoke",
     "revokeTitle": "Revoke this certificate?",
-    "revokeBody": "{{name}} will be refused from now on, by every site and the admin interface that use this authority's revocation list. This cannot be undone; issue a new certificate instead."
+    "revokeBody": "{{name}} will be refused from now on, by every site and the admin interface that use this authority's revocation list. This cannot be undone; issue a new certificate instead.",
+    "deleteAuthority": "Delete",
+    "deleteInUse": "Used by {{list}}: remove it from their client certificate authority first.",
+    "deleteTitle": "Delete {{name}}",
+    "deleteBody_one": "Its private key and the record of its {{count}} certificate are deleted for good. That certificate can no longer be checked anywhere.",
+    "deleteBody_other": "Its private key and the records of its {{count}} certificates are deleted for good. Its certificates can no longer be checked anywhere.",
+    "deleteType": "Type {{name}} to confirm"
   },
   "requests": {
     "title": "Requests",

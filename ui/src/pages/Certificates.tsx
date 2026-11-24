@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Copy, Download, KeyRound, Plus, ShieldOff } from 'lucide-react'
+import { Copy, Download, KeyRound, Plus, ShieldOff, Trash2 } from 'lucide-react'
 import { api, type Authority, type CertRecord, type IssuedCert } from '../api'
 import { Dialog, Empty, Field, Notice, errorText } from '../components/ui'
 import { dateTime } from '../format'
@@ -151,6 +151,21 @@ function AuthorityCard({ ca, onChange }: { ca: Authority; onChange: () => void }
     setRevoking(null)
     revoke.reset()
   }
+  const [deleting, setDeleting] = useState(false)
+  const [typed, setTyped] = useState('')
+  const remove = useMutation({
+    mutationFn: () => api.deleteAuthority(ca.dir, typed),
+    onSuccess: () => {
+      setDeleting(false)
+      onChange()
+    },
+  })
+  const closeDelete = () => {
+    setDeleting(false)
+    setTyped('')
+    remove.reset()
+  }
+  const confirmId = useId()
   return (
     <section className="card" aria-label={ca.name}>
       <div className="card-head">
@@ -158,10 +173,21 @@ function AuthorityCard({ ca, onChange }: { ca: Authority; onChange: () => void }
           <h2>{ca.name}</h2>
           <p>{t('certs.until', { when: dateTime(ca.not_after * 1000) })}</p>
         </div>
-        <button className="btn primary" onClick={() => setIssuing(!issuing)} aria-expanded={issuing}>
-          <Plus size={16} aria-hidden />
-          {t('certs.issueNew')}
-        </button>
+        <div className="row">
+          <button className="btn primary" onClick={() => setIssuing(!issuing)} aria-expanded={issuing}>
+            <Plus size={16} aria-hidden />
+            {t('certs.issueNew')}
+          </button>
+          <button
+            className="btn ghost"
+            onClick={() => setDeleting(true)}
+            disabled={ca.used_by.length > 0}
+            title={ca.used_by.length > 0 ? t('certs.deleteInUse', { list: ca.used_by.join(', ') }) : undefined}
+          >
+            <Trash2 size={16} aria-hidden />
+            {t('certs.deleteAuthority')}
+          </button>
+        </div>
       </div>
 
       <dl className="detail" style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', gap: '4px 12px', margin: '0 0 12px' }}>
@@ -238,6 +264,30 @@ function AuthorityCard({ ca, onChange }: { ca: Authority; onChange: () => void }
           </table>
         </div>
       )}
+
+      <Dialog open={deleting} onClose={closeDelete} title={t('certs.deleteTitle', { name: ca.name })}>
+        <p>{t('certs.deleteBody', { count: ca.certs.length })}</p>
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (typed.trim() === ca.name) remove.mutate()
+          }}
+        >
+          <Field label={t('certs.deleteType', { name: ca.name })} htmlFor={confirmId}>
+            <input id={confirmId} type="text" autoComplete="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} />
+          </Field>
+          {remove.isError && <Notice kind="error">{errorText(remove.error)}</Notice>}
+          <div className="actions">
+            <button type="button" className="btn" onClick={closeDelete}>
+              {t('common.cancel')}
+            </button>
+            <button type="submit" className="btn danger" disabled={remove.isPending || typed.trim() !== ca.name}>
+              {t('certs.deleteAuthority')}
+            </button>
+          </div>
+        </form>
+      </Dialog>
 
       <Dialog open={revoking !== null} onClose={close} title={t('certs.revokeTitle')}>
         <p>{t('certs.revokeBody', { name: revoking?.name ?? '' })}</p>

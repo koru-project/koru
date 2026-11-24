@@ -244,8 +244,11 @@ HTTP and must be on loopback unless `insecure_plain_http = true`. A plain
 loopback listener can also be published through a koru site, which adds
 inspection; behind that, the admin service takes the client address from
 koru's `X-Real-IP`.
-Users are created on the server: `koru admin user add NAME -c koru.toml`
-(password typed twice, or `KORU_PASSWORD`).
+The first user is created on the server: `koru admin user add NAME -c
+koru.toml` (password typed twice, or `KORU_PASSWORD`). After that, admins
+add, reset and remove each other on the Account page; nobody can remove
+themselves, and setting another's password ends their sessions. The command
+line stays the way back in when nobody can sign in.
 
 - **The configuration file stays the source of truth.** The interface edits
   it with `toml_edit`: only the keys that changed are rewritten, so comments,

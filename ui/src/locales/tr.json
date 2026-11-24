@@ -371,7 +371,9 @@
     "rlBurst": "Patlama (isteğe bağlı)",
     "rlBurstHint": "Ayarlanırsa bir istemci bir anda bu kadar istek gönderebilir, sonra yukarıdaki hızla yeni istek hakkı kazanır. Ayarlanmazsa sayım her pencerede yeniden başlar.",
     "rlZone": "Ortak bölge (isteğe bağlı)",
-    "rlZoneHint": "Aynı bölge adını taşıyan sınırlar, yollar ve siteler arasında tek bir sayacı paylaşır. Sayıları aynı olmalıdır."
+    "rlZoneHint": "Aynı bölge adını taşıyan sınırlar, yollar ve siteler arasında tek bir sayacı paylaşır. Sayıları aynı olmalıdır.",
+    "routeRegex": "Ya da bir düzenli ifade",
+    "routeRegexHint": "Yolun yerine. ^ ve $ ile sabitlenmedikçe yolun herhangi bir yerinde eşleşir."
   },
   "config": {
     "title": "Yapılandırma dosyası",

@@ -282,7 +282,12 @@ export interface HealthCheck {
 
 /** Part of a site handled differently: its own upstreams, path or redirect. */
 export interface Route {
+  /** Exact, a prefix, or with * for one segment. Empty when path_regex is used. */
   path: string
+  /** In place of path: a regular expression the path must match. */
+  path_regex?: string
+  compress?: boolean
+  browse?: boolean
   upstreams?: string[]
   root?: string
   index?: string[]

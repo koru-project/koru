@@ -283,7 +283,10 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # Routes: parts of the site that go to other servers, are changed on the
 # way, or are redirected. `path` is exact, or a prefix when it ends in `*`
 # (`/api/*` also covers `/api`). Inside a path, `*` stands for exactly one
-# segment: `/files/*/collab/ws`. The first route that matches is used; a
+# segment: `/files/*/collab/ws`. Or give `path_regex` in place of `path`:
+# a regular expression (linear-time: a path cannot be written to stall it),
+# matching anywhere in the path unless anchored with ^ and $; not usable
+# with strip_prefix. The first route that matches is used; a
 # request that matches none follows the site's own settings. Paths are
 # compared after decoding and resolving `..`, as the upstream will read
 # them. Access policy, rules and inspection apply to routed requests too,
@@ -314,6 +317,10 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # [[site.route]]
 # path = "/api/*"
 # compress = true                          # or false: this path's answers, whatever the site's `compress` says
+#
+# [[site.route]]
+# path_regex = '^/media/[0-9]+/(thumb|preview)\.(png|jpg)$'
+# upstreams = ["http://127.0.0.1:5000"]
 #
 # [[site.route]]
 # path = "/upload/*"                       # large, slow, encrypted uploads

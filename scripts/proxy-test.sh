@@ -101,6 +101,11 @@ path = "/old/*"
 redirect = "/new{path}"
 redirect_status = 301
 
+# A regular expression in place of a path.
+[[site.route]]
+path_regex = '^/media/[0-9]+/(thumb|preview)\\.(png|jpg)$'
+upstreams = ["http://127.0.0.1:19202"]
+
 # One segment in the middle: any file's socket, nothing else under /files.
 [[site.route]]
 path = "/files/*/collab/ws"
@@ -220,6 +225,9 @@ check  "route: reached through dot segments" "name=api" "$(get app.test --path-a
 check  "route: * inside a path is one segment" "name=api path=/files/9f2c/collab/ws" "$(get app.test "$url/files/9f2c/collab/ws")"
 check  "route: … not two"                  "name=web" "$(get app.test "$url/files/a/b/collab/ws")"
 check  "route: … and nothing beside it"    "name=web" "$(get app.test "$url/files/9f2c/content")"
+check  "route: a regular expression"       "name=api path=/media/42/thumb.png" "$(get app.test "$url/media/42/thumb.png")"
+check  "route: … that does not match"      "name=web" "$(get app.test "$url/media/42/original.png")"
+check  "route: … anchored"                 "name=web" "$(get app.test "$url/x/media/42/thumb.png")"
 expect "route: encoded prefix cannot be stripped" 400 -H 'Host: app.test' "$url/%61pi/users"
 expect "route: the WAF still inspects"     403 -H 'Host: app.test' "$url/api/users?id=1%27%20or%20%271%27=%271"
 

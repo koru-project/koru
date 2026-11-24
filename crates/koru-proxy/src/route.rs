@@ -18,7 +18,11 @@ use crate::upstream::Pool;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawRoute {
+    /// Exact, a prefix (`/api/*`), or with `*` for one segment.
+    #[serde(default)]
     pub path: String,
+    /// Instead of `path`: a regular expression the path must match.
+    pub path_regex: Option<String>,
     #[serde(default)]
     pub upstreams: Vec<String>,
     pub strip_prefix: Option<String>,
@@ -308,9 +312,11 @@ pub enum LogPath {
     Prefix,
 }
 
-/// Which paths a route is for: `/login` or `/api/*`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Which paths a route is for: `/login`, `/api/*`, or a regular expression.
+#[derive(Debug, Clone)]
 pub struct RoutePath {
+    /// `path_regex`: decides alone when set.
+    regex: Option<regex::bytes::Regex>,
     text: Vec<u8>,
     prefix: bool,
 }
@@ -328,11 +334,26 @@ impl RoutePath {
         if text.split('/').any(|seg| seg.contains('*') && seg != "*") {
             return Err(format!("path {s:?}: inside a path `*` must be a whole segment (`/files/*/collab`); at the end it means everything below"));
         }
-        Ok(Self { text: text.as_bytes().to_vec(), prefix })
+        Ok(Self { regex: None, text: text.as_bytes().to_vec(), prefix })
+    }
+
+    /// A route for the paths a regular expression matches. Rust's regex
+    /// engine takes time linear in the path, whatever the expression: a
+    /// path cannot be written to stall it. It matches anywhere in the path
+    /// unless anchored with `^` and `$`.
+    pub fn parse_regex(re: &str) -> Result<Self, String> {
+        if re.trim().is_empty() {
+            return Err("path_regex must not be empty".into());
+        }
+        let regex = regex::bytes::RegexBuilder::new(re).size_limit(1 << 20).build().map_err(|e| format!("path_regex {re:?}: {e}"))?;
+        Ok(Self { regex: Some(regex), text: re.as_bytes().to_vec(), prefix: false })
     }
 
     /// Match the path as the upstream will read it (see [`canonical_path`]).
     pub fn matches(&self, canonical: &[u8]) -> bool {
+        if let Some(re) = &self.regex {
+            return re.is_match(canonical);
+        }
         match (self.prefix, Self::glob(&self.text, canonical)) {
             (false, rest) => rest == Some(&b""[..]),
             (true, Some(_)) => true,
@@ -358,14 +379,19 @@ impl RoutePath {
         Some(path)
     }
 
-    /// The pattern as written: `/login` or `/api/*`.
+    /// The pattern as written: `/login`, `/api/*`, or `~` and the
+    /// regular expression.
     pub fn pattern(&self) -> String {
+        if self.regex.is_some() {
+            return format!("~{}", String::from_utf8_lossy(&self.text));
+        }
         format!("{}{}", String::from_utf8_lossy(&self.text), if self.prefix { "*" } else { "" })
     }
 
     fn covers_prefix(&self, prefix: &[u8]) -> bool {
-        // A prefix to strip is literal text, before any `*` of the path.
-        !prefix.contains(&b'*') && self.text.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+        // A prefix to strip is literal text, before any `*` of the path;
+        // a regular expression has no such text.
+        self.regex.is_none() && !prefix.contains(&b'*') && self.text.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
     }
 }
 
@@ -413,8 +439,13 @@ pub struct Route {
 
 impl Route {
     pub fn parse(raw: RawRoute, pool: Option<Pool>) -> Result<Self, String> {
-        let path = RoutePath::parse(&raw.path)?;
-        let at = |e: String| format!("route {}: {e}", raw.path);
+        let (path, label) = match (raw.path.is_empty(), raw.path_regex.as_deref()) {
+            (false, None) => (RoutePath::parse(&raw.path)?, raw.path.clone()),
+            (true, Some(re)) => (RoutePath::parse_regex(re)?, format!("~{re}")),
+            (false, Some(_)) => return Err(format!("route {}: give `path` or `path_regex`, not both", raw.path)),
+            (true, None) => return Err("a route needs a `path` (or a `path_regex`)".into()),
+        };
+        let at = |e: String| format!("route {label}: {e}");
         let redirect = raw.redirect.as_deref().map(|r| Redirect::parse(r, raw.redirect_status)).transpose().map_err(at)?;
         if redirect.is_none() && raw.redirect_status.is_some() {
             return Err(at("redirect_status needs redirect".into()));
@@ -565,6 +596,14 @@ mod tests {
         let exact = RoutePath::parse("/login").unwrap();
         assert!(exact.matches(b"/login") && !exact.matches(b"/login/x"));
         assert!(RoutePath::parse("api").is_err() && RoutePath::parse("/a/x*/b").is_err() && RoutePath::parse("/a/**/b").is_err());
+        // A regular expression in place of a path.
+        let re = RoutePath::parse_regex(r"^/api/v[0-9]+/files/[^/]+/(collab|presence)/ws$").unwrap();
+        assert!(re.matches(b"/api/v2/files/9f2c/collab/ws") && re.matches(b"/api/v10/files/x/presence/ws"));
+        assert!(!re.matches(b"/api/v2/files/9f2c/content") && !re.matches(b"/x/api/v2/files/9f2c/collab/ws"));
+        assert_eq!(re.pattern(), r"~^/api/v[0-9]+/files/[^/]+/(collab|presence)/ws$");
+        assert!(RoutePath::parse_regex(r"\.php$").unwrap().matches(b"/index.php"), "unanchored: anywhere in the path");
+        assert!(RoutePath::parse_regex("(").unwrap_err().contains("path_regex"));
+        assert!(RoutePath::parse_regex(" ").is_err());
         // `*` inside a path: exactly one segment.
         let ws = RoutePath::parse("/api/v1/drive/files/*/collab/ws").unwrap();
         assert!(ws.matches(b"/api/v1/drive/files/9f2c/collab/ws"));
@@ -590,6 +629,10 @@ mod tests {
         let r = Route::parse(raw("path='/api/*'\nstrip_prefix='/api'\n[response_headers]\nServer=''\nX-Frame-Options='DENY'"), None).unwrap();
         assert!(!r.rewrite.is_noop() && !r.response_headers.is_empty());
         let e = |t: &str| Route::parse(raw(t), None).unwrap_err();
+        assert!(Route::parse(raw("path_regex='^/files/[^/]+/ws$'\nread_timeout_secs=3600"), None).unwrap().path.matches(b"/files/7/ws"));
+        assert!(e("path='/a'\npath_regex='^/a$'").contains("not both"));
+        assert!(e("mode='off'").contains("needs a `path`"));
+        assert!(e("path_regex='^/api/'\nstrip_prefix='/api'").contains("strip_prefix"));
         assert!(e("path='/api/*'\nstrip_prefix='/other'").contains("not the start"));
         assert!(e("path='/a'\nredirect='/b'\nrewrite='/c'").contains("answers by itself"));
         assert!(e("path='/a'\nredirect_status=301").contains("needs redirect"));

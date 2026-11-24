@@ -163,6 +163,11 @@ describe('what a site does', () => {
   })
 
   it('keeps only the settings of the kind that was chosen', () => {
+    // Route settings without fields, and a regular expression in place of a path, survive a save.
+    expect(tidy({ hosts: ['a'], upstreams: ['http://x'], route: [{ path: '/api/*', compress: true, browse: true }, { path: '', path_regex: ' ^/f/[^/]+/ws$ ', read_timeout_secs: 3600 }] }).route).toEqual([
+      { path: '/api/*', compress: true, browse: true },
+      { path_regex: '^/f/[^/]+/ws$', read_timeout_secs: 3600 },
+    ])
     const filled = { hosts: ['a'], upstreams: ['http://x'], read_timeout_secs: 30, root: '/var/www', fallback: '/index.html', redirect: 'https://b{uri}', redirect_status: 301, compress: true, route: [{ path: '/api/*' }] }
     expect(tidy(forKind(filled, 'proxy'))).toEqual({ hosts: ['a'], upstreams: ['http://x'], read_timeout_secs: 30, compress: true, route: [{ path: '/api/*' }], rule: [], exclude: [] })
     expect(tidy(forKind(filled, 'files'))).toEqual({ hosts: ['a'], root: '/var/www', fallback: '/index.html', compress: true, route: [{ path: '/api/*' }], rule: [], exclude: [] })

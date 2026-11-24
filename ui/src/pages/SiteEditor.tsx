@@ -85,7 +85,9 @@ function tidyAuth(auth: BasicAuth | undefined): BasicAuth | undefined {
 }
 
 function tidyRoute(r: Route): Route {
-  const route: Route = { path: r.path.trim() }
+  // One or the other: a path, or a regular expression in its place.
+  const regex = r.path_regex?.trim()
+  const route = (regex ? { path_regex: regex } : { path: (r.path ?? '').trim() }) as Route
   if (clean(r.upstreams).length) route.upstreams = clean(r.upstreams)
   if (r.root?.trim()) {
     route.root = r.root.trim()
@@ -98,7 +100,7 @@ function tidyRoute(r: Route): Route {
   if (r.upstream_tls_verify !== undefined) route.upstream_tls_verify = r.upstream_tls_verify
   if (r.mode) route.mode = r.mode
   // Settings the editor has no fields for yet are kept as they are.
-  for (const k of ['inspect_body', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit'] as const) {
+  for (const k of ['inspect_body', 'compress', 'browse', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit'] as const) {
     if (r[k] !== undefined) Object.assign(route, { [k]: r[k] })
   }
   if (r.strip_prefix?.trim()) route.strip_prefix = r.strip_prefix.trim()
@@ -870,7 +872,18 @@ export default function SiteEditor() {
                   </div>
                   <div className="grid-2">
                     <Field label={t('site.routePath')} htmlFor={`${rid}-p`} hint={t('site.routePathHint')}>
-                      <input id={`${rid}-p`} type="text" className="mono" placeholder="/api/*" value={r.path} onChange={(e) => upd({ path: e.target.value })} />
+                      <input id={`${rid}-p`} type="text" className="mono" placeholder="/api/*" value={r.path ?? ''} disabled={!!r.path_regex} onChange={(e) => upd({ path: e.target.value })} />
+                    </Field>
+                    <Field label={t('site.routeRegex')} htmlFor={`${rid}-re`} hint={t('site.routeRegexHint')}>
+                      <input
+                        id={`${rid}-re`}
+                        type="text"
+                        className="mono"
+                        spellCheck={false}
+                        placeholder="^/api/v[0-9]+/files/[^/]+/ws$"
+                        value={r.path_regex ?? ''}
+                        onChange={(e) => upd(e.target.value === '' ? { path_regex: undefined } : { path_regex: e.target.value, path: '' })}
+                      />
                     </Field>
                     <Field label={t('site.routeMode')} htmlFor={`${rid}-mo`} hint={t('site.routeModeHint')}>
                       <select id={`${rid}-mo`} value={r.mode ?? ''} onChange={(e) => upd({ mode: (e.target.value || undefined) as Route['mode'] })}>

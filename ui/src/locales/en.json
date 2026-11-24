@@ -371,7 +371,9 @@
     "rlBurst": "Burst (optional)",
     "rlBurstHint": "With it, a client may send this many at once and then earns requests at the rate above. Without it, the count starts again each window.",
     "rlZone": "Shared zone (optional)",
-    "rlZoneHint": "Limits with the same zone name share one counter, across routes and sites. Their numbers must be the same."
+    "rlZoneHint": "Limits with the same zone name share one counter, across routes and sites. Their numbers must be the same.",
+    "routeRegex": "Or a regular expression",
+    "routeRegexHint": "In place of the path. Matches anywhere in the path unless anchored with ^ and $."
   },
   "config": {
     "title": "Configuration file",

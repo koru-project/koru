@@ -22,8 +22,9 @@
 //! to the balancer. A first datagram from a balancer without a header is
 //! dropped.
 //!
-//! The listening sockets are bound when koru starts; the rest of an entry
-//! (upstream, limits, lists) follows reloads.
+//! Ports are bound by `listeners::Bound`, at start and on reload; the rest
+//! of an entry (upstream, limits, lists) is read from the configuration in
+//! force for each datagram.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -43,41 +44,45 @@ use crate::stream::PortRoute;
 /// The largest datagram carried.
 const MAX_DATAGRAM: usize = 65_535;
 
-/// The UDP ports, bound at start.
+/// Forwards the `[[udp]]` ports koru is bound to (`listeners::Bound`).
 pub struct UdpService {
-    pub sockets: Mutex<Vec<std::net::UdpSocket>>,
+    pub bound: Arc<crate::listeners::Bound<std::net::UdpSocket>>,
     pub runtime: SharedRuntime,
     pub resolver: Arc<Resolver>,
-}
-
-impl UdpService {
-    /// Bind every `[[udp]]` port now, so that a port in use stops start-up.
-    pub fn bind(routes: &[PortRoute], runtime: SharedRuntime, resolver: Arc<Resolver>) -> Result<Self, String> {
-        let mut sockets = Vec::new();
-        for r in routes {
-            let s = std::net::UdpSocket::bind(r.listen).map_err(|e| format!("udp {}: cannot listen on {}: {e}", r.name, r.listen))?;
-            s.set_nonblocking(true).map_err(|e| e.to_string())?;
-            log::info!("listening on udp://{} (to {})", r.listen, r.target);
-            sockets.push(s);
-        }
-        Ok(Self { sockets: Mutex::new(sockets), runtime, resolver })
-    }
 }
 
 #[async_trait]
 impl BackgroundService for UdpService {
     async fn start(&self, mut shutdown: ShutdownWatch) {
-        let sockets: Vec<_> = std::mem::take(&mut *self.sockets.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        let mut tasks = Vec::new();
-        for s in sockets {
-            match UdpSocket::from_std(s) {
-                Ok(sock) => tasks.push(tokio::spawn(serve(Arc::new(sock), self.runtime.clone(), self.resolver.clone()))),
-                Err(e) => log::error!("udp: {e}"),
+        use crate::listeners::Change;
+        let Some(mut changes) = self.bound.changes() else { return };
+        let mut ports: HashMap<SocketAddr, tokio::task::JoinHandle<()>> = HashMap::new();
+        loop {
+            tokio::select! {
+                change = changes.recv() => match change {
+                    Some(Change::Add(addr, socket)) => match UdpSocket::from_std(socket) {
+                        Ok(sock) => {
+                            ports.insert(addr, tokio::spawn(serve(Arc::new(sock), self.runtime.clone(), self.resolver.clone())));
+                        }
+                        Err(e) => log::error!("udp {addr}: {e}"),
+                    },
+                    // Ends the port's task, and with it its sessions and socket.
+                    Some(Change::Remove(addr)) => {
+                        if let Some(task) = ports.remove(&addr) {
+                            task.abort();
+                        }
+                    }
+                    None => break,
+                },
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
             }
         }
-        let _ = shutdown.changed().await;
-        for t in tasks {
-            t.abort();
+        for (_, task) in ports {
+            task.abort();
         }
     }
 }
@@ -101,6 +106,8 @@ async fn serve(listener: Arc<UdpSocket>, runtime: SharedRuntime, resolver: Arc<R
     };
     let epoch = Instant::now();
     let sessions: Arc<Mutex<HashMap<SocketAddr, Session>>> = Arc::default();
+    // The sessions' reply tasks: ended with this task when the port is removed.
+    let mut tasks = tokio::task::JoinSet::new();
     let mut buf = vec![0u8; MAX_DATAGRAM];
     loop {
         let (n, from) = match listener.recv_from(&mut buf).await {
@@ -156,7 +163,8 @@ async fn serve(listener: Arc<UdpSocket>, runtime: SharedRuntime, resolver: Arc<R
                         let from_client = Arc::new(AtomicU64::new(0));
                         let header_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
                         sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(from, Session { upstream: up.clone(), client, header_sent: header_sent.clone(), last: last.clone(), from_client: from_client.clone() });
-                        tokio::spawn(replies(listener.clone(), up.clone(), from, client, route.clone(), sessions.clone(), last.clone(), from_client.clone(), epoch, runtime.clone()));
+                        while tasks.try_join_next().is_some() {}
+                        tasks.spawn(replies(listener.clone(), up.clone(), from, client, route.clone(), sessions.clone(), last.clone(), from_client.clone(), epoch, runtime.clone()));
                         (up, last, from_client, header_sent)
                     }
                     Err(e) => {

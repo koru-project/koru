@@ -128,7 +128,9 @@ for place in access.jsonl events.jsonl koru.log api-requests.json api-events.jso
     found=$( (strings -a "$work/$place" 2>/dev/null || cat "$work/$place") | grep -o 'SECRET[A-Z]*[0-9]*' | sort -u | tr '\n' ' ')
     if [ -z "$found" ]; then echo "ok    no secret in $place"; else echo "FAIL  secrets in $place: $found"; fail=1; fi
 done
-check "requests were logged at all"      "13" "$(wc -l < "$work/access.jsonl" | tr -d ' ')"
+# (At least: a probe sent while koru starts is served too, once it is up.)
+logged=$(wc -l < "$work/access.jsonl" | tr -d ' ')
+[ "$logged" -ge 13 ] && echo "ok    requests were logged at all ($logged)" || { echo "FAIL  requests were logged at all: $logged"; fail=1; }
 
 # What is written instead.
 check "query: marked as left out"        '"target":"/cal/feed.ics?[redacted]"' "$(cat "$work/access.jsonl")"

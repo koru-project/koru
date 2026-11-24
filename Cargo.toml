@@ -48,6 +48,7 @@ rpassword = "7"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
+socket2 = "0.6"
 time = "0.3"
 toml_edit = "0.23"
 utoipa = "5"

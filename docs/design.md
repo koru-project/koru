@@ -561,6 +561,29 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   would be by the HTTP listener's. `idle_timeout_secs` closes a quiet
   stream (nginx's `proxy_timeout`).
 
+- **Listeners that follow the configuration** (`listeners.rs`). Pingora's
+  listening service binds once, at start; nginx, Caddy and HAProxy all
+  open a new port on reload, and koru should not be the one that needs a
+  restart. Since `stream::Router` already does everything after `accept`
+  itself, koru takes the binding and accepting too and uses Pingora for
+  what follows (its HTTP proxy, through `ServerApp::process_new`), not as
+  the server framework: `TcpService` runs one accept loop per address and
+  a task per connection, as Pingora's service did, with the same socket
+  options (no delay, Pingora's backlog). A change is two steps so that a
+  reload is all or nothing: `Bound::prepare` binds every new address (a
+  port in use, or one koru may not bind, fails here, and what it had bound
+  is closed again), and `commit`, after the new configuration is in
+  force, starts the new accept loops and ends the removed ones. Ending an
+  accept loop closes the listening socket only: connections already
+  accepted run in their own tasks until they end. Which listeners are
+  HTTPS is read from the configuration in force, and the TLS acceptor
+  always exists, so a reload can add the first HTTPS listener. UDP ports
+  use the same `Bound` (`udp.rs`); removing one ends its sessions. Ports
+  below 1024 need `CAP_NET_BIND_SERVICE` for as long as koru runs, not
+  only at start. Only `[admin]` and `threads` still need a restart; a
+  zero-downtime binary upgrade (Pingora's socket handover) is a separate
+  matter and not done. Tested by `scripts/listeners-test.sh`.
+
 - **The PROXY protocol, against HAProxy's specification**
   (proxy-protocol.txt, read November 2026). Receiving, from
   `proxy_protocol_from` only (section 5: "they must only rely on a
@@ -606,8 +629,7 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   `first-datagram`. Version 1 has no UDP form and is refused. coturn reads
   neither. A port
   can be TCP and UDP at once; a TCP port cannot also be an HTTP or admin
-  listener. Listen addresses are bound at start (a reload warns that a
-  change needs a restart); upstreams, lists and limits follow reloads.
+  listener. Ports, upstreams, lists and limits all follow reloads.
   The admin's Sites page edits them. Tested by `scripts/ports-test.sh`.
 
 - **The PROXY protocol from a load balancer** (`server.proxy_protocol_from`):

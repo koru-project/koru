@@ -475,8 +475,8 @@ fn header(version: ProxyProtocol, client: SocketAddr, local: SocketAddr, transpo
 /// Decides, per connection, between pass-through and koru's own handling.
 pub struct Router {
     pub http: Arc<HttpProxy<KoruProxy>>,
-    /// The HTTPS listeners and what does their TLS.
-    pub https: Vec<SocketAddr>,
+    /// What does the TLS of the HTTPS listeners (which ones those are is
+    /// in the configuration in force: `Runtime::is_https`).
     pub acceptor: Option<Acceptor>,
     pub runtime: SharedRuntime,
     pub resolver: Arc<Resolver>,
@@ -529,10 +529,6 @@ fn inet(addr: Option<&pingora::protocols::l4::socket::SocketAddr>) -> Option<Soc
 }
 
 impl Router {
-    fn is_https(&self, local: SocketAddr) -> bool {
-        self.https.iter().any(|l| l.port() == local.port() && (l.ip().is_unspecified() || l.ip() == local.ip()))
-    }
-
     /// The first TLS record on the connection, left in place.
     async fn peek_hello(l4: &mut pingora::protocols::l4::stream::Stream) -> Option<Vec<u8>> {
         use pingora::protocols::Peek;
@@ -644,7 +640,7 @@ impl ServerApp for Router {
         let mut client = digest.as_ref().and_then(|d| inet(d.peer_addr()));
         let rt = self.runtime.load_full();
         let balancer = client.is_some_and(|c| rt.proxy_protocol_from.contains(c.ip()));
-        let https = self.acceptor.is_some() && local.is_some_and(|l| self.is_https(l));
+        let https = self.acceptor.is_some() && local.is_some_and(|l| rt.is_https(l));
         // A [[tcp]] port: forwarded whole, never HTTP.
         let tcp = local.and_then(|l| rt.tcp.iter().find(|t| t.listens_on(l)).cloned());
         if !balancer && !https && tcp.is_none() {

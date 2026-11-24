@@ -11,6 +11,7 @@ pub mod files;
 pub mod forward;
 pub mod geo;
 pub mod health;
+pub mod listeners;
 pub mod mtls;
 pub mod ondemand;
 pub mod policy;
@@ -127,7 +128,9 @@ struct Reloader {
     path: PathBuf,
     runtime: SharedRuntime,
     telemetry: Arc<Telemetry>,
-    listeners: Vec<String>,
+    /// What koru listens on: changed with the configuration.
+    tcp: Arc<listeners::Bound<std::net::TcpListener>>,
+    udp: Arc<listeners::Bound<std::net::UdpSocket>>,
     admin: Option<config::AdminSettings>,
     certs: Option<Arc<SniResolver>>,
     on_demand: Option<Arc<ondemand::OnDemand>>,
@@ -150,15 +153,18 @@ impl Reloader {
             .map_err(|e| format!("cannot read {}: {e}", self.path.display()))
             .and_then(|text| Config::parse(&text).map(|c| (c, text)).map_err(|e| describe(&e)))
             .and_then(|(config, text)| {
-                let listeners = listener_list(&config);
-                if listeners != self.listeners {
-                    warnings.push("listener addresses changed; they take effect on restart".to_string());
-                }
+                // New addresses are bound here, before anything changes: a
+                // port in use refuses the whole reload.
+                let tcp = self.tcp.prepare(&tcp_addresses(&config)?)?;
+                let udp = self.udp.prepare(&udp_addresses(&config))?;
                 if config.admin != self.admin {
                     warnings.push("[admin] settings changed; they take effect on restart".to_string());
                 }
                 let certs = if self.certs.is_some() { Some(CertTable::load(&config.tls)?) } else { None };
-                let on_demand_only = config.sites.iter().any(|s| s.on_demand_tls);
+                // An empty table is right when nothing asks for a certificate
+                // (or only on-demand sites do); it is a sign of trouble only
+                // when certificates are expected and none could be loaded.
+                let on_demand_only = config.sites.iter().any(|s| s.on_demand_tls) || config.tls.is_empty();
                 match (config.acme.as_ref().and_then(|a| a.on_demand.clone()), &self.on_demand) {
                     (Some(settings), Some(od)) => od.set_settings(settings),
                     (Some(_), None) => warnings.push("[server.acme.on_demand] was added; it takes effect on restart".to_string()),
@@ -167,10 +173,10 @@ impl Reloader {
                 let client_cas = (config.client_cas.clone(), config.client_cert_required);
                 let sites = config.sites.len();
                 let tls_sites = config.tls.clone();
-                Ok((Runtime::new(config, self.telemetry.clone())?, certs, sites, tls_sites, text, client_cas, on_demand_only))
+                Ok((Runtime::new(config, self.telemetry.clone())?, certs, sites, tls_sites, text, client_cas, on_demand_only, tcp, udp))
             });
         let status = match prepared {
-            Ok((runtime, certs, sites, tls_sites, text, client_cas, on_demand_only)) => {
+            Ok((runtime, certs, sites, tls_sites, text, client_cas, on_demand_only, tcp, udp)) => {
                 // Sites check certificates per request against their own
                 // authority, so the listener may change first.
                 if let Err(e) = self.client_certs.set(&client_cas.0, client_cas.1) {
@@ -185,6 +191,10 @@ impl Reloader {
                 self.tls_sites.store(Arc::new(tls_sites));
                 self.acme_wake.notify_one();
                 self.runtime.store(Arc::new(runtime));
+                // The configuration first, so a new listener's first
+                // connection already finds its site or port.
+                self.tcp.commit(tcp);
+                self.udp.commit(udp);
                 self.applied.store(Arc::new(Applied { text, at: epoch_secs() }));
                 for w in &warnings {
                     log::warn!("reload: {w}");
@@ -238,10 +248,19 @@ impl BackgroundService for Reloader {
     }
 }
 
-/// Every address koru listens on, as text: a change needs a restart.
-fn listener_list(config: &Config) -> Vec<String> {
-    let ports = config.tcp.iter().map(|t| format!("tcp {}", t.listen)).chain(config.udp.iter().map(|u| format!("udp {}", u.listen)));
-    config.listen_http.iter().chain(&config.listen_https).cloned().chain(ports).collect()
+/// The TCP addresses a configuration listens on: HTTP, HTTPS and `[[tcp]]`.
+fn tcp_addresses(config: &Config) -> Result<Vec<std::net::SocketAddr>, String> {
+    let mut out = Vec::new();
+    for l in config.listen_http.iter().chain(&config.listen_https) {
+        out.push(l.parse().map_err(|_| format!("listener {l:?} is not an ip:port address"))?);
+    }
+    out.extend(config.tcp.iter().map(|t| t.listen));
+    Ok(out)
+}
+
+/// The `[[udp]]` addresses a configuration listens on.
+fn udp_addresses(config: &Config) -> Vec<std::net::SocketAddr> {
+    config.udp.iter().map(|u| u.listen).collect()
 }
 
 /// Start the proxy and serve until the process is signalled. Never returns.
@@ -251,9 +270,9 @@ fn listener_list(config: &Config) -> Vec<String> {
 pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extension>) -> Result<std::convert::Infallible, String> {
     // Load certificates before anything is bound, so a bad file is an
     // ordinary start-up error.
-    // Also without HTTPS listeners when ACME has certificates to keep (the
-    // admin interface's): the ACME manager works through the resolver.
-    let certs = if config.listen_https.is_empty() && !config.tls.iter().any(|t| t.acme) { None } else { Some(Arc::new(SniResolver::new(CertTable::load(&config.tls)?))) };
+    // Always, even with no HTTPS listener yet: a reload may add one, and
+    // the ACME manager works through the resolver.
+    let certs = Some(Arc::new(SniResolver::new(CertTable::load(&config.tls)?)));
     let text = match &config_path {
         Some(p) => std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?,
         None => String::new(),
@@ -271,8 +290,13 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     server.bootstrap();
 
     let listen_http = config.listen_http.clone();
-    let listeners = listener_list(&config);
-    let udp_routes = config.udp.clone();
+    // Bound before anything else starts, so a port in use is an ordinary
+    // start-up error.
+    let tcp_bound = listeners::Bound::<std::net::TcpListener>::new();
+    tcp_bound.commit(tcp_bound.prepare(&tcp_addresses(&config)?)?);
+    let udp_bound = listeners::Bound::<std::net::UdpSocket>::new();
+    udp_bound.commit(udp_bound.prepare(&udp_addresses(&config))?);
+    let threads = config.threads;
     let listen_https = config.listen_https.clone();
     let admin = config.admin.clone();
     let client_cas = (config.client_cas.clone(), config.client_cert_required);
@@ -291,7 +315,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     let client_certs = Arc::new(mtls::ListenerVerifier::default());
     client_certs.set(&client_cas.0, client_cas.1)?;
     let acceptor = match &certs {
-        Some(resolver) if !listen_https.is_empty() => {
+        Some(resolver) => {
             // The callback keeps each client's certificate for the per-site check.
             let mut settings = pingora::listeners::tls::TlsSettings::with_callbacks(Box::new(mtls::KeepPeerCert)).map_err(|e| e.to_string())?;
             settings.set_cert_resolver(resolver.clone());
@@ -301,7 +325,6 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
         }
         _ => None,
     };
-    let https = listen_https.iter().filter_map(|a| a.parse().ok()).collect();
     let http = Arc::new(client::Client::new(resolver.clone()));
     // On-demand TLS: certificates for names as they are asked for.
     let alpn = Arc::new(acme::AlpnChallenges::default());
@@ -336,7 +359,6 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     };
     let router = stream::Router {
         http: Arc::new(pingora::proxy::http_proxy(&server.configuration, proxy)),
-        https,
         acceptor,
         runtime: runtime.clone(),
         resolver: resolver.clone(),
@@ -345,20 +367,12 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
         alpn,
         stream_tls: certs.clone().map(stream::stream_acceptor),
     };
-    let mut service = pingora::services::listening::Service::new("koru".to_string(), router);
-    for addr in &listen_http {
-        log::info!("listening on http://{addr}");
-        service.add_tcp(addr);
-    }
-    for addr in &listen_https {
-        log::info!("listening on https://{addr}");
-        service.add_tcp(addr);
-    }
-    for t in &runtime.load().tcp {
-        log::info!("listening on tcp://{} (to {})", t.listen, t.target);
-        service.add_tcp(&t.listen.to_string());
-    }
-    server.add_service(service);
+    // koru accepts connections itself (see `listeners`): Pingora's own
+    // listening service binds once, at start, and a reload could not add
+    // or remove a port.
+    let mut accepting = background_service("koru", listeners::TcpService { bound: tcp_bound.clone(), app: Arc::new(router) });
+    accepting.threads = Some(threads);
+    server.add_service(accepting);
 
     let applied = Arc::new(ArcSwap::from_pointee(Applied { text, at: epoch_secs() }));
     let last_reload = Arc::new(Mutex::new(None));
@@ -366,14 +380,14 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     if let Some(path) = &config_path {
         let (tx, rx) = mpsc::channel(4);
         reload_tx = Some(tx);
-        let listeners = listeners.clone();
         server.add_service(background_service(
             "config reload",
             Reloader {
                 path: path.clone(),
                 runtime: runtime.clone(),
                 telemetry: telemetry.clone(),
-                listeners,
+                tcp: tcp_bound.clone(),
+                udp: udp_bound.clone(),
                 admin,
                 certs: certs.clone(),
                 on_demand: on_demand.clone(),
@@ -394,9 +408,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
         let dns = settings.dns.clone().map(|dns| dns01::Cloudflare::new(dns, http.clone()));
         server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake, dns, http: http.clone() }));
     }
-    if !udp_routes.is_empty() {
-        server.add_service(background_service("udp", udp::UdpService::bind(&udp_routes, runtime.clone(), resolver.clone())?));
-    }
+    server.add_service(background_service("udp", udp::UdpService { bound: udp_bound, runtime: runtime.clone(), resolver: resolver.clone() }));
     server.add_service(background_service("health checks", upstream::Checker { runtime: runtime.clone(), resolver: resolver.clone() }));
     if !upstream_names.is_empty() {
         server.add_service(background_service("dns warm-up", WarmUp { resolver, names: upstream_names }));

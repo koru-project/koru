@@ -50,7 +50,8 @@ or only logs them while you find out what your traffic looks like.
   X-Forwarded-For from proxies you trust, gives the real client address.
 - Bodies that stream through uninspected where you say so, and logs that
   leave out query strings and path ids where they carry secrets.
-- Reload without dropping connections.
+- Reload without dropping connections; listeners included: ports are
+  opened and closed by a reload, with no restart.
 
 **Admin interface** (optional; leave it out with the lite build)
 
@@ -325,6 +326,7 @@ scripts/privacy-test.sh          # log privacy, uninspected uploads
 scripts/stream-test.sh           # TCP pass-through by server name
 scripts/proxyproto-test.sh       # the PROXY protocol from a load balancer
 scripts/ports-test.sh            # TCP and UDP ports
+scripts/listeners-test.sh        # ports added, removed and moved by a reload
 scripts/geo-test.sh              # countries, request log
 scripts/admin-test.sh            # admin API
 scripts/oidc-test.sh             # OIDC sign-in

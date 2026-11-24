@@ -198,8 +198,8 @@ check "udp: the upstream follows a reload"  "two:z"                       "$(c u
 # A port in use stops start-up.
 python3 -I -c "import socket,time; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(('127.0.0.1',18721)); time.sleep(5)" & holder=$!
 sleep 0.3
-sed 's/18711/18721/' "$work/koru.toml" | sed 's/18701/18731/; s/18702/18732/' > "$work/busy.toml"
-check "udp: a port in use stops start-up"   "cannot listen on 127.0.0.1:18721" "$(timeout 5 "$koru" run -c "$work/busy.toml" 2>&1)"
+sed 's/18711/18721/; s/18712/18722/; s/18713/18723/; s/18701/18731/; s/18702/18732/' "$work/koru.toml" > "$work/busy.toml"
+check "udp: a port in use stops start-up"   "cannot listen on udp 127.0.0.1:18721" "$(timeout 5 "$koru" run -c "$work/busy.toml" 2>&1)"
 kill $holder 2>/dev/null
 
 [ $fail = 0 ] && echo "all passed" || { echo "--- koru log"; tail -15 "$work/koru.log"; }

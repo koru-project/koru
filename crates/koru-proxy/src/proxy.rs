@@ -32,6 +32,8 @@ pub struct Runtime {
     pub proxy_protocol_from: IpSet,
     /// Whether any site has `tls = "on-demand"`.
     pub on_demand_sites: bool,
+    /// The HTTPS listeners: connections arriving on these are TLS.
+    pub https: Vec<std::net::SocketAddr>,
     pub engine: Engine,
     pub events: EventSink,
     /// The path that answers "koru is up".
@@ -60,7 +62,8 @@ impl Runtime {
         let access = config.access_log.as_deref().map(EventSink::open).transpose()?;
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
         let on_demand_sites = config.sites.iter().any(|s| s.on_demand_tls);
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, engine: Engine::new(), events, health_path: config.health_path, access, geoip: config.geoip, streams: config.streams, tcp: config.tcp, udp: config.udp, telemetry, counters })
+        let https = config.listen_https.iter().filter_map(|l| l.parse().ok()).collect();
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, https, engine: Engine::new(), events, health_path: config.health_path, access, geoip: config.geoip, streams: config.streams, tcp: config.tcp, udp: config.udp, telemetry, counters })
     }
 
     /// The country of an address, when a GeoIP database is configured.
@@ -69,6 +72,11 @@ impl Runtime {
     }
 
     /// Note a passed-through connection in the access log.
+    /// Whether a connection that arrived on `local` is on an HTTPS listener.
+    pub fn is_https(&self, local: std::net::SocketAddr) -> bool {
+        self.https.iter().any(|l| l.port() == local.port() && (l.ip().is_unspecified() || l.ip() == local.ip()))
+    }
+
     pub fn log_stream(&self, record: serde_json::Value) {
         if let Some(log) = &self.access {
             log.write(record);

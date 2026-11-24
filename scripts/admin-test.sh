@@ -86,11 +86,13 @@ check  "… and not written"               '0' "$(grep -c turn.test "$work/koru.
 version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 added=$(post POST /config/tcp "{\"version\":\"$version\",\"entry\":{\"name\":\"smtp\",\"listen\":\"127.0.0.1:18125\",\"upstream\":\"127.0.0.1:2525\"}}")
 check  "tcp port added"                  '"changed":true' "$added"
-check  "… needs a restart, says so"      'take effect on restart' "$added"
+check  "… with nothing to warn about"    '"warnings":[]' "$added"
 check  "… written as [[tcp]]"            'listen = "127.0.0.1:18125"' "$(cat "$work/koru.toml")"
+check  "… and open at once, no restart"  'open' "$(python3 -I -c "import socket; socket.create_connection(('127.0.0.1', 18125), timeout=2); print('open')" 2>&1)"
 version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 check  "tcp port removed"                '"changed":true' "$(post DELETE "/config/tcp/0?version=$version")"
 check  "… gone from the file"            '0' "$(grep -c 18125 "$work/koru.toml")"
+check  "… and closed at once"            'refused' "$(python3 -I -c "import socket; socket.create_connection(('127.0.0.1', 18125), timeout=2); print('open')" 2>&1 | tr 'A-Z' 'a-z')"
 check  "an unknown list"                 'no such list' "$(post POST /config/ftp '{"version":"x","entry":{}}')"
 version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 check  "server settings saved"           '"changed":true' "$(post PUT /config/server "{\"version\":\"$version\",\"server\":{\"block_contact\":\"ops@example.com\",\"health_path\":\"/healthz\"}}")"

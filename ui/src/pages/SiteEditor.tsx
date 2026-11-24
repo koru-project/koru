@@ -3,7 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ArrowDown, ArrowUp, Plus, Trash2, UserRound } from 'lucide-react'
-import { ApiError, api, type BalancePolicy, type BasicAuth, type Challenge, type ChallengeMode, type Condition, type Exclusion, type Headers, type HealthCheck, type Route, type Rule, type SiteConfig, type Test } from '../api'
+import { ApiError, api, type BalancePolicy, type BasicAuth, type Challenge, type ChallengeMode, type Condition, type Exclusion, type Route, type Rule, type SiteConfig, type Test } from '../api'
+import { KINDS, type Kind, challengeOf, forKind, kindOf, policyOf, retryCauses, retryText, tidy } from './siteModel'
 import { Dialog, Field, HeadersInput, LinesInput, Notice, clean, errorText } from '../components/ui'
 
 const TESTS: Test[] = ['contains', 'equals', 'prefix', 'suffix', 'regex', 'exists']
@@ -43,100 +44,7 @@ function testOf(c: Condition): Test {
 
 const REDIRECT_STATUSES = [301, 302, 303, 307, 308]
 
-/** What a site does with a request: the three are alternatives. */
-export type Kind = 'proxy' | 'files' | 'redirect'
-const KINDS: Kind[] = ['proxy', 'files', 'redirect']
 type Tab = 'general' | 'inspection' | 'access' | 'https' | 'forwarding' | 'routes'
-
-export function kindOf(site: SiteConfig): Kind {
-  return site.redirect ? 'redirect' : site.root ? 'files' : 'proxy'
-}
-
-/** Drop what belongs to the kinds the site is not, so a field filled in
- *  before changing one's mind does not end up in the file. */
-export function forKind(site: SiteConfig, kind: Kind): SiteConfig {
-  const out = { ...site }
-  if (kind !== 'proxy') {
-    for (const k of ['upstreams', 'balance', 'retry', 'health_check', 'upstream_tls_verify', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'request_headers'] as const) delete out[k]
-  }
-  if (kind !== 'files') {
-    for (const k of ['root', 'index', 'fallback', 'browse', 'precompressed', 'substitute'] as const) delete out[k]
-  }
-  if (kind !== 'redirect') {
-    delete out.redirect
-    delete out.redirect_status
-  } else {
-    delete out.route
-  }
-  return out
-}
-
-/** A site's challenge as a table, whichever way the file writes it. */
-export function challengeOf(site: Pick<SiteConfig, 'challenge'>): Challenge {
-  return typeof site.challenge === 'string' ? { mode: site.challenge } : (site.challenge ?? {})
-}
-
-/** As the file should have it: nothing when off with nothing else set, the
- *  mode alone when that is all there is, else the table. */
-export function tidyChallenge(c: Challenge): SiteConfig['challenge'] {
-  const out = Object.fromEntries(Object.entries(c).filter(([, v]) => v !== undefined && v !== '' && !(typeof v === 'number' && Number.isNaN(v)))) as Challenge
-  if ((out.mode ?? 'off') === 'off') delete out.mode
-  if (out.kind === 'pow') delete out.kind
-  const keys = Object.keys(out)
-  if (keys.length === 0) return undefined
-  if (keys.length === 1 && out.mode) return out.mode
-  return out
-}
-
-function tidyHeaders(headers: Headers | undefined): Headers | undefined {
-  const entries = Object.entries(headers ?? {})
-    .map(([name, value]) => [name.trim(), value.trim()])
-    .filter(([name]) => name)
-  return entries.length ? Object.fromEntries(entries) : undefined
-}
-
-function tidyAuth(auth: BasicAuth | undefined): BasicAuth | undefined {
-  if (!auth || Object.keys(auth.users ?? {}).length === 0) return undefined
-  const realm = auth.realm?.trim()
-  return realm ? { realm, users: auth.users } : { users: auth.users }
-}
-
-function tidyRoute(r: Route): Route {
-  // One or the other: a path, or a regular expression in its place.
-  const regex = r.path_regex?.trim()
-  const route = (regex ? { path_regex: regex } : { path: (r.path ?? '').trim() }) as Route
-  if (clean(r.upstreams).length) route.upstreams = clean(r.upstreams)
-  if (r.root?.trim()) {
-    route.root = r.root.trim()
-    if (clean(r.index).length) route.index = clean(r.index)
-    if (r.fallback?.trim()) route.fallback = r.fallback.trim()
-    if (r.browse) route.browse = true
-    if (r.precompressed) route.precompressed = true
-    const substitute = tidyHeaders(r.substitute)
-    if (substitute) route.substitute = substitute
-  }
-  const auth = tidyAuth(r.basic_auth)
-  if (auth) route.basic_auth = auth
-  if (r.forward_auth !== undefined) route.forward_auth = r.forward_auth
-  if (r.upstream_tls_verify !== undefined) route.upstream_tls_verify = r.upstream_tls_verify
-  if (r.mode) route.mode = r.mode
-  if (r.challenge) route.challenge = r.challenge
-  // Settings the editor has no fields for yet are kept as they are.
-  for (const k of ['inspect_body', 'compress', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit', 'balance', 'retry'] as const) {
-    if (r[k] !== undefined) Object.assign(route, { [k]: r[k] })
-  }
-  if (r.strip_prefix?.trim()) route.strip_prefix = r.strip_prefix.trim()
-  if (r.rewrite?.trim()) route.rewrite = r.rewrite.trim()
-  if (r.redirect?.trim()) {
-    route.redirect = r.redirect.trim()
-    if (r.redirect_status !== undefined) route.redirect_status = r.redirect_status
-  }
-  const request = tidyHeaders(r.request_headers)
-  if (request) route.request_headers = request
-  const response = tidyHeaders(r.response_headers)
-  if (response) route.response_headers = response
-  return route
-}
 
 /** Who may sign in: a list of users, and a form that adds one. */
 function AuthEditor({ id, value, onChange }: { id: string; value: BasicAuth | undefined; onChange: (v: BasicAuth | undefined) => void }) {
@@ -206,108 +114,6 @@ function AuthEditor({ id, value, onChange }: { id: string; value: BasicAuth | un
 function RetryCauses({ id, value, onChange }: { id: string; value: (number | string)[]; onChange: (on: (number | string)[]) => void }) {
   const [text, setText] = useState(retryText(value))
   return <input id={id} type="text" className="mono" placeholder="502, 503, 504, timeout" value={text} onChange={(e) => { setText(e.target.value); onChange(retryCauses(e.target.value)) }} />
-}
-
-/** A site's balancing policy, whichever way the file writes it. */
-export function policyOf(site: Pick<SiteConfig, 'balance'>): BalancePolicy {
-  return (typeof site.balance === 'string' ? site.balance : site.balance?.policy) ?? 'round_robin'
-}
-
-/** What `retry.on` says, as the text of one field, and back. */
-export function retryText(on: (number | string)[] | undefined): string {
-  return (on ?? []).join(', ')
-}
-export function retryCauses(text: string): (number | string)[] {
-  return text
-    .split(/[\s,]+/)
-    .filter(Boolean)
-    .map((w) => (/^\d+$/.test(w) ? Number(w) : w.toLowerCase()))
-}
-
-/** Remove empty values so the file only gets the keys that mean something. */
-export function tidy(site: SiteConfig): SiteConfig {
-  const out: SiteConfig = { ...site, hosts: clean(site.hosts), upstreams: clean(site.upstreams) }
-  if (!out.upstreams?.length) delete out.upstreams
-  if (typeof out.root === 'string') out.root = out.root.trim()
-  if (typeof out.fallback === 'string') out.fallback = out.fallback.trim()
-  if (clean(out.index).length && out.root) out.index = clean(out.index)
-  else delete out.index
-  if (!out.root) delete out.fallback
-  if (!out.compress) delete out.compress
-  // One upstream has no one to share with, and no other to retry on.
-  if ((out.upstreams?.length ?? 0) < 2 || policyOf(out) === 'round_robin') delete out.balance
-  if ((out.upstreams?.length ?? 0) < 2 || !out.retry?.on.length) delete out.retry
-  else if (!out.retry.non_idempotent) delete out.retry.non_idempotent
-  if (!out.ban?.after) delete out.ban
-  const challenge = tidyChallenge(challengeOf(out))
-  if (challenge) out.challenge = challenge
-  else delete out.challenge
-  if (!out.root || !out.browse) delete out.browse
-  if (!out.root || !out.precompressed) delete out.precompressed
-  const substitute = out.root ? tidyHeaders(out.substitute) : undefined
-  if (substitute) out.substitute = substitute
-  else delete out.substitute
-  const pages = Object.entries(tidyHeaders(out.error_pages) ?? {}).filter(([, file]) => file)
-  if (pages.length) out.error_pages = Object.fromEntries(pages)
-  else delete out.error_pages
-  const auth = tidyAuth(out.basic_auth)
-  if (auth) out.basic_auth = auth
-  else delete out.basic_auth
-  if (out.forward_auth?.url.trim()) {
-    const gate = { ...out.forward_auth, url: out.forward_auth.url.trim() }
-    if (clean(gate.copy_headers).length) gate.copy_headers = clean(gate.copy_headers)
-    else delete gate.copy_headers
-    if (gate.timeout_secs === undefined) delete gate.timeout_secs
-    out.forward_auth = gate
-  } else delete out.forward_auth
-  if (out.upstream_tls_verify !== false) delete out.upstream_tls_verify
-  if (typeof out.redirect === 'string') out.redirect = out.redirect.trim()
-  if (!out.redirect) delete out.redirect_status
-  if (typeof out.max_body_size === 'string') {
-    const size = out.max_body_size.trim()
-    out.max_body_size = /^\d+$/.test(size) ? Number(size) : size
-  }
-  for (const k of ['request_headers', 'response_headers'] as const) {
-    const headers = tidyHeaders(out[k])
-    if (headers) out[k] = headers
-    else delete out[k]
-  }
-  if (out.health_check) {
-    const from = out.health_check
-    const check: HealthCheck = { path: from.path.trim() }
-    for (const k of ['interval_secs', 'timeout_secs', 'unhealthy_after', 'healthy_after'] as const) if (from[k] !== undefined) check[k] = from[k]
-    if (check.path) out.health_check = check
-    else delete out.health_check
-  }
-  if (site.route?.length) out.route = site.route.map(tidyRoute)
-  else delete out.route
-  for (const k of ['allowed_methods', 'ip_deny', 'ip_allow', 'ip_trust', 'country_deny', 'country_allow', 'client_crl'] as const) {
-    const v = clean(out[k])
-    if (v.length) out[k] = k === 'allowed_methods' || k.startsWith('country') ? v.map((m) => m.toUpperCase()) : v
-    else delete out[k]
-  }
-  for (const [k, v] of Object.entries(out)) if (v === undefined || v === '') delete out[k]
-  out.rule = (site.rule ?? []).map((r) => {
-    const rule: Rule = { name: r.name.trim(), action: r.action }
-    if (r.action === 'block' && r.status !== undefined) rule.status = r.status
-    if (r.path?.trim()) rule.path = r.path.trim()
-    const methods = clean(r.methods).map((m) => m.toUpperCase())
-    if (methods.length) rule.methods = methods
-    if (clean(r.ip).length) rule.ip = clean(r.ip)
-    if (clean(r.not_ip).length) rule.not_ip = clean(r.not_ip)
-    if (clean(r.country).length) rule.country = clean(r.country).map((c) => c.toUpperCase())
-    if (clean(r.not_country).length) rule.not_country = clean(r.not_country).map((c) => c.toUpperCase())
-    if (r.when?.length) rule.when = r.when
-    return rule
-  })
-  out.exclude = (site.exclude ?? []).map((e) => {
-    const ex: Exclusion = {}
-    if (e.path?.trim()) ex.path = e.path.trim()
-    if (clean(e.detectors).length) ex.detectors = clean(e.detectors)
-    if (clean(e.locations).length) ex.locations = clean(e.locations)
-    return ex
-  })
-  return out
 }
 
 export default function SiteEditor() {

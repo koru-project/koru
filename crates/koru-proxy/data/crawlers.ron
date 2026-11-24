@@ -1,0 +1,16 @@
+// Search-engine crawlers that are let past the browser challenge, where a
+// site allows it (`allow_crawlers`).
+//
+// `name`: what the crawler calls itself in User-Agent, in lower case.
+// `domains`: where its addresses resolve to, as the engine documents for
+// verifying its crawler. The name alone proves nothing: koru looks the
+// client's address up, and the name it gets back must be in one of these
+// domains and resolve to the same address again.
+[
+    (name: "googlebot", domains: ["googlebot.com", "google.com"]),
+    (name: "bingbot", domains: ["search.msn.com"]),
+    (name: "applebot", domains: ["applebot.apple.com"]),
+    (name: "yandex", domains: ["yandex.ru", "yandex.net", "yandex.com"]),
+    (name: "baiduspider", domains: ["baidu.com", "baidu.jp"]),
+    (name: "slurp", domains: ["crawl.yahoo.net"]),
+]

@@ -26,7 +26,7 @@ pub fn to_json(text: &str) -> Result<Value> {
 pub fn validate(text: &str) -> Result<Config> {
     let config = Config::parse(text).map_err(|e| koru_proxy::describe(&e))?;
     if !config.listen_https.is_empty() {
-        koru_proxy::tls::CertTable::load(&config.tls)?;
+        koru_proxy::certs::tls::CertTable::load(&config.tls)?;
     }
     Ok(config)
 }
@@ -496,7 +496,7 @@ upstreams = ["http://127.0.0.1:4000"]
         let again = to_json(&out).unwrap()["site"][1].clone();
         assert_eq!(replace_site(&out, 1, &again).unwrap(), out);
         // Files, pages and passwords.
-        let hash = koru_proxy::auth::hash_password("x").unwrap();
+        let hash = koru_proxy::access::auth::hash_password("x").unwrap();
         let page = std::env::temp_dir().join(format!("koru-edit-page-{}.html", std::process::id()));
         std::fs::write(&page, "gone").unwrap();
         let mut files = to_json(FILE).unwrap()["site"][1].clone();

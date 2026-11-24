@@ -22,9 +22,56 @@ rule-language interpreter.
 | Crate | Role |
 |---|---|
 | `koru-engine` | Parsing, decoding, detectors, rules, scoring. No I/O. |
-| `koru-proxy` | Pingora `ProxyHttp` implementation, config, TLS, logging. |
+| `koru-proxy` | Pingora `ProxyHttp` implementation, config, TLS, logging. Laid out by area; see below. |
 | `koru-cli` | The `koru` binary: `run`, `check` (validate config), `admin user …` (admin accounts), `inspect` (run the engine on a raw HTTP request file), `bench` (replay a corpus in-process). |
 | `koru-admin` | Admin API (Axum, OpenAPI via utoipa) and the embedded web interface, in the koru process. SQLite for users, sessions, events, configuration history and the audit trail. |
+
+### Inside `koru-proxy`
+
+One directory per area, so that a change has one obvious place:
+
+| Directory | What is in it |
+|---|---|
+| `config/` | `koru.toml` into what the rest runs on. One file per part of the file, each with the part as written (`Raw…`), as run, and the checks between: `server.rs`, `acme.rs`, `admin.rs`, `site.rs`. `mod.rs` puts them together and checks what holds between parts. |
+| `net/` | Connections, before there is a request: `listeners.rs` (ports that follow the configuration, connection limits), `stream.rs` (TLS, pass-through by server name, slow-connection timeouts, TCP ports), `udp.rs`, `proxyproto.rs`, `upgrade.rs`, `health.rs`. |
+| `certs/` | Certificates: `tls.rs` (files, choosing one per connection), `acme.rs`, `ondemand.rs`, `export.rs`, and `dns01/` (a `Backend` trait with one module per kind of DNS provider). |
+| `web/` | Requests and answers: `proxy/` (below), `route.rs`, `files.rs`, `blockpage.rs`. |
+| `access/` | Who may come in: `policy.rs` (address lists, rate limits, exclusions), `ban.rs`, `challenge.rs`, `auth.rs`, `forward.rs`, `rules.rs`, `geo.rs`, `mtls.rs`. |
+| `upstreams/` | Where requests go: `pool.rs`, `balance.rs`, `retry.rs`, `resolve.rs`, `client.rs`. |
+| `observe/` | `events.rs` (event and access logs), `telemetry.rs` (counters, metrics). |
+| `data.rs` and `data/` | Built-in lists as RON files: DNS providers (`data/dns/`), crawlers, content types. `data.rs` names every file; a test checks that each reads and that none is unnamed. |
+| `server.rs` | Starting all of it, and reloading. |
+
+`web/proxy/mod.rs` holds what a request carries (`Ctx`), the running
+configuration (`Runtime`) and the hooks Pingora calls, each a few lines
+that say which module does the work: `admit.rs` (every check before a
+request is forwarded, in order), `inspect.rs` (the engine's verdict),
+`gate.rs` (the browser challenge), `forward.rs` (choosing an upstream,
+retries), `serve.rs` (files), `answer.rs` (koru's own answers),
+`event.rs` (what is logged), `request.rs` (reading a request).
+
+Where a change goes:
+
+- **A setting for sites**: its field and checks in `config/site.rs`
+  (and `web/route.rs` if routes may override it); what it does in the
+  module of its area; a line in `koru.example.toml`; the site editor
+  (`ui/src/pages/SiteEditor.tsx`) and `SITE_ORDER` in
+  `koru-admin/src/configedit.rs` if it should be editable in the browser.
+- **A check on requests**: a module in `access/`, called from
+  `web/proxy/admit.rs` at the place its cost and its trust belong (cheap
+  and content-free first).
+- **A DNS provider**: a file in `data/dns/` when it is three calls with a
+  token; otherwise a module in `certs/dns01/` implementing `Backend`.
+  Either way a stand-in in `scripts/dns-providers-test.sh`.
+- **A balancing policy**: a variant in `upstreams/balance.rs` and its arm
+  in `choose`.
+- **A list of names** (crawlers, file types): the RON file in `data/`.
+- **A detector**: a module in `koru-engine/src/detect/`; word lists go in
+  `koru-engine/data/`.
+
+Every feature has an end-to-end script in `scripts/` that starts koru and
+throwaway upstreams; a change is done when its script and `cargo test`
+pass.
 
 `ui/` is the web interface: React 18, strict TypeScript, Vite, pnpm, English
 and Turkish, following kutup's frontend conventions. `pnpm build` (in `ui/`)
@@ -535,7 +582,7 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
     streams beyond Pingora's and the h2 library's own. Tested by
     `scripts/limits-test.sh`.
 
-- **The browser challenge** (`challenge.rs`): `challenge = "off" |
+- **The browser challenge** (`access/challenge.rs`): `challenge = "off" |
   "suspicious" | "always"` on a site, or a table; a route may set its own
   mode. Off unless set.
   - *The exchange.* A client without a valid pass that asks for a page
@@ -704,7 +751,7 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   grpcurl: unary, both one-way streams, a two-way stream, an error status
   in trailers.
 
-- **Listeners that follow the configuration** (`listeners.rs`). Pingora's
+- **Listeners that follow the configuration** (`net/listeners.rs`). Pingora's
   listening service binds once, at start; nginx, Caddy and HAProxy all
   open a new port on reload, and koru should not be the one that needs a
   restart. Since `stream::Router` already does everything after `accept`
@@ -839,8 +886,8 @@ Caching and HTTP/3 are out of scope for now.
 
 ### Several upstreams: sharing, retries, sticky sessions
 
-Three small modules, each with one job, so that `proxy.rs` only asks
-them questions:
+Three small modules in `upstreams/`, each with one job, so that the
+request handler only asks them questions:
 
 - `balance.rs` chooses among the upstreams it is offered and knows
   nothing of health: `round_robin` (default), `least_connections` (a
@@ -851,7 +898,7 @@ them questions:
   `client_ip` is rendezvous hashing: the upstream with the highest
   hash(client, upstream) wins, so when one goes only its own clients
   move, and they come back when it does. A /64 is one IPv6 client.
-- `upstream.rs` (`Pool`) knows which upstreams are up and which were
+- `pool.rs` (`Pool`) knows which upstreams are up and which were
   tried for this request, and offers the rest. When none of the rest is
   up it offers them anyway: a slow answer beats none.
 - `retry.rs` says when a request an upstream failed goes to another.
@@ -880,7 +927,7 @@ Tested by `scripts/balance-test.sh`.
 
 ### Temporary bans
 
-`ban.rs`: `[site.ban]` counts a client's refusals (firewall and rule
+`access/ban.rs`: `[site.ban]` counts a client's refusals (firewall and rule
 blocks, rate-limit refusals, wrong passwords; `count` picks) and, at
 `after` within `within_secs`, refuses everything from it for `for_secs`
 with 403 and `Retry-After`, before anything else is looked at. This is
@@ -893,15 +940,15 @@ addresses are never counted. A /64 is one IPv6 client.
 
 ### DNS-01 providers
 
-`dns01/` holds a `Backend` trait (publish a value, remove that value)
+`certs/dns01/` holds a `Backend` trait (publish a value, remove that value)
 and three kinds of provider behind it:
 
-- **Described in a file** (`dns01/providers/*.ron`, read by `rest.rs`):
+- **Described in a file** (`data/dns/*.ron`, read by `rest.rs`):
   Cloudflare, DigitalOcean, Hetzner, GoDaddy, Gandi, Linode, Vultr. Their
   APIs are the same three calls with a token (find the zone, create a
   record, delete it) and differ only in addresses, field names and where
   the new record's id is. A file says those; adding a provider of this
-  kind is adding a file and its name to the list in `rest.rs`. A unit
+  kind is adding a file and its name to the list in `data.rs`. A unit
   test reads every file and checks that it removes a record by id or by
   value, never by name alone.
 - **In a module of their own**, because they sign requests or keep all
@@ -957,7 +1004,17 @@ readable by a group it was not meant for; the account key stays 0600);
 `hook` runs a command after each issue or renewal, without a shell, with
 the event, names and file paths in its environment; `notify` posts the same
 as JSON. Both run in the background and their failures are only logged.
-They cover configured certificates, not on-demand ones. And for a service
+`[[server.acme.certificate]] export = { dir, owner, mode }`
+(`certs/export.rs`) keeps a copy as `fullchain.pem` and `privkey.pem` in a
+directory of its own, for services that expect certbot's names or cannot
+read the store: each file written beside its place and renamed into it,
+the key first, with its owner and mode set before it appears. The copy
+follows the store (checked on every pass, so a copy made by another koru
+sharing the store, or one that could not be written, is caught up with),
+and until the store has a certificate what is in the directory is left
+alone: files from another ACME client serve until koru's first one is
+there. The hook runs after the copy is in place and gets
+`KORU_CERT_EXPORT_DIR`. They cover configured certificates, not on-demand ones. And for a service
 that does run its own ACME client behind a route: `https_redirect` leaves
 `/.well-known/acme-challenge/` alone, so the authority's check over plain
 HTTP reaches it (koru's own challenges are answered before any of this).

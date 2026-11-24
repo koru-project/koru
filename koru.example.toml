@@ -161,6 +161,13 @@ listen_http = ["0.0.0.0:8080"]
 # sites need no `tls` of their own.
 # [[server.acme.certificate]]
 # hosts = ["*.home.example.com", "home.example.com"]
+# The same certificate as files in a directory of their own, for services
+# that expect certbot's names or cannot read koru's store: fullchain.pem
+# and privkey.pem, written whole (key first) at each issue and renewal.
+# Files already there are left until koru has a certificate of its own, so
+# taking over from another ACME client leaves no moment without one. An
+# owner other than koru's user needs koru to run as root or with CAP_CHOWN.
+# export = { dir = "/certs/home", owner = "65532:65532", mode = "0640" }
 #
 # On-demand TLS: a certificate fetched during the first handshake for a name
 # that is in no configuration, for sites with tls = "on-demand" (usually

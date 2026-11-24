@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-use koru_proxy::client::Client as Http;
+use koru_proxy::upstreams::client::Client as Http;
 use koru_proxy::config::OidcSettings;
 use serde::Deserialize;
 use serde_json::Value;

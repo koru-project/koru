@@ -99,6 +99,8 @@ dns_resolvers = ["127.0.0.1:8053"]
 # One certificate for every name under wild.test.
 [[server.acme.certificate]]
 hosts = ["*.wild.test", "wild.test"]
+# The same certificate as files for a mail server or a TURN relay.
+export = { dir = "$work/export", mode = "0640" }
 
 [[site]]
 hosts = ["sonarr.wild.test"]
@@ -117,9 +119,13 @@ check() {
     case "$3" in *"$2"*) echo "ok    $1";; *) echo "FAIL  $1: wanted *$2*, got: $3"; fail=1;; esac
 }
 crt="$work/acme/certs/_.wild.test.crt"
+# What another ACME client left there serves until koru has its own.
+mkdir -p "$work/export"; echo "certbot chain" > "$work/export/fullchain.pem"; echo "certbot key" > "$work/export/privkey.pem"
 python3 -I "$work/up.py" 19005 2>/dev/null & up=$!
 python3 -I "$work/cloudflare.py" 19241 "$work/api.log" 2>/dev/null & api=$!
 "$root/target/release/koru" run -c "$work/koru.toml" > "$work/koru.log" 2>&1 & waf=$!
+sleep 1
+before_issue=$(cat "$work/export/fullchain.pem")
 for i in $(seq 1 90); do [ -s "$crt" ] && break; sleep 1; done
 sleep 1
 resolve="--resolve sonarr.wild.test:18446:127.0.0.1 --resolve radarr.wild.test:18446:127.0.0.1"
@@ -141,13 +147,23 @@ for host in sonarr radarr; do
 done
 check "inspection still applies"         "403" "$(curl -sk -o /dev/null -w '%{http_code}' $resolve "https://sonarr.wild.test:18446/?id=1%27%20or%20%271%27=%271")"
 
+# The certificate as files for other services.
+check "export: the old files stayed until then" "certbot chain" "$before_issue"
+check "export: the chain, as the store has it"  "same" "$(cmp -s "$crt" "$work/export/fullchain.pem" && echo same)"
+check "export: and its key"                     "same" "$(cmp -s "$work/acme/certs/_.wild.test.key" "$work/export/privkey.pem" && echo same)"
+check "export: with the mode asked for"         "640 640" "$(stat -c %a "$work/export/privkey.pem" "$work/export/fullchain.pem" | tr '\n' ' ')"
+check "export: nothing else in the directory"   "fullchain.pem privkey.pem" "$(ls -A "$work/export" | tr '\n' ' ')"
+check "export: said in the log"                 "copied to $work/export" "$(cat "$work/koru.log")"
+
 # A restart reuses the stored certificate.
+rm "$work/export/privkey.pem"
 calls=$(wc -l < "$work/api.log")
 kill $waf; wait $waf 2>/dev/null
 "$root/target/release/koru" run -c "$work/koru.toml" > "$work/koru2.log" 2>&1 & waf=$!
 sleep 3
 check "restart orders nothing"           "$calls" "$(wc -l < "$work/api.log")"
 check "restart serves it at once"        "200" "$(curl -sk -o /dev/null -w '%{http_code}' $resolve https://radarr.wild.test:18446/)"
+check "export: a missing copy is put back" "same" "$(cmp -s "$work/acme/certs/_.wild.test.key" "$work/export/privkey.pem" && echo same)"
 
 # A wrong token: reported with the provider's own words, and the site
 # keeps the certificate it has.

@@ -59,7 +59,7 @@ pub enum CaCommand {
 }
 
 fn date(secs: i64) -> String {
-    koru_proxy::events::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs.max(0) as u64))[..10].to_string()
+    koru_proxy::observe::events::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs.max(0) as u64))[..10].to_string()
 }
 
 fn password(generate: bool) -> Result<(String, bool)> {

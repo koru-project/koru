@@ -67,7 +67,7 @@ pub fn run(config: &std::path::Path, command: AdminCommand) -> Result<ExitCode> 
         }
         UserCommand::List => {
             for u in koru_admin::db::list_users(&conn).map_err(anyhow::Error::msg)? {
-                println!("{}\tcreated {}", u.name, koru_proxy::events::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(u.created as u64)));
+                println!("{}\tcreated {}", u.name, koru_proxy::observe::events::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(u.created as u64)));
             }
         }
     }

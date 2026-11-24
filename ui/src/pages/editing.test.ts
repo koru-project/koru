@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ambiguousPath, buildExclusion } from './ExcludeDialog'
-import { challengeOf, forKind, kindOf, tidy, tidyChallenge, policyOf, retryCauses, retryText } from './SiteEditor'
+import { challengeOf, forKind, kindOf, tidy, tidyChallenge, policyOf, retryCauses, retryText } from './siteModel'
 import { formatHeaders, parseHeaders } from '../components/ui'
 import type { Finding } from '../api'
 import { bytes, countryName, flag } from '../format'

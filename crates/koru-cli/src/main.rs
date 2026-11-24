@@ -122,7 +122,7 @@ enum Command {
 
 fn main() -> ExitCode {
     // Started by a running koru to replace it (SIGUSR2): see `detach`.
-    match koru_proxy::upgrade::detach() {
+    match koru_proxy::net::upgrade::detach() {
         Some(Ok(())) => return ExitCode::SUCCESS,
         Some(Err(e)) => {
             eprintln!("error: {e}");
@@ -148,7 +148,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             #[cfg_attr(not(feature = "admin"), allow(unused_mut))]
             let mut inherited = match (upgrade, &cfg.upgrade_socket) {
                 (false, _) => None,
-                (true, Some(path)) => Some(koru_proxy::upgrade::take(path).map_err(anyhow::Error::msg)?),
+                (true, Some(path)) => Some(koru_proxy::net::upgrade::take(path).map_err(anyhow::Error::msg)?),
                 (true, None) => anyhow::bail!("--upgrade needs server.upgrade_socket in {}: the socket the running koru listens on", config.display()),
             };
             #[cfg_attr(not(feature = "admin"), allow(unused_mut))]
@@ -165,7 +165,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Health { config, timeout } => {
             let cfg = Config::load(&config)?;
-            match koru_proxy::health::probe(&cfg, std::time::Duration::from_secs(timeout.max(1))) {
+            match koru_proxy::net::health::probe(&cfg, std::time::Duration::from_secs(timeout.max(1))) {
                 Ok(url) => {
                     println!("ok ({url})");
                     Ok(ExitCode::SUCCESS)
@@ -178,7 +178,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::DnsTest { config, host } => {
             let cfg = Config::load(&config)?;
-            match koru_proxy::dns01::try_out(&cfg, &host) {
+            match koru_proxy::certs::dns01::try_out(&cfg, &host) {
                 Ok(()) => {
                     println!("ok: the DNS provider can publish and remove challenge records for {host}");
                     Ok(ExitCode::SUCCESS)
@@ -192,7 +192,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Check { config } => {
             let cfg = Config::load(&config)?;
             admin_available(&cfg, &config)?;
-            koru_proxy::tls::CertTable::load(&cfg.tls).map_err(anyhow::Error::msg)?;
+            koru_proxy::certs::tls::CertTable::load(&cfg.tls).map_err(anyhow::Error::msg)?;
             println!(
                 "{}: ok ({} host entries, {} listener(s), {} thread(s))",
                 config.display(),
@@ -279,7 +279,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if password.is_empty() {
                 anyhow::bail!("the password is empty");
             }
-            println!("{}", koru_proxy::auth::hash_password(&password).map_err(anyhow::Error::msg)?);
+            println!("{}", koru_proxy::access::auth::hash_password(&password).map_err(anyhow::Error::msg)?);
             Ok(ExitCode::SUCCESS)
         }
         #[cfg(feature = "admin")]

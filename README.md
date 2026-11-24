@@ -391,6 +391,8 @@ cargo clippy --all-targets
 # End-to-end tests; each starts koru and throwaway upstreams.
 # They need a release build, python3, curl and openssl.
 scripts/smoke.sh                 # blocking, policy, reload
+scripts/balance-test.sh          # balancing, sticky sessions, retries, bans
+scripts/dns-providers-test.sh    # every DNS provider, against stand-ins
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket
 scripts/static-test.sh           # files, compression, error pages, basic auth
 scripts/spa-test.sh              # single-page apps: CSP nonce, compressed copies

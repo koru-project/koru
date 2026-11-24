@@ -8,7 +8,7 @@ import { Empty, ModeBadge, Notice, errorText } from '../components/ui'
 import Streams from './Streams'
 import Ports from './Ports'
 import OnDemand from './OnDemand'
-import { challengeOf, tidyChallenge } from './SiteEditor'
+import { challengeOf, tidyChallenge } from './siteModel'
 
 export default function Sites() {
   const { t } = useTranslation()

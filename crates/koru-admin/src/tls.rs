@@ -17,7 +17,7 @@ const SELF_SIGNED_DAYS: i64 = 397;
 /// Client certificates the admin listener requires, re-read when the CA or
 /// revocation list files change.
 struct ClientAuth {
-    verifier: Arc<koru_proxy::mtls::ListenerVerifier>,
+    verifier: Arc<koru_proxy::access::mtls::ListenerVerifier>,
     ca: String,
     crls: Vec<String>,
     modified: Mutex<Vec<Option<SystemTime>>>,
@@ -34,7 +34,7 @@ impl ClientAuth {
         if *last == seen {
             return Ok(false);
         }
-        let ca = koru_proxy::mtls::ClientCa::load(&self.ca, &self.crls)?;
+        let ca = koru_proxy::access::mtls::ClientCa::load(&self.ca, &self.crls)?;
         self.verifier.set(&[ca], true)?;
         *last = seen;
         Ok(true)
@@ -92,7 +92,7 @@ impl AdminCert {
         if seen == *last {
             return Ok(false);
         }
-        let key = koru_proxy::tls::load_certified(&self.cert, &self.key)?;
+        let key = koru_proxy::certs::tls::load_certified(&self.cert, &self.key)?;
         self.current.store(Some(key));
         *last = seen;
         Ok(true)
@@ -203,7 +203,7 @@ pub fn self_signed(settings: &AdminSettings) -> Result<(String, String), String>
     let (cert_s, key_s) = (cert_path.display().to_string(), key_path.display().to_string());
     let wanted = names(settings);
     let usable = key_path.exists()
-        && koru_proxy::acme::validity(&cert_s).is_some_and(|(left, _)| left > SELF_SIGNED_RENEW)
+        && koru_proxy::certs::acme::validity(&cert_s).is_some_and(|(left, _)| left > SELF_SIGNED_RENEW)
         && covered_names(&cert_s).is_some_and(|have| wanted.iter().all(|n| have.contains(n)));
     if !usable {
         let mut params = rcgen::CertificateParams::new(wanted.clone()).map_err(|e| format!("self-signed certificate: {e}"))?;
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600);
         let names = covered_names(&cert).unwrap();
         assert!(names.contains(&"admin.internal".to_string()) && names.contains(&"127.0.0.1".to_string()), "{names:?}");
-        let (left, _) = koru_proxy::acme::validity(&cert).unwrap();
+        let (left, _) = koru_proxy::certs::acme::validity(&cert).unwrap();
         assert!(left > 390 * 86_400);
         // The same names: the certificate is kept.
         let first = fingerprint(&cert).unwrap();

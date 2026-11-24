@@ -373,7 +373,16 @@
     "rlZone": "Ortak bölge (isteğe bağlı)",
     "rlZoneHint": "Aynı bölge adını taşıyan sınırlar, yollar ve siteler arasında tek bir sayacı paylaşır. Sayıları aynı olmalıdır.",
     "routeRegex": "Ya da bir düzenli ifade",
-    "routeRegexHint": "Yolun yerine. ^ ve $ ile sabitlenmedikçe yolun herhangi bir yerinde eşleşir."
+    "routeRegexHint": "Yolun yerine. ^ ve $ ile sabitlenmedikçe yolun herhangi bir yerinde eşleşir.",
+    "substitute": "HTML sayfalarında değiştirilen metinler",
+    "substituteHint": "Her satıra bir tane, metin: yerine geçecek değer biçiminde. Her biri ilk geçtiği yerde bir kez değiştirilir. {nonce} her yanıt için üretilen rastgele bir değerdir; yanıt başlıklarındaki {nonce} ile aynıdır. Bu sayfalar hiçbir zaman önbelleğe alınmaz.",
+    "precompressed": "Kabul eden istemcilere sıkıştırılmış kopyaları gönder (app.js yanındaki app.js.br, .zst ya da .gz)",
+    "browse": "Dizin dosyası olmayan klasörleri listele",
+    "routeCompress": "Sıkıştırma",
+    "routeCompressHint": "Site ne derse desin, bu rotanın yanıtlarının sıkıştırılıp sıkıştırılmayacağı.",
+    "asSite": "Sitedeki gibi",
+    "on": "Açık",
+    "off": "Kapalı"
   },
   "config": {
     "title": "Yapılandırma dosyası",

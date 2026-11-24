@@ -164,8 +164,8 @@ describe('what a site does', () => {
 
   it('keeps only the settings of the kind that was chosen', () => {
     // Route settings without fields, and a regular expression in place of a path, survive a save.
-    expect(tidy({ hosts: ['a'], upstreams: ['http://x'], route: [{ path: '/api/*', compress: true, browse: true }, { path: '', path_regex: ' ^/f/[^/]+/ws$ ', read_timeout_secs: 3600 }] }).route).toEqual([
-      { path: '/api/*', compress: true, browse: true },
+    expect(tidy({ hosts: ['a'], upstreams: ['http://x'], route: [{ path: '/api/*', root: '/srv', compress: true, browse: true }, { path: '', path_regex: ' ^/f/[^/]+/ws$ ', read_timeout_secs: 3600 }] }).route).toEqual([
+      { path: '/api/*', root: '/srv', compress: true, browse: true },
       { path_regex: '^/f/[^/]+/ws$', read_timeout_secs: 3600 },
     ])
     const filled = { hosts: ['a'], upstreams: ['http://x'], read_timeout_secs: 30, root: '/var/www', fallback: '/index.html', redirect: 'https://b{uri}', redirect_status: 301, compress: true, route: [{ path: '/api/*' }] }
@@ -208,5 +208,31 @@ describe('countries and sizes', () => {
     expect(bytes(512)).toBe('512 B')
     expect(bytes(3400)).toMatch(/^3\.4\skB$/)
     expect(bytes(1_200_000)).toMatch(/^1\.2\sMB$/)
+  })
+})
+
+describe('tidy: files served as an app', () => {
+  it('keeps what belongs to a root and drops it without one', () => {
+    const out = tidy({
+      hosts: ['app'],
+      root: ' /srv/app ',
+      precompressed: true,
+      browse: false,
+      substitute: { ' __NONCE__ ': ' {nonce} ', '': 'x' },
+      route: [
+        { path: '/assets/*', root: '/srv/app', precompressed: true, browse: true, compress: false, substitute: { __V__: '7' } },
+        { path: '/api/*', upstreams: ['http://api'], precompressed: true, browse: true, substitute: { a: 'b' } },
+      ],
+    })
+    expect(out.root).toBe('/srv/app')
+    expect(out.precompressed).toBe(true)
+    expect(out.browse).toBeUndefined()
+    expect(out.substitute).toEqual({ __NONCE__: '{nonce}' })
+    expect(out.route).toEqual([
+      { path: '/assets/*', root: '/srv/app', precompressed: true, browse: true, compress: false, substitute: { __V__: '7' } },
+      { path: '/api/*', upstreams: ['http://api'] },
+    ])
+    const proxied = tidy({ hosts: ['a'], upstreams: ['http://x'], precompressed: true, browse: true, substitute: { a: 'b' } })
+    expect(proxied).toEqual({ hosts: ['a'], upstreams: ['http://x'], rule: [], exclude: [] })
   })
 })

@@ -208,6 +208,8 @@ export interface SiteConfig {
   index?: string[]
   fallback?: string
   compress?: boolean
+  /** List directories that have no index file. */
+  browse?: boolean
   /** Serve file.br, file.zst or file.gz when it is there. */
   precompressed?: boolean
   /** Texts replaced in the HTML pages of root; a value may carry {nonce}. */

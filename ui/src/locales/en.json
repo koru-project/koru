@@ -373,7 +373,16 @@
     "rlZone": "Shared zone (optional)",
     "rlZoneHint": "Limits with the same zone name share one counter, across routes and sites. Their numbers must be the same.",
     "routeRegex": "Or a regular expression",
-    "routeRegexHint": "In place of the path. Matches anywhere in the path unless anchored with ^ and $."
+    "routeRegexHint": "In place of the path. Matches anywhere in the path unless anchored with ^ and $.",
+    "substitute": "Texts replaced in HTML pages",
+    "substituteHint": "One per line, as text: replacement. Each is replaced once, at its first occurrence. {nonce} is a random value made for each response, the same as {nonce} in the response headers. Such pages are never cached.",
+    "precompressed": "Send compressed copies (app.js.br, .zst or .gz beside app.js) to clients that accept them",
+    "browse": "List directories that have no index file",
+    "routeCompress": "Compression",
+    "routeCompressHint": "Whether this route's responses are compressed, whatever the site says.",
+    "asSite": "As the site",
+    "on": "On",
+    "off": "Off"
   },
   "config": {
     "title": "Configuration file",

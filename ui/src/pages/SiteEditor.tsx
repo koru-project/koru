@@ -60,7 +60,7 @@ export function forKind(site: SiteConfig, kind: Kind): SiteConfig {
     for (const k of ['upstreams', 'health_check', 'upstream_tls_verify', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'request_headers'] as const) delete out[k]
   }
   if (kind !== 'files') {
-    for (const k of ['root', 'index', 'fallback', 'browse', 'precompressed', 'substitute'] as const) delete (out as Record<string, unknown>)[k]
+    for (const k of ['root', 'index', 'fallback', 'browse', 'precompressed', 'substitute'] as const) delete out[k]
   }
   if (kind !== 'redirect') {
     delete out.redirect
@@ -93,6 +93,10 @@ function tidyRoute(r: Route): Route {
     route.root = r.root.trim()
     if (clean(r.index).length) route.index = clean(r.index)
     if (r.fallback?.trim()) route.fallback = r.fallback.trim()
+    if (r.browse) route.browse = true
+    if (r.precompressed) route.precompressed = true
+    const substitute = tidyHeaders(r.substitute)
+    if (substitute) route.substitute = substitute
   }
   const auth = tidyAuth(r.basic_auth)
   if (auth) route.basic_auth = auth
@@ -100,7 +104,7 @@ function tidyRoute(r: Route): Route {
   if (r.upstream_tls_verify !== undefined) route.upstream_tls_verify = r.upstream_tls_verify
   if (r.mode) route.mode = r.mode
   // Settings the editor has no fields for yet are kept as they are.
-  for (const k of ['inspect_body', 'compress', 'browse', 'precompressed', 'substitute', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit'] as const) {
+  for (const k of ['inspect_body', 'compress', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit'] as const) {
     if (r[k] !== undefined) Object.assign(route, { [k]: r[k] })
   }
   if (r.strip_prefix?.trim()) route.strip_prefix = r.strip_prefix.trim()
@@ -190,6 +194,11 @@ export function tidy(site: SiteConfig): SiteConfig {
   else delete out.index
   if (!out.root) delete out.fallback
   if (!out.compress) delete out.compress
+  if (!out.root || !out.browse) delete out.browse
+  if (!out.root || !out.precompressed) delete out.precompressed
+  const substitute = out.root ? tidyHeaders(out.substitute) : undefined
+  if (substitute) out.substitute = substitute
+  else delete out.substitute
   const pages = Object.entries(tidyHeaders(out.error_pages) ?? {}).filter(([, file]) => file)
   if (pages.length) out.error_pages = Object.fromEntries(pages)
   else delete out.error_pages
@@ -410,6 +419,9 @@ export default function SiteEditor() {
             </Field>
               <Field label={t('site.fallback')} htmlFor={`${id}-fb`} hint={t('site.fallbackHint')}>
                 <input id={`${id}-fb`} type="text" className="mono" placeholder="/index.html" value={draft.fallback ?? ''} onChange={(e) => set({ fallback: e.target.value })} />
+              </Field>
+              <Field label={t('site.substitute')} htmlFor={`${id}-sub`} hint={t('site.substituteHint')}>
+                <HeadersInput id={`${id}-sub`} value={draft.substitute} onChange={(v) => set({ substitute: v })} placeholder="__CSP_NONCE__: {nonce}" />
               </Field>
               </>
             )}
@@ -805,6 +817,18 @@ export default function SiteEditor() {
             <input type="checkbox" checked={draft.compress ?? false} onChange={(e) => set({ compress: e.target.checked || undefined })} />
             {t('site.compress')}
           </label>
+          {kind === 'files' && (
+            <>
+              <label className="check" style={{ marginTop: 12 }}>
+                <input type="checkbox" checked={draft.precompressed ?? false} onChange={(e) => set({ precompressed: e.target.checked || undefined })} />
+                {t('site.precompressed')}
+              </label>
+              <label className="check" style={{ marginTop: 12 }}>
+                <input type="checkbox" checked={draft.browse ?? false} onChange={(e) => set({ browse: e.target.checked || undefined })} />
+                {t('site.browse')}
+              </label>
+            </>
+          )}
           {kind === 'proxy' && (
             <>
           <label className="check" style={{ marginTop: 12 }}>
@@ -921,6 +945,18 @@ export default function SiteEditor() {
                             <input id={`${rid}-fb`} type="text" className="mono" placeholder="/index.html" value={r.fallback ?? ''} onChange={(e) => upd({ fallback: e.target.value })} />
                           </Field>
                         )}
+                        {r.root && (
+                          <Field label={t('site.substitute')} htmlFor={`${rid}-sub`} hint={t('site.substituteHint')}>
+                            <HeadersInput id={`${rid}-sub`} value={r.substitute} onChange={(v) => upd({ substitute: v })} placeholder="__CSP_NONCE__: {nonce}" />
+                          </Field>
+                        )}
+                        <Field label={t('site.routeCompress')} htmlFor={`${rid}-cmp`} hint={t('site.routeCompressHint')}>
+                          <select id={`${rid}-cmp`} value={r.compress === undefined ? '' : r.compress ? 'on' : 'off'} onChange={(e) => upd({ compress: e.target.value === '' ? undefined : e.target.value === 'on' })}>
+                            <option value="">{t('site.asSite')}</option>
+                            <option value="on">{t('site.on')}</option>
+                            <option value="off">{t('site.off')}</option>
+                          </select>
+                        </Field>
                         <Field label={t('site.stripPrefix')} htmlFor={`${rid}-sp`} hint={t('site.stripPrefixHint')}>
                           <input id={`${rid}-sp`} type="text" className="mono" placeholder="/api" value={r.strip_prefix ?? ''} onChange={(e) => upd({ strip_prefix: e.target.value })} />
                         </Field>
@@ -936,6 +972,18 @@ export default function SiteEditor() {
                       </>
                     )}
                   </div>
+                  {!r.redirect && r.root && (
+                    <>
+                      <label className="check" style={{ marginTop: 12 }}>
+                        <input type="checkbox" checked={r.precompressed ?? false} onChange={(e) => upd({ precompressed: e.target.checked || undefined })} />
+                        {t('site.precompressed')}
+                      </label>
+                      <label className="check" style={{ marginTop: 12 }}>
+                        <input type="checkbox" checked={r.browse ?? false} onChange={(e) => upd({ browse: e.target.checked || undefined })} />
+                        {t('site.browse')}
+                      </label>
+                    </>
+                  )}
                   {!r.redirect && <AuthEditor id={`${rid}-auth`} value={r.basic_auth} onChange={(v) => upd({ basic_auth: v })} />}
                   {!r.redirect && (draft.forward_auth || r.forward_auth !== undefined) && (
                     <label className="check" style={{ marginTop: 12 }}>

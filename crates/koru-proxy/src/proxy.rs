@@ -1042,6 +1042,8 @@ impl ProxyHttp for KoruProxy {
         use pingora::{ErrorSource, ErrorType};
         let code = match (e.etype(), e.esource()) {
             (ErrorType::HTTPStatus(code), _) => *code,
+            // Every upstream refused or could not be resolved.
+            (ErrorType::ConnectNoRoute, _) => 502,
             (ErrorType::ConnectTimedout | ErrorType::TLSHandshakeTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout, ErrorSource::Upstream) => 504,
             (_, ErrorSource::Upstream) => 502,
             // The client's connection is already gone, or (HTTP/2) it reset

@@ -142,6 +142,11 @@ upstreams = ["http://127.0.0.1:19209"]
 [site.response_headers]
 Strict-Transport-Security = "max-age=31536000"
 
+# An upstream whose name does not resolve.
+[[site]]
+hosts = ["noname.test"]
+upstreams = ["http://no-such-upstream.invalid:80"]
+
 # A WebSocket whose upstream may be quiet for a second at most.
 [[site]]
 hosts = ["ws-short.test"]
@@ -233,6 +238,7 @@ check  "failover: every request is answered" "6" "$ok"
 check  "failover: with a body"             "received=5" "$(get pool.test -d 'a=bcd' "$url/")"
 check  "failover: logged once"             "1" "$(grep -c 'cannot connect to upstream http://127.0.0.1:19209' "$work/koru.log")"
 expect "no upstream left"                  502 -H 'Host: dead.test' "$url/"
+expect "an upstream name that won't resolve" 502 -H 'Host: noname.test' "$url/"
 
 # Health checks.
 names() { for _ in 1 2 3 4 5 6; do get checked.test "$url/"; done | sed 's/ .*//' | sort -u | tr '\n' ' '; }

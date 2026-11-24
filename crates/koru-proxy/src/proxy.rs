@@ -120,7 +120,13 @@ pub struct Ctx {
     rewritten: Option<Vec<u8>>,
     /// The upstream chosen for this attempt, and those that failed before it.
     picked: Option<usize>,
+    /// The address connected to for `picked`.
+    picked_ip: Option<std::net::IpAddr>,
     tried: Vec<usize>,
+    /// A named upstream that refused: look it up again before the retry.
+    recheck: Option<(usize, std::net::IpAddr)>,
+    /// Each request rechecks a name once.
+    rechecked: bool,
     /// The upstream that was reached.
     upstream: Option<String>,
     /// Request body bytes so far, for `max_body_size`.
@@ -1001,6 +1007,17 @@ impl ProxyHttp for KoruProxy {
     fn fail_to_connect(&self, _session: &mut Session, _peer: &HttpPeer, ctx: &mut Self::CTX, mut e: Box<pingora::Error>) -> Box<pingora::Error> {
         let (Some(site), Some(i)) = (ctx.site.as_ref(), ctx.picked.take()) else { return e };
         let Some(pool) = site.pool(ctx.route) else { return e };
+        // A name may have moved (a recreated container): look it up again
+        // and retry, once, before calling the upstream down.
+        if pool.upstream(i).ip.is_none()
+            && !ctx.rechecked
+            && let Some(ip) = ctx.picked_ip
+        {
+            ctx.rechecked = true;
+            ctx.recheck = Some((i, ip));
+            e.set_retry(true);
+            return e;
+        }
         if pool.connect_failed(i) {
             log::warn!("site {}: cannot connect to upstream {} ({e}); trying it again in a while", site.name, pool.upstream(i));
         }
@@ -1125,8 +1142,21 @@ impl ProxyHttp for KoruProxy {
         let Some(pool) = site.pool(ctx.route) else {
             return pingora::Error::e_explain(pingora::ErrorType::InternalError, "the site has no upstream");
         };
+        // After a failed connection to a name: its new address, if it has
+        // one, else the next upstream.
+        let mut again = None;
+        if let Some((i, failed)) = ctx.recheck.take() {
+            if self.resolver.recheck(&pool.upstream(i).host, failed).await {
+                again = Some(i);
+            } else {
+                if pool.connect_failed(i) {
+                    log::warn!("site {}: cannot connect to upstream {}; trying it again in a while", site.name, pool.upstream(i));
+                }
+                ctx.tried.push(i);
+            }
+        }
         loop {
-            let Some(i) = pool.pick(&ctx.tried) else {
+            let Some(i) = again.take().or_else(|| pool.pick(&ctx.tried)) else {
                 return pingora::Error::e_explain(pingora::ErrorType::ConnectNoRoute, "no upstream could be reached");
             };
             let up = pool.upstream(i);
@@ -1144,6 +1174,7 @@ impl ProxyHttp for KoruProxy {
                 },
             };
             ctx.picked = Some(i);
+            ctx.picked_ip = Some(ip);
             // The name, not the address, is what the upstream's certificate and
             // virtual hosting expect.
             let mut peer = HttpPeer::new(std::net::SocketAddr::new(ip, up.port), up.tls, up.host.clone())?;

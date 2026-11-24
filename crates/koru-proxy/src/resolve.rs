@@ -6,6 +6,10 @@
 //! Only the first request for a name waits, and concurrent first requests
 //! share one lookup. Several addresses are used in turn.
 //!
+//! When a connection to a cached address fails, the name is looked up
+//! again at once (`recheck`), at most once a second: a container that was
+//! recreated under a new address is found without waiting for the TTL.
+//!
 //! IPv4 addresses are preferred when a name has both, so a service that
 //! listens only on IPv4 (common for `localhost` and in containers) is not
 //! tried over IPv6.
@@ -28,6 +32,8 @@ const MAX_TTL: Duration = Duration::from_secs(300);
 const RETRY: Duration = Duration::from_secs(5);
 /// A first lookup gives up after this long.
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// A failed connection looks a name up again at most this often.
+const RECHECK: Duration = Duration::from_secs(1);
 
 /// Where answers come from; DNS in production, a table in tests.
 #[async_trait]
@@ -66,6 +72,8 @@ struct Entry {
     addrs: Vec<IpAddr>,
     /// When the answer should be looked up again.
     refresh_at: Instant,
+    /// When the answer was looked up.
+    looked_up: Instant,
     refreshing: AtomicBool,
 }
 
@@ -100,7 +108,8 @@ impl Resolver {
     }
 
     fn store(&self, host: &str, addrs: Vec<IpAddr>, ttl: Duration) {
-        let entry = Arc::new(Entry { addrs, refresh_at: Instant::now() + clamp(ttl), refreshing: AtomicBool::new(false) });
+        let now = Instant::now();
+        let entry = Arc::new(Entry { addrs, refresh_at: now + clamp(ttl), looked_up: now, refreshing: AtomicBool::new(false) });
         self.cache.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(host.to_string(), entry);
         self.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(host);
     }
@@ -156,6 +165,43 @@ impl Resolver {
                 // Keep serving the last good answer; try again shortly.
                 log::warn!("upstream {host}: lookup failed, keeping {}: {e}", old.addrs.iter().map(IpAddr::to_string).collect::<Vec<_>>().join(", "));
                 self.store(host, old.addrs.clone(), RETRY);
+            }
+        }
+    }
+
+    /// A connection to `failed`, an address of `host`, failed: look the
+    /// name up again now, unless that was done in the last second. True
+    /// when `host` now has other addresses, so that trying again is worth it.
+    pub async fn recheck(self: &Arc<Self>, host: &str, failed: IpAddr) -> bool {
+        let settled = |entry: Option<Arc<Entry>>| match entry {
+            Some(e) if !e.addrs.contains(&failed) => Some(true),
+            Some(e) if e.looked_up.elapsed() < RECHECK => Some(false),
+            _ => None,
+        };
+        if let Some(answer) = settled(self.cached(host)) {
+            return answer;
+        }
+        let gate = self.first.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(host.to_string()).or_default().clone();
+        let _turn = gate.lock().await;
+        // Someone else may have looked it up while we waited.
+        if let Some(answer) = settled(self.cached(host)) {
+            return answer;
+        }
+        match tokio::time::timeout(TIMEOUT, self.lookup.lookup(host)).await.unwrap_or_else(|_| Err("timed out".into())) {
+            Ok((addrs, ttl)) => {
+                let moved = !addrs.contains(&failed);
+                if moved {
+                    log::info!("upstream {host}: {failed} refused, now {}", addrs.iter().map(IpAddr::to_string).collect::<Vec<_>>().join(", "));
+                }
+                self.store(host, addrs, ttl);
+                moved
+            }
+            Err(e) => {
+                log::warn!("upstream {host}: lookup after a failed connection: {e}");
+                if let Some(old) = self.cached(host) {
+                    self.store(host, old.addrs.clone(), RETRY);
+                }
+                false
             }
         }
     }
@@ -260,6 +306,34 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
         assert_eq!(r.resolve("app").await.unwrap(), ip("10.0.0.9"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_connection_looks_the_name_up_again() {
+        let t = table(Duration::from_secs(600), Duration::ZERO);
+        t.answers.lock().unwrap().insert("edge".into(), Ok(vec![ip("172.22.0.13")]));
+        let r = Resolver::new(t.clone());
+        assert_eq!(r.resolve("edge").await.unwrap(), ip("172.22.0.13"));
+        // Unchanged in DNS: nothing new to try, and the next failure within
+        // a second does not ask again.
+        tokio::time::advance(RECHECK).await;
+        assert!(!r.recheck("edge", ip("172.22.0.13")).await);
+        assert!(!r.recheck("edge", ip("172.22.0.13")).await);
+        assert_eq!(t.calls.load(Ordering::SeqCst), 2);
+        // The container comes back under a new address: found at once,
+        // long before the TTL runs out.
+        t.answers.lock().unwrap().insert("edge".into(), Ok(vec![ip("172.22.0.17")]));
+        tokio::time::advance(RECHECK).await;
+        assert!(r.recheck("edge", ip("172.22.0.13")).await);
+        assert_eq!(r.resolve("edge").await.unwrap(), ip("172.22.0.17"));
+        // A late failure report about the old address needs no lookup.
+        assert!(r.recheck("edge", ip("172.22.0.13")).await);
+        assert_eq!(t.calls.load(Ordering::SeqCst), 3);
+        // DNS down: the last answer stays.
+        t.answers.lock().unwrap().insert("edge".into(), Err("SERVFAIL".into()));
+        tokio::time::advance(RECHECK).await;
+        assert!(!r.recheck("edge", ip("172.22.0.17")).await);
+        assert_eq!(r.resolve("edge").await.unwrap(), ip("172.22.0.17"));
     }
 
     #[tokio::test(start_paused = true)]

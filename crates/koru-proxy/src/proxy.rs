@@ -1027,8 +1027,9 @@ impl ProxyHttp for KoruProxy {
             (ErrorType::HTTPStatus(code), _) => *code,
             (ErrorType::ConnectTimedout | ErrorType::TLSHandshakeTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout, ErrorSource::Upstream) => 504,
             (_, ErrorSource::Upstream) => 502,
-            // The client's connection is already gone.
-            (ErrorType::WriteError | ErrorType::ReadError | ErrorType::ConnectionClosed, ErrorSource::Downstream) => 0,
+            // The client's connection is already gone, or (HTTP/2) it reset
+            // the stream: there is no one to answer.
+            (ErrorType::WriteError | ErrorType::ReadError | ErrorType::ConnectionClosed | ErrorType::H2Error, ErrorSource::Downstream) => 0,
             (_, ErrorSource::Downstream) => 400,
             (_, ErrorSource::Internal | ErrorSource::Unset) => 500,
         };
@@ -1080,7 +1081,7 @@ impl ProxyHttp for KoruProxy {
     /// line in the access log.
     fn suppress_error_log(&self, _session: &Session, _ctx: &Self::CTX, error: &pingora::Error) -> bool {
         use pingora::{ErrorSource, ErrorType};
-        matches!(error.esource(), ErrorSource::Downstream) && matches!(error.etype(), ErrorType::ReadError | ErrorType::WriteError | ErrorType::ConnectionClosed)
+        matches!(error.esource(), ErrorSource::Downstream) && matches!(error.etype(), ErrorType::ReadError | ErrorType::WriteError | ErrorType::ConnectionClosed | ErrorType::H2Error)
     }
 
     /// The access log: one line per request, whatever became of it.

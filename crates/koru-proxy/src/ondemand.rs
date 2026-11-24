@@ -182,7 +182,14 @@ impl Ask for HttpAsk {
 /// Orders a certificate for one name: (certificate chain PEM, key PEM).
 #[async_trait]
 pub trait Issue: Send + Sync {
-    async fn issue(&self, name: &str, challenges: &[Challenge]) -> Result<(String, String), String>;
+    /// `replacing`: the certificate file this order renews, if any.
+    async fn issue(&self, name: &str, challenges: &[Challenge], replacing: Option<&Path>) -> Result<(String, String), String>;
+
+    /// Whether the authority wants this certificate renewed now (ACME
+    /// Renewal Information). `None`: it does not say.
+    async fn renewal_due(&self, _cert: &Path) -> Option<bool> {
+        None
+    }
 }
 
 /// What happened, for the event log.
@@ -544,9 +551,18 @@ impl OnDemand {
             }
             orders.push_back((now, SystemTime::now()));
         }
-        let renewing = self.files(name).0.is_file();
+        // One order per name among the koru instances that share the
+        // store: whoever comes second finds the certificate there.
+        let crt = self.files(name).0;
+        let before = crate::acme::written(&crt);
+        let _lock = crate::acme::lock_store(self.dir.parent().unwrap_or(&self.dir), name).await?;
+        if crate::acme::written(&crt) != before && self.load_from_disk(name) {
+            log::info!("on-demand: the certificate for {name} was stored by another koru");
+            return Ok(());
+        }
+        let renewing = crt.is_file();
         log::info!("on-demand: ordering a certificate for {name}");
-        let result = match self.issuer.issue(name, &settings.challenges).await {
+        let result = match self.issuer.issue(name, &settings.challenges, renewing.then_some(crt.as_path())).await {
             Ok((chain, key)) => self.store(name, &chain, &key),
             Err(e) => Err(e),
         };
@@ -606,13 +622,16 @@ impl OnDemand {
     /// about again; allowed ones are renewed, the others removed.
     pub async fn renew_due(self: &Arc<Self>) {
         let settings = self.settings.load_full();
-        for name in self.stored() {
+        let stored = self.stored();
+        self.follow_the_store(&stored);
+        for name in stored {
             if check_name(&name, &[]).is_err() {
                 continue;
             }
             let crt = self.files(&name).0;
             let Some((left, lifetime)) = crate::acme::validity(&crt.to_string_lossy()) else { continue };
-            if !crate::acme::due_for_renewal(left, lifetime) {
+            // By its age, or because the authority's renewal window has come.
+            if !crate::acme::due_for_renewal(left, lifetime) && self.issuer.renewal_due(&crt).await != Some(true) {
                 continue;
             }
             match self.allowed(&name, None, &settings, true).await {
@@ -624,6 +643,24 @@ impl OnDemand {
                 Ok(false) if lock(&self.answers).get(&name).is_some_and(|a| a.refusals > 0) => self.drop_name(&name),
                 // Could not ask: try again next pass, keep the certificate.
                 _ => {}
+            }
+        }
+    }
+
+    /// What another koru sharing the store has done since the last pass:
+    /// certificates it renewed are loaded in place of the old ones, those
+    /// it removed are forgotten, and the count is the store's.
+    fn follow_the_store(&self, stored: &[String]) {
+        self.count.store(stored.len(), Ordering::Relaxed);
+        let in_memory: Vec<(String, Arc<CertifiedKey>)> = lock(&self.memory).map.iter().map(|(n, (k, _))| (n.clone(), k.clone())).collect();
+        for (name, key) in in_memory {
+            if stored.binary_search(&name).is_err() {
+                lock(&self.memory).remove(&name);
+                continue;
+            }
+            let on_disk = std::fs::read(self.files(&name).0).ok().and_then(|pem| x509_parser::pem::parse_x509_pem(&pem).ok().map(|(_, pem)| pem.contents));
+            if on_disk.as_deref().is_some_and(|der| key.cert.first().is_none_or(|c| c.as_ref() != der)) {
+                self.load_from_disk(&name);
             }
         }
     }
@@ -754,7 +791,7 @@ mod tests {
 
     #[async_trait]
     impl Issue for FakeIssue {
-        async fn issue(&self, _name: &str, _c: &[Challenge]) -> Result<(String, String), String> {
+        async fn issue(&self, _name: &str, _c: &[Challenge], _replacing: Option<&Path>) -> Result<(String, String), String> {
             self.orders.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(self.delay).await;
             if self.fail.load(Ordering::SeqCst) {
@@ -920,6 +957,33 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(600)).await;
         assert_eq!(r.od.prepare("slow.example", None).await, Ok(()));
         assert_eq!(r.issue.orders.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn two_instances_share_a_store() {
+        // Two korus, one certificate store: a name asked of both at once
+        // is ordered once, and the second serves what the first stored.
+        let a = rig(&["shop.example"], Duration::from_millis(200), settings());
+        let ask = Arc::new(FakeAsk { allow: Mutex::new(vec!["shop.example".to_string()]), calls: AtomicU32::new(0), down: Default::default() });
+        let issue = Arc::new(FakeIssue { orders: AtomicU32::new(0), delay: Duration::from_millis(200), fail: Default::default(), pem: pem() });
+        let b = OnDemand::new(settings(), &a.dir, ask, issue.clone(), Arc::new(|_: &str, _: &str, _: &str| {}));
+        let (ra, rb) = tokio::join!(a.od.prepare("shop.example", None), b.prepare("shop.example", None));
+        assert!(ra.is_ok() && rb.is_ok());
+        assert_eq!(a.issue.orders.load(Ordering::SeqCst) + issue.orders.load(Ordering::SeqCst), 1, "one order between them");
+        assert!(a.od.cached("shop.example").is_some() && b.cached("shop.example").is_some());
+
+        // One renews (here: a new certificate is written); the other's
+        // next pass loads it in place of the one it holds.
+        let old = b.cached("shop.example").unwrap().cert[0].clone();
+        let (chain, key) = pem();
+        a.od.store("shop.example", &chain, &key).unwrap();
+        b.follow_the_store(&b.stored());
+        assert_ne!(b.cached("shop.example").unwrap().cert[0], old);
+        // One drops the name; the other forgets it.
+        a.od.drop_name("shop.example");
+        b.follow_the_store(&b.stored());
+        assert!(b.cached("shop.example").is_none());
+        assert_eq!(b.count.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

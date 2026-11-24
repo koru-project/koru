@@ -33,6 +33,7 @@ uuid.workspace = true
 rustix.workspace = true
 rustls.workspace = true
 sha2.workspace = true
+hmac.workspace = true
 socket2.workspace = true
 rcgen.workspace = true
 

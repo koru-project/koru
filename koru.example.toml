@@ -103,7 +103,20 @@ listen_http = ["0.0.0.0:8080"]
 # group = "ssl-cert"                   # a group koru's user belongs to (name or number)
 # hook = ["/usr/local/bin/reload-mail"]   # run after each issue or renewal, without a shell; gets
 #                                      # KORU_CERT_EVENT (issued|renewed), KORU_CERT_HOSTS, KORU_CERT_FILE, KORU_KEY_FILE
-# notify = "http://mail:8080/tls-renewed" # or told: a POST of {event, hosts, cert_file, key_file, not_after}
+# notify = "http://mail:8080/tls-renewed" # or told: a POST of {event, hosts, cert_file, key_file, not_after, time}.
+#                                      # On-demand certificates are told of too: {event: issued|renewed|dropped|failed,
+#                                      # on_demand: true, name, hosts, not_after, detail, time}
+# notify_secret_file = "/etc/koru/notify-secret"   # signs each POST: X-Koru-Signature: sha256=<HMAC-SHA256 of the
+#                                      # body, hex>; check it, and `time`, before believing one
+#
+# Renewal: at a third of the lifetime left, or earlier when the authority
+# asks for it (ACME Renewal Information: Let's Encrypt has it).
+#
+# Several koru instances may share <dir> (a shared filesystem with file
+# locks): a certificate is ordered by one of them, the authority's check
+# is answered by whichever it reaches, and the others load what was stored
+# (configured certificates within the hour). Limits such as issue_per_hour
+# count per instance.
 #
 # A certificate of its own, used by every site its names cover; those
 # sites need no `tls` of their own.

@@ -862,23 +862,55 @@ upstreams = ["http://app:3000"]
 - **Renewal asks again.** A name no longer allowed is not renewed and its
   certificate is removed. On-demand certificates live in their own
   subdirectory of `acme.dir`, capped at `max_certificates`, and are loaded
-  into a bounded in-memory LRU. ACME Renewal Information (ARI) if
-  instant-acme supports it (to check). No OCSP: Let's Encrypt ended it in
+  into a bounded in-memory LRU. ACME Renewal Information: see below. No OCSP: Let's Encrypt ended it in
   2025.
 - **Host must equal the server name** on on-demand sites, else 421
   Misdirected Request (as client-certificate sites already do): one
   customer's connection cannot be used for another customer's name.
-- **Notifications (not built yet; optional, low priority).** If `notify` is set, a POST of
-  `{name, event: issued|renewed|dropped|failed, not_after}`, signed with an
-  HMAC from `notify_secret_file`, fire-and-forget with a short timeout and
-  a few retries, never holding up an issuance. Lets the backend show
+- **Notifications.** If `notify` is set, a POST of `{event:
+  issued|renewed|dropped|failed, on_demand: true, name, hosts, not_after,
+  detail, time}` for on-demand names (configured certificates post
+  `{event, hosts, cert_file, key_file, not_after, time}`). With
+  `notify_secret_file` each is signed: `X-Koru-Signature: sha256=` and the
+  HMAC-SHA256 of the body in hex; `time` in the body lets the receiver
+  refuse an old one. In the background, three attempts with a short
+  timeout, never holding up an issuance. Lets the backend show
   "certificate active" next to a custom domain.
 - **Admin and logs.** A list of on-demand certificates: name, issued,
   expires, last ask answer, failure backoff. Events for issued, refused,
   failed and rate-limited.
-- **One instance only, for now.** Several koru instances sharing a
-  certificate store would each order the same name; that needs a lock per
-  name in the store (as Caddy has). Not designed yet.
+- **Several instances on one store** (as Caddy does it), for configured
+  and on-demand certificates alike. Three things make it work.
+  A lock per certificate (`acme::lock_store`: `flock` on
+  `<dir>/locks/<name>.lock`, gone with the process that holds it) is
+  held from before the order until the files are written; whoever comes
+  second finds the certificate file changed and loads it instead of
+  ordering. The account is created under the same kind of lock.
+  Challenge answers are written to the store while an order runs
+  (`<dir>/challenges/http/<token>`, `<dir>/challenges/alpn/<name>` with
+  the digest), because behind a load balancer the authority's check
+  reaches any instance: one that has no answer in memory reads the
+  file. Tokens and names are checked to be plain before they become
+  file names. And each instance follows the store: an on-demand
+  certificate is loaded from disk at first use, and the hourly pass
+  replaces in memory what another instance renewed and forgets what it
+  removed; configured certificates are reloaded when their files
+  change. Not shared: the ask cache and the limits (`issue_per_hour`,
+  ask calls), which count per instance, and failure backoff. The store
+  must be on a filesystem whose `flock` works across machines (NFS
+  mounted on Linux maps it to its own locks; some network filesystems
+  ignore it). Tried with two instances on one machine, not over a
+  network filesystem.
+- **ACME Renewal Information** (RFC 9773, `acme::Ari`). The authority
+  suggests a window for renewing each certificate; koru picks a moment
+  in it at random (as the RFC asks) and renews then, or at a third of
+  the lifetime left, whichever comes first. The answer is asked for
+  again after the authority's `Retry-After` (between 10 minutes and a
+  day); the moment picked stays unless the window moves. A renewal
+  names the certificate it replaces, which Let's Encrypt exempts from
+  its rate limits; if the authority refuses that, the order is placed
+  again without it. An authority without ARI changes nothing. No
+  account is created just to ask.
 - **Tests**: ask down (no issuance, a clean handshake failure, other sites
   unaffected); 100 handshakes at once for one new name (one order); 1,000
   random names (ask within its limits, nothing issued, memory bounded); a

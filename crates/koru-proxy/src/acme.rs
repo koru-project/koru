@@ -55,6 +55,9 @@ pub struct AcmeSettings {
     pub hook: Vec<String>,
     /// Told (a POST with JSON) after a certificate is issued or renewed.
     pub notify: Option<String>,
+    /// Signs what `notify` posts (HMAC-SHA256), so the receiver knows it
+    /// is from koru.
+    pub notify_secret: Option<String>,
 }
 
 /// The mode and group of the certificate and key files koru writes.
@@ -118,23 +121,233 @@ impl AcmeSettings {
 }
 
 /// Challenge responses being served right now: token to key authorization.
+///
+/// Also written to the certificate store while an order runs: when several
+/// koru instances share the store behind a load balancer, the authority's
+/// check may reach another instance than the one that placed the order,
+/// and that one answers from the file.
 #[derive(Debug, Default)]
-pub struct Challenges(Mutex<HashMap<String, String>>);
+pub struct Challenges {
+    live: Mutex<HashMap<String, String>>,
+    store: Option<PathBuf>,
+}
+
+/// A token as authorities make them (base64url): safe as a file name.
+fn token_is_plain(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 256 && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A host name that is safe as a file name: letters, digits, dots and
+/// hyphens, not starting with a dot.
+fn name_is_plain(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 253 && !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
 
 impl Challenges {
+    /// With the answers also kept in the certificate store.
+    pub fn in_store(acme_dir: &Path) -> Self {
+        Self { live: Mutex::default(), store: Some(acme_dir.join("challenges").join("http")) }
+    }
+
+    fn file(&self, token: &str) -> Option<PathBuf> {
+        self.store.as_ref().filter(|_| token_is_plain(token)).map(|dir| dir.join(token))
+    }
+
     /// The response for a request path, if it is a challenge we set up.
     pub fn answer(&self, path: &str) -> Option<String> {
         let token = path.strip_prefix(CHALLENGE_PATH)?;
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(token).cloned()
+        if let Some(value) = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(token) {
+            return Some(value.clone());
+        }
+        std::fs::read_to_string(self.file(token)?).ok()
     }
 
     fn insert(&self, token: String, value: String) {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(token, value);
+        if let Some(file) = self.file(&token)
+            && let Err(e) = write_private(&file, value.as_bytes())
+        {
+            log::warn!("acme: {}: {e}; other koru instances cannot answer this challenge", file.display());
+        }
+        self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(token, value);
     }
 
     fn remove(&self, token: &str) {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(token);
+        self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(token);
+        if let Some(file) = self.file(token) {
+            let _ = std::fs::remove_file(file);
+        }
     }
+}
+
+/// A lock in the certificate store, held while a certificate is ordered:
+/// koru instances that share the store order a name once, not once each.
+/// An advisory lock on a file; it ends with the process that holds it.
+pub struct StoreLock(#[allow(dead_code)] std::fs::File);
+
+/// Take the lock for `what` (a certificate's name, or `account`), waiting
+/// for whoever holds it.
+pub async fn lock_store(acme_dir: &Path, what: &str) -> Result<StoreLock, String> {
+    let safe: String = what.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') { c.to_ascii_lowercase() } else { '_' }).collect();
+    let path = acme_dir.join("locks").join(format!("{safe}.lock"));
+    tokio::task::spawn_blocking(move || {
+        use std::os::unix::fs::OpenOptionsExt;
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+        std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(failed)?;
+        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(&path).map_err(failed)?;
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).map_err(|e| failed(e.into()))?;
+        Ok(StoreLock(file))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// When a file was last written; `None` when it is not there.
+pub fn written(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// `notify`: a POST of JSON about a certificate, to a service that wants
+/// to know (a mail server that must reload, a backend that shows
+/// "certificate active"). In the background, three attempts; a failure is
+/// only logged. With a secret, the body is signed:
+/// `X-Koru-Signature: sha256=<HMAC-SHA256 of the body, hex>`, and the body
+/// carries `time` (seconds since 1970) so that an old one can be refused.
+#[derive(Clone)]
+pub struct Notifier {
+    url: String,
+    secret: Option<String>,
+    http: Arc<crate::client::Client>,
+}
+
+impl Notifier {
+    pub fn new(settings: &AcmeSettings, http: Arc<crate::client::Client>) -> Option<Self> {
+        Some(Self { url: settings.notify.clone()?, secret: settings.notify_secret.clone(), http })
+    }
+
+    pub fn signature(secret: &str, body: &[u8]) -> String {
+        use hmac::Mac;
+        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes a key of any length");
+        mac.update(body);
+        let hex: String = mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        format!("sha256={hex}")
+    }
+
+    pub fn send(&self, mut body: serde_json::Value) {
+        if let Some(map) = body.as_object_mut() {
+            map.insert("time".into(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()).into());
+        }
+        let body = body.to_string();
+        let mut headers = vec![("Content-Type", "application/json".to_string())];
+        if let Some(secret) = &self.secret {
+            headers.push(("X-Koru-Signature", Self::signature(secret, body.as_bytes())));
+        }
+        let (http, url) = (self.http.clone(), self.url.clone());
+        tokio::spawn(async move {
+            for attempt in 1..=3u64 {
+                match http.send("POST", &url, &headers, Some(body.clone().into()), Duration::from_secs(5)).await {
+                    Ok(a) if a.status < 300 => return,
+                    Ok(a) => log::warn!("acme: notify {url}: status {}", a.status),
+                    Err(e) => log::warn!("acme: notify {url}: {e}"),
+                }
+                tokio::time::sleep(Duration::from_secs(5 * attempt)).await;
+            }
+        });
+    }
+}
+
+/// The identifier ACME Renewal Information knows a certificate by.
+fn certificate_id(cert: &Path) -> Option<instant_acme::CertificateIdentifier<'static>> {
+    let pem = std::fs::read(cert).ok()?;
+    let (_, pem) = x509_parser::pem::parse_x509_pem(&pem).ok()?;
+    let der = pingora::tls::CertificateDer::from(pem.contents);
+    instant_acme::CertificateIdentifier::try_from(&der).ok().map(instant_acme::CertificateIdentifier::into_owned)
+}
+
+struct Suggested {
+    id: String,
+    renew_at: i64,
+    window: (i64, i64),
+    ask_again: Instant,
+}
+
+/// ACME Renewal Information (RFC 9773): the authority says when it would
+/// like each certificate renewed, which is how it asks for an early
+/// renewal (a revocation ahead, say) or spreads its load. koru picks a
+/// moment in the window it suggests and keeps to it. An authority without
+/// ARI, or one that cannot be reached, changes nothing: the certificate's
+/// age decides, as it also does when the window would be too late.
+#[derive(Default)]
+pub struct Ari(Mutex<HashMap<PathBuf, Suggested>>);
+
+/// A moment in the window, chosen at random as the RFC asks, so that the
+/// clients of an authority do not all come at once.
+fn moment_in(window: (i64, i64)) -> i64 {
+    let span = (window.1 - window.0).max(0) as u64;
+    let mut bytes = [0u8; 8];
+    if span == 0 || getrandom::fill(&mut bytes).is_err() {
+        return window.0;
+    }
+    window.0 + (u64::from_le_bytes(bytes) % span) as i64
+}
+
+impl Ari {
+    /// Whether the authority's window says this certificate should be
+    /// renewed now. `None`: it does not say.
+    pub async fn due(&self, account: &Account, cert: &Path) -> Option<bool> {
+        let id = certificate_id(cert)?;
+        let key = id.to_string();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+        let known = |all: &HashMap<PathBuf, Suggested>| all.get(cert).filter(|s| s.id == key).map(|s| (s.renew_at, s.window, s.ask_again));
+        let before = known(&self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if let Some((renew_at, _, ask_again)) = before
+            && Instant::now() < ask_again
+        {
+            return Some(now >= renew_at);
+        }
+        let (info, again) = match account.renewal_info(&id).await {
+            Ok(answer) => answer,
+            Err(instant_acme::Error::Unsupported(_)) => return None,
+            Err(e) => {
+                log::debug!("acme: renewal information for {}: {e}", cert.display());
+                // What was known still holds.
+                return before.map(|(renew_at, _, _)| now >= renew_at);
+            }
+        };
+        let window = (info.suggested_window.start.unix_timestamp(), info.suggested_window.end.unix_timestamp());
+        // The moment once picked stays, unless the window moved.
+        let renew_at = match before {
+            Some((renew_at, old, _)) if old == window => renew_at,
+            _ => {
+                let renew_at = moment_in(window);
+                log::info!("acme: {}: the authority suggests renewing between {} and {}; koru will at {}", cert.display(), crate::events::rfc3339(UNIX_EPOCH + Duration::from_secs(window.0.max(0) as u64)), crate::events::rfc3339(UNIX_EPOCH + Duration::from_secs(window.1.max(0) as u64)), crate::events::rfc3339(UNIX_EPOCH + Duration::from_secs(renew_at.max(0) as u64)));
+                renew_at
+            }
+        };
+        let ask_again = Instant::now() + again.clamp(Duration::from_secs(600), Duration::from_secs(86_400));
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(cert.to_path_buf(), Suggested { id: key, renew_at, window, ask_again });
+        Some(now >= renew_at)
+    }
+
+    /// For an order that renews `cert`: what to name as replaced, when the
+    /// authority has ARI (it then does not count the order against its
+    /// limits).
+    pub fn replaces(&self, cert: &Path) -> Option<instant_acme::CertificateIdentifier<'static>> {
+        let id = certificate_id(cert)?;
+        let known = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(cert).is_some_and(|s| s.id == id.to_string());
+        known.then_some(id)
+    }
+}
+
+/// A new order, named as the replacement of a certificate when the
+/// authority has ARI; if it does not take that, an order like any other.
+async fn new_order(account: &Account, identifiers: &[Identifier], replaces: Option<instant_acme::CertificateIdentifier<'static>>) -> Result<instant_acme::Order, String> {
+    if let Some(id) = replaces {
+        match account.new_order(&NewOrder::new(identifiers).replaces(id)).await {
+            Ok(order) => return Ok(order),
+            Err(e) => log::info!("acme: the authority did not take the order as a replacement ({e}); ordering anew"),
+        }
+    }
+    account.new_order(&NewOrder::new(identifiers)).await.map_err(|e| format!("new order: {e}"))
 }
 
 /// Seconds until the first certificate in a PEM file expires, and its whole
@@ -193,12 +406,20 @@ pub struct AcmeManager {
     /// Where DNS-01 records are published; HTTP-01 is used without it.
     pub dns: Option<crate::dns01::Publisher>,
     /// For `notify`.
-    pub http: Arc<crate::client::Client>,
+    pub notifier: Option<Notifier>,
+    pub ari: Ari,
+    pub account: tokio::sync::Mutex<Option<Account>>,
 }
 
 impl AcmeManager {
     async fn account(&self) -> Result<Account, String> {
-        account(&self.settings).await
+        let mut cached = self.account.lock().await;
+        if let Some(a) = cached.as_ref() {
+            return Ok(a.clone());
+        }
+        let a = account(&self.settings).await?;
+        *cached = Some(a.clone());
+        Ok(a)
     }
 }
 
@@ -211,6 +432,9 @@ pub async fn account(settings: &AcmeSettings) -> Result<Account, String> {
             None => Account::builder(),
         };
         let file = settings.account_file();
+        // Instances that share the store share the account: the first to
+        // come creates it, the others wait and read it.
+        let _lock = if file.is_file() { None } else { Some(lock_store(&settings.dir, "account").await?) };
         if let Ok(text) = std::fs::read_to_string(&file) {
             let credentials: AccountCredentials = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
             return builder().map_err(|e| e.to_string())?.from_credentials(credentials).await.map_err(|e| format!("restoring the ACME account: {e}"));
@@ -232,9 +456,9 @@ pub async fn account(settings: &AcmeSettings) -> Result<Account, String> {
 impl AcmeManager {
 
     /// Order, validate and store one certificate.
-    async fn issue(&self, account: &Account, site: &TlsFiles) -> Result<(), String> {
+    async fn issue(&self, account: &Account, site: &TlsFiles, replaces: Option<instant_acme::CertificateIdentifier<'static>>) -> Result<(), String> {
         let identifiers: Vec<Identifier> = site.hosts.iter().map(|h| Identifier::Dns(h.to_ascii_lowercase())).collect();
-        let mut order = account.new_order(&NewOrder::new(&identifiers)).await.map_err(|e| format!("new order: {e}"))?;
+        let mut order = new_order(account, &identifiers, replaces).await?;
 
         let mut tokens = Vec::new();
         let mut records = Vec::new();
@@ -313,31 +537,33 @@ impl AcmeManager {
                 Err(e) => log::warn!("acme: hook `{shown}` did not start: {e}"),
             });
         }
-        if let Some(url) = self.settings.notify.clone() {
-            let body = serde_json::json!({ "event": event, "hosts": site.hosts, "cert_file": site.cert, "key_file": site.key, "not_after": not_after });
-            let http = self.http.clone();
-            tokio::spawn(async move {
-                for attempt in 1..=3u64 {
-                    match http.send("POST", &url, &[("Content-Type", "application/json".to_string())], Some(body.to_string().into()), Duration::from_secs(5)).await {
-                        Ok(a) if a.status < 300 => return,
-                        Ok(a) => log::warn!("acme: notify {url}: status {}", a.status),
-                        Err(e) => log::warn!("acme: notify {url}: {e}"),
-                    }
-                    tokio::time::sleep(Duration::from_secs(5 * attempt)).await;
-                }
-            });
+        if let Some(notifier) = &self.notifier {
+            notifier.send(serde_json::json!({ "event": event, "hosts": site.hosts, "cert_file": site.cert, "key_file": site.key, "not_after": not_after }));
         }
     }
 
     /// One pass over all sites. Returns whether any certificate changed.
     async fn check(&self, backoff: &mut HashMap<String, (Instant, u32)>) -> bool {
         let sites = self.sites.load_full();
-        let due: Vec<&TlsFiles> = sites
-            .iter()
-            .filter(|s| s.acme)
-            .filter(|s| validity(&s.cert).is_none_or(|(left, lifetime)| due_for_renewal(left, lifetime)))
-            .filter(|s| backoff.get(&s.cert).is_none_or(|(next, _)| Instant::now() >= *next))
-            .collect();
+        // The authority's renewal window is asked about only once there is
+        // an account: none is created just to ask.
+        let has_account = self.settings.account_file().is_file();
+        let mut due = Vec::new();
+        for site in sites.iter().filter(|s| s.acme) {
+            if backoff.get(&site.cert).is_some_and(|(next, _)| Instant::now() < *next) {
+                continue;
+            }
+            let by_age = validity(&site.cert).is_none_or(|(left, lifetime)| due_for_renewal(left, lifetime));
+            let by_window = !by_age
+                && has_account
+                && match self.account().await {
+                    Ok(account) => self.ari.due(&account, Path::new(&site.cert)).await == Some(true),
+                    Err(_) => false,
+                };
+            if by_age || by_window {
+                due.push((site, by_window, written(Path::new(&site.cert))));
+            }
+        }
         if due.is_empty() {
             return false;
         }
@@ -349,14 +575,30 @@ impl AcmeManager {
             }
         };
         let mut changed = false;
-        for site in due {
+        for (site, by_window, before) in due {
             let names = site.hosts.join(", ");
+            // One order per certificate among the instances that share
+            // the store: whoever comes second finds it done.
+            let _lock = match lock_store(&self.settings.dir, &site.cert.rsplit('/').next().unwrap_or(&site.cert).replace(".crt", "")).await {
+                Ok(lock) => lock,
+                Err(e) => {
+                    log::error!("acme: {names}: {e}");
+                    continue;
+                }
+            };
+            if written(Path::new(&site.cert)) != before {
+                log::info!("acme: the certificate for {names} was renewed by another koru");
+                changed = true;
+                continue;
+            }
             match validity(&site.cert) {
+                Some((left, lifetime)) if by_window => log::info!("acme: requesting a certificate for {names} (the authority's renewal window has come; the current one has {} of {} days left)", left / 86_400, lifetime / 86_400),
                 Some((left, lifetime)) => log::info!("acme: requesting a certificate for {names} (the current one has {} of {} days left)", left / 86_400, lifetime / 86_400),
                 None => log::info!("acme: requesting a certificate for {names} (none stored yet)"),
             }
             let renewing = validity(&site.cert).is_some();
-            match self.issue(&account, site).await {
+            let replaces = if renewing { self.ari.replaces(Path::new(&site.cert)) } else { None };
+            match self.issue(&account, site, replaces).await {
                 Ok(()) => {
                     backoff.remove(&site.cert);
                     changed = true;
@@ -383,17 +625,53 @@ pub const ACME_TLS_ALPN: &[u8] = b"acme-tls/1";
 /// TLS-ALPN-01 challenge certificates being served right now, by name.
 /// `stream::Router` answers a hello that offers `acme-tls/1` with one of
 /// these, on a TLS setup of its own, and closes.
+///
+/// As with [`Challenges`], the digest is also kept in the certificate
+/// store while the order runs, for the other instances that share it.
 #[derive(Default)]
-pub struct AlpnChallenges(Mutex<HashMap<String, Arc<pingora::tls::sign::CertifiedKey>>>);
+pub struct AlpnChallenges {
+    live: Mutex<HashMap<String, Arc<pingora::tls::sign::CertifiedKey>>>,
+    store: Option<PathBuf>,
+}
 
 impl AlpnChallenges {
+    pub fn in_store(acme_dir: &Path) -> Self {
+        Self { live: Mutex::default(), store: Some(acme_dir.join("challenges").join("alpn")) }
+    }
+
+    fn file(&self, name: &str) -> Option<PathBuf> {
+        self.store.as_ref().filter(|_| name_is_plain(name)).map(|dir| dir.join(name.to_ascii_lowercase()))
+    }
+
     pub fn get(&self, name: &str) -> Option<Arc<pingora::tls::sign::CertifiedKey>> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name).cloned()
+        if let Some(live) = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name) {
+            return Some(live.clone());
+        }
+        // Another instance's order: the digest it left in the store.
+        let hex = std::fs::read_to_string(self.file(name)?).ok()?;
+        let hex = hex.trim();
+        if hex.len() != 64 || !hex.is_ascii() {
+            return None;
+        }
+        let digest: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)).collect::<Result<_, _>>().ok()?;
+        Self::certificate(name, &digest).ok()
+    }
+
+    fn insert(&self, name: &str, digest: &[u8]) -> Result<(), String> {
+        let certified = Self::certificate(name, digest)?;
+        if let Some(file) = self.file(name) {
+            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            if let Err(e) = write_private(&file, hex.as_bytes()) {
+                log::warn!("acme: {}: {e}; other koru instances cannot answer this challenge", file.display());
+            }
+        }
+        self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_string(), certified);
+        Ok(())
     }
 
     /// The self-signed certificate for `name` carrying the acmeIdentifier
     /// extension with the key authorization's digest.
-    fn insert(&self, name: &str, digest: &[u8]) -> Result<(), String> {
+    fn certificate(name: &str, digest: &[u8]) -> Result<Arc<pingora::tls::sign::CertifiedKey>, String> {
         use pingora::tls::{CertificateDer, CryptoProvider, PrivateKeyDer};
         let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
         let mut params = rcgen::CertificateParams::new(vec![name.to_string()]).map_err(|e| e.to_string())?;
@@ -402,13 +680,14 @@ impl AlpnChallenges {
         pingora::tls::install_default_crypto_provider();
         let provider = CryptoProvider::get_default().ok_or("no TLS crypto provider is installed")?;
         let signing = provider.key_provider.load_private_key(PrivateKeyDer::Pkcs8(key.serialize_der().into())).map_err(|e| e.to_string())?;
-        let certified = pingora::tls::sign::CertifiedKey::new(vec![CertificateDer::from(cert.der().to_vec())], signing);
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_string(), Arc::new(certified));
-        Ok(())
+        Ok(Arc::new(pingora::tls::sign::CertifiedKey::new(vec![CertificateDer::from(cert.der().to_vec())], signing)))
     }
 
     fn remove(&self, name: &str) {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name);
+        self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name);
+        if let Some(file) = self.file(name) {
+            let _ = std::fs::remove_file(file);
+        }
     }
 }
 
@@ -422,13 +701,24 @@ pub struct OnDemandIssuer {
     pub http_listening: bool,
     pub https_listening: bool,
     pub account: tokio::sync::Mutex<Option<Account>>,
+    pub ari: Ari,
 }
 
 impl OnDemandIssuer {
-    async fn order(&self, account: &Account, name: &str, kind: crate::ondemand::Challenge) -> Result<(String, String), String> {
+    async fn account(&self) -> Result<Account, String> {
+        let mut cached = self.account.lock().await;
+        if let Some(a) = cached.as_ref() {
+            return Ok(a.clone());
+        }
+        let a = account(&self.settings).await?;
+        *cached = Some(a.clone());
+        Ok(a)
+    }
+
+    async fn order(&self, account: &Account, name: &str, kind: crate::ondemand::Challenge, replaces: Option<instant_acme::CertificateIdentifier<'static>>) -> Result<(String, String), String> {
         use crate::ondemand::Challenge;
         let identifiers = [Identifier::Dns(name.to_string())];
-        let mut order = account.new_order(&NewOrder::new(&identifiers)).await.map_err(|e| format!("new order: {e}"))?;
+        let mut order = new_order(account, &identifiers, replaces).await?;
         let mut token = None;
         let outcome = async {
             let mut authorizations = order.authorizations();
@@ -473,19 +763,17 @@ impl OnDemandIssuer {
 
 #[async_trait]
 impl crate::ondemand::Issue for OnDemandIssuer {
-    async fn issue(&self, name: &str, challenges: &[crate::ondemand::Challenge]) -> Result<(String, String), String> {
+    async fn renewal_due(&self, cert: &Path) -> Option<bool> {
+        // The certificate was ordered with an account; none is made to ask.
+        if !self.settings.account_file().is_file() {
+            return None;
+        }
+        self.ari.due(&self.account().await.ok()?, cert).await
+    }
+
+    async fn issue(&self, name: &str, challenges: &[crate::ondemand::Challenge], replacing: Option<&Path>) -> Result<(String, String), String> {
         use crate::ondemand::Challenge;
-        let account = {
-            let mut cached = self.account.lock().await;
-            match cached.as_ref() {
-                Some(a) => a.clone(),
-                None => {
-                    let a = account(&self.settings).await?;
-                    *cached = Some(a.clone());
-                    a
-                }
-            }
-        };
+        let account = self.account().await?;
         let usable: Vec<Challenge> = challenges.iter().copied().filter(|c| match c {
             Challenge::TlsAlpn01 => self.https_listening,
             Challenge::Http01 => self.http_listening,
@@ -495,7 +783,7 @@ impl crate::ondemand::Issue for OnDemandIssuer {
         }
         let mut errors = Vec::new();
         for kind in usable {
-            match self.order(&account, name, kind).await {
+            match self.order(&account, name, kind, replacing.and_then(|cert| self.ari.replaces(cert))).await {
                 Ok(pem) => return Ok(pem),
                 Err(e) => errors.push(e),
             }
@@ -508,8 +796,14 @@ impl crate::ondemand::Issue for OnDemandIssuer {
 impl BackgroundService for AcmeManager {
     async fn start(&self, mut shutdown: ShutdownWatch) {
         let mut backoff = HashMap::new();
+        // When each certificate file was written: another koru sharing the
+        // store may renew one, and this one must then load it.
+        let files = |sites: &[TlsFiles]| sites.iter().filter(|s| s.acme).map(|s| written(Path::new(&s.cert))).collect::<Vec<_>>();
+        let mut seen = files(&self.sites.load());
         loop {
-            if self.check(&mut backoff).await {
+            let ordered = self.check(&mut backoff).await;
+            let now = files(&self.sites.load());
+            if ordered || std::mem::replace(&mut seen, now.clone()) != now {
                 match CertTable::load(&self.sites.load()) {
                     Ok(table) => self.resolver.replace(table),
                     Err(e) => log::error!("acme: new certificate not loaded: {e}"),
@@ -530,7 +824,7 @@ mod tests {
 
     #[test]
     fn file_names_are_safe() {
-        let s = AcmeSettings { dir: "/var/lib/koru/acme".into(), email: None, directory: LETS_ENCRYPT.into(), root_cert: None, dns: None, on_demand: None, files: FilePerms::default(), hook: vec![], notify: None };
+        let s = AcmeSettings { dir: "/var/lib/koru/acme".into(), email: None, directory: LETS_ENCRYPT.into(), root_cert: None, dns: None, on_demand: None, files: FilePerms::default(), hook: vec![], notify: None, notify_secret: None };
         assert_eq!(s.files_for("*.home.example.com").0, "/var/lib/koru/acme/certs/_.home.example.com.crt");
         assert_eq!(s.files_for("Example.com"), ("/var/lib/koru/acme/certs/example.com.crt".into(), "/var/lib/koru/acme/certs/example.com.key".into()));
         assert_eq!(s.files_for("../../etc/x").0, "/var/lib/koru/acme/certs/.._.._etc_x.crt");
@@ -556,6 +850,62 @@ mod tests {
         write_private(&file, b"k").unwrap();
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn instances_that_share_a_store() {
+        let dir = std::env::temp_dir().join(format!("koru-acme-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // HTTP-01: what one instance sets up, the other answers; nothing is left behind.
+        let (a, b) = (Challenges::in_store(&dir), Challenges::in_store(&dir));
+        a.insert("tok_-9".into(), "tok_-9.thumb".into());
+        assert_eq!(b.answer("/.well-known/acme-challenge/tok_-9").as_deref(), Some("tok_-9.thumb"));
+        // A token is never a path.
+        std::fs::write(dir.join("secret"), "x").unwrap();
+        for bad in ["../secret", "..%2Fsecret", "a/b", "", "tok.9"] {
+            assert_eq!(b.answer(&format!("/.well-known/acme-challenge/{bad}")), None, "{bad}");
+        }
+        a.remove("tok_-9");
+        assert_eq!(b.answer("/.well-known/acme-challenge/tok_-9"), None);
+        assert_eq!(Challenges::default().answer("/.well-known/acme-challenge/tok_-9"), None);
+
+        // TLS-ALPN-01: the digest travels, each instance makes its own certificate.
+        let (a, b) = (AlpnChallenges::in_store(&dir), AlpnChallenges::in_store(&dir));
+        a.insert("shop.example", &[7u8; 32]).unwrap();
+        assert!(a.get("shop.example").is_some() && b.get("shop.example").is_some());
+        assert!(b.get("other.example").is_none() && b.get("../secret").is_none() && b.get(".hidden").is_none());
+        a.remove("shop.example");
+        assert!(b.get("shop.example").is_none());
+
+        // The lock: the second waits for the first.
+        let first = lock_store(&dir, "shop.example").await.unwrap();
+        let other = lock_store(&dir, "other.example").await.unwrap();
+        let second = tokio::spawn({ let dir = dir.clone(); async move { lock_store(&dir, "shop.example").await.map(|_| Instant::now()) } });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!second.is_finished(), "the lock is held");
+        let released = Instant::now();
+        drop(first);
+        assert!(second.await.unwrap().unwrap() >= released);
+        drop(other);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn notifications_are_signed() {
+        // RFC 4231, test case 2.
+        assert_eq!(Notifier::signature("Jefe", b"what do ya want for nothing?"), "sha256=5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    }
+
+    #[test]
+    fn a_moment_in_the_renewal_window() {
+        for _ in 0..200 {
+            let t = moment_in((1000, 2000));
+            assert!((1000..2000).contains(&t));
+        }
+        assert_eq!(moment_in((500, 500)), 500);
+        assert_eq!(moment_in((500, 400)), 500);
+        // A self-signed certificate has no authority key identifier: no ARI.
+        assert!(certificate_id(Path::new("/nonexistent")).is_none());
     }
 
     #[test]

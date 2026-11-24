@@ -12,11 +12,11 @@ set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 cleanup() {
-    kill $up $ask $waf 2>/dev/null
+    kill $up $ask $waf $second 2>/dev/null
     docker rm -f koru-pebble koru-challtestsrv >/dev/null 2>&1
     rm -rf "$work"
 }
-up= ask= waf=
+up= ask= waf= second=
 trap cleanup EXIT
 fail=0
 koru="$root/target/release/koru"
@@ -63,31 +63,40 @@ class H(BaseHTTPRequestHandler):
         with open(log, 'a') as f: f.write(name + "\n")
         ok = name in open(allow).read().split()
         self.send_response(200 if ok else 404); self.send_header('Content-Length', '0'); self.end_headers()
+    # What koru's `notify` posts: the signature and the body, one line each.
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get('Content-Length', 0))).decode()
+        with open(log + '.notified', 'a') as f: f.write(self.headers.get('X-Koru-Signature', '-') + ' ' + body + "\n")
+        self.send_response(204); self.end_headers()
     def log_message(self, *a): pass
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
 PY
-printf 'shop.customer.test\nmany.customer.test\nhttp.customer.test\nlate.customer.test\n' > "$work/allow"
+printf 'shop.customer.test\nmany.customer.test\nhttp.customer.test\nlate.customer.test\nsecond.customer.test\nthird.customer.test\n' > "$work/allow"
+printf 'a-secret-shared-with-the-backend' > "$work/notify-secret"
 : > "$work/asked"
 
+# config CHALLENGES [FILE HTTP-PORT HTTPS-PORT]: the first koru's file, or a
+# second koru's that shares the certificate store and has no admin.
 config() {
-cat > "$work/koru.toml" <<TOML
+local file=${2:-$work/koru.toml} http=${3:-5002} https=${4:-5001}
+cat > "$file" <<TOML
 [server]
-listen_http = ["127.0.0.1:5002"]
-listen_https = ["127.0.0.1:5001"]
+listen_http = ["127.0.0.1:$http"]
+listen_https = ["127.0.0.1:$https"]
 event_log = "$work/events.jsonl"
 
 [server.acme]
 dir = "$work/acme"
 directory = "https://localhost:14000/dir"
 root_cert = "$work/pebble-root.pem"
+notify = "http://127.0.0.1:19602/tls-events"
+notify_secret_file = "$work/notify-secret"
 
 [server.acme.on_demand]
 ask = "http://127.0.0.1:19602/tls-allowed"
 challenges = [$1]
 
-[admin]
-listen = "127.0.0.1:19690"
-db = "$work/admin.db"
+$([ "$file" = "$work/koru.toml" ] && printf '[admin]\nlisten = "127.0.0.1:19690"\ndb = "%s/admin.db"\n' "$work")
 
 [[site]]
 hosts = ["static.test"]
@@ -134,10 +143,40 @@ for _ in $(seq 100); do [ "$(served)" -ge 50 ] && break; sleep 0.3; done
 check "50 at once: one order"               "1"                           "$(grep -c 'ordering a certificate for many.customer.test' "$work/koru.log")"
 check "… every one served"                  "50"                          "$(served)"
 
+# What the backend is told, signed with the shared secret.
+sleep 0.5
+told=$(grep '"name":"shop.customer.test"' "$work/asked.notified" | head -1)
+check "notify: the backend is told"         '"event":"issued"'            "$told"
+check "… with when it expires"              '"not_after":1'               "$told"
+check "… signed with the secret"            "valid" "$(python3 -I -c "
+import hmac, hashlib, sys
+sig, body = sys.argv[1].split(' ', 1)
+print('valid' if hmac.compare_digest(sig, 'sha256=' + hmac.new(b'a-secret-shared-with-the-backend', body.encode(), hashlib.sha256).hexdigest()) else 'invalid: ' + sig)" "$told")"
+
+# A second koru on other ports, sharing the certificate store. Pebble only
+# ever checks on the first one's ports: an order placed by the second is
+# validated at the first, which answers from the store.
+handshake2() { echo | timeout 20 openssl s_client -connect 127.0.0.1:5011 -servername "$1" 2>&1 | grep -E "^(issuer|subject)=|alert|errno|no peer certificate" | tr '\n' ' '; }
+config '"tls-alpn-01"' "$work/second.toml" 5012 5011
+"$koru" run -c "$work/second.toml" > "$work/second.log" 2>&1 & second=$!
+for _ in $(seq 50); do curl -sk --max-time 2 --resolve static.test:5011:127.0.0.1 https://static.test:5011/ | grep -q app && break; sleep 0.1; done
+check "second koru: a name the first has"   "issuer=CN=Pebble Intermediate" "$(handshake2 shop.customer.test)"
+check "… from the store, without an order"  "0"                           "$(grep -c 'ordering' "$work/second.log")"
+check "second koru orders a new name"       "issuer=CN=Pebble Intermediate" "$(handshake2 second.customer.test)"
+check "… the first answered the challenge"  "1 0"                         "$(grep -c 'ordering a certificate for second.customer.test' "$work/second.log") $(grep -c 'ordering a certificate for second.customer.test' "$work/koru.log")"
+check "… and the first serves it too"       "issuer=CN=Pebble Intermediate" "$(handshake second.customer.test)"
+check "… without an order of its own"       "0"                           "$(grep -c 'ordering a certificate for second.customer.test' "$work/koru.log")"
+check "nothing left of the challenges"      "0"                           "$(find "$work/acme/challenges" -type f 2>/dev/null | wc -l | tr -d ' ')"
+
 # HTTP-01, after a reload that changes the challenge.
 config '"http-01"'
 kill -HUP $waf; sleep 1
 check "HTTP-01: issued"                     "issuer=CN=Pebble Intermediate" "$(handshake http.customer.test)"
+config '"http-01"' "$work/second.toml" 5012 5011
+kill -HUP $second; sleep 1
+check "second koru, HTTP-01: issued"        "issuer=CN=Pebble Intermediate" "$(handshake2 third.customer.test)"
+check "… ordered by the second only"        "1 0"                         "$(grep -c 'ordering a certificate for third.customer.test' "$work/second.log") $(grep -c 'ordering a certificate for third.customer.test' "$work/koru.log")"
+kill $second 2>/dev/null; second=
 
 # Random names from one client: the backend is asked at most 10 times a minute.
 before=$(wc -l < "$work/asked")
@@ -159,6 +198,9 @@ kill $waf; wait $waf 2>/dev/null
 for _ in $(seq 50); do get static.test | grep -q app && break; sleep 0.1; done
 check "after a restart: from disk"          "issuer=CN=Pebble Intermediate" "$(handshake many.customer.test)"
 check "… no new order"                      "0"                           "$(grep -c 'ordering' "$work/koru2.log")"
+# ACME Renewal Information: the authority's window for each stored certificate.
+for _ in $(seq 50); do grep -q 'the authority suggests renewing' "$work/koru2.log" && break; sleep 0.1; done
+check "ARI: the authority's renewal window is asked for" "the authority suggests renewing between 20" "$(grep 'shop.customer.test' "$work/koru2.log")"
 api=http://127.0.0.1:19690/api/v1
 for _ in $(seq 50); do curl -s "$api/auth/state" > /dev/null && break; sleep 0.1; done
 curl -s -c "$work/jar" -X POST -H 'X-Koru: 1' -H 'Content-Type: application/json' -d '{"username":"admin","password":"correct-horse-battery"}' "$api/auth/login" > /dev/null
@@ -167,5 +209,5 @@ check "admin: the certificates listed"      '"name":"many.customer.test"' "$od"
 check "admin: the CA's limit shown"         '"orders_3h_limit":300'       "$od"
 [ "$(stat -c %a "$work/acme/on-demand/shop.customer.test.key")" = 600 ] && echo "ok    keys readable by koru only" || { echo "FAIL  key mode"; fail=1; }
 
-[ $fail = 0 ] && echo "all passed" || { echo "--- koru log"; tail -25 "$work/koru.log"; }
+[ $fail = 0 ] && echo "all passed" || { for f in koru second koru2; do echo "--- $f log"; grep -v pingora_core "$work/$f.log" | tail -14 | cut -c1-260; done; }
 exit $fail

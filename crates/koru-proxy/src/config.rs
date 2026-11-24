@@ -288,6 +288,7 @@ struct RawAcme {
     #[serde(default)]
     hook: Vec<String>,
     notify: Option<String>,
+    notify_secret_file: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1014,7 +1015,18 @@ impl Config {
                 if a.notify.as_deref().is_some_and(|u| !(u.starts_with("http://") || u.starts_with("https://"))) {
                     return invalid("server.acme.notify must be an http:// or https:// URL");
                 }
-                Some(AcmeSettings { dir: a.dir.into(), email: a.email, directory, root_cert: a.root_cert, dns, on_demand, files, hook: a.hook, notify: a.notify })
+                let notify_secret = match &a.notify_secret_file {
+                    Some(_) if a.notify.is_none() => return invalid("server.acme.notify_secret_file signs what `notify` posts; there is no `notify`"),
+                    Some(file) => {
+                        let secret = std::fs::read_to_string(file).map_err(|e| ConfigError::Invalid(format!("server.acme.notify_secret_file {file}: {e}")))?.trim().to_string();
+                        if secret.len() < 16 {
+                            return invalid(format!("server.acme.notify_secret_file {file}: a secret of at least 16 characters is needed"));
+                        }
+                        Some(secret)
+                    }
+                    None => None,
+                };
+                Some(AcmeSettings { dir: a.dir.into(), email: a.email, directory, root_cert: a.root_cert, dns, on_demand, files, hook: a.hook, notify: a.notify, notify_secret })
             }
             None => None,
         };

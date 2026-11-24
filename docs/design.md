@@ -602,9 +602,51 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   always exists, so a reload can add the first HTTPS listener. UDP ports
   use the same `Bound` (`udp.rs`); removing one ends its sessions. Ports
   below 1024 need `CAP_NET_BIND_SERVICE` for as long as koru runs, not
-  only at start. Only `[admin]` and `threads` still need a restart; a
-  zero-downtime binary upgrade (Pingora's socket handover) is a separate
-  matter and not done. Tested by `scripts/listeners-test.sh`.
+  only at start. Only `[admin]` and `threads` still need a restart.
+  Tested by `scripts/listeners-test.sh`.
+
+- **Upgrades without dropped connections** (`upgrade.rs`), for servers.
+  The way Pingora, nginx (USR2) and HAProxy (`expose-fd listeners`) do
+  it: the new process receives the listening sockets from the old one
+  over a Unix socket (`SCM_RIGHTS`), so the kernel's accept queues are
+  never closed and no connection is refused. Pingora's own
+  implementation is not used because koru binds and accepts itself
+  (previous item) and Pingora's needs `unsafe`; koru's uses `rustix`'s
+  safe API. The steps, in lockstep over `server.upgrade_socket`:
+  1. The new koru (`koru run --upgrade`) loads its configuration first.
+     One that does not load ends it there: the old koru never hears of it.
+  2. It connects; the old koru checks that the caller is its own user
+     (`SO_PEERCRED`; the socket is also mode 600) and sends each
+     listening socket with its kind and address (`tcp`, `udp`, `admin`).
+     The old one keeps accepting meanwhile.
+  3. The new koru uses the sockets its configuration names, binds what
+     is new, drops the rest, and once its services run says `ready`.
+     If it dies before that, the old koru logs it and carries on.
+  4. On `ready` the old koru stops accepting (`Bound::retire`; both were
+     accepting until then, so nothing waits), keeps serving its open
+     connections until none are left or `upgrade_drain_secs` pass, and
+     ends itself. The new koru now owns the upgrade socket and can be
+     taken over from in turn.
+  `SIGUSR2` makes a koru start its replacement itself (same program path
+  and arguments, taken at start, plus `--upgrade`), which keeps the new
+  process inside a systemd service; it then tells systemd `MAINPID`
+  (`Type=notify`, `NotifyAccess=all`; `deploy/systemd/koru.service`).
+  The replacement is started through a go-between that exits at once
+  (`upgrade::detach`), so that it is systemd's child and not the old
+  koru's: systemd, on a stop, waits only for a main process that is its
+  own child and kills any other outright (seen in a trial: `status=9/KILL`
+  on the first `systemctl stop` after an upgrade). Tried under a transient
+  `systemd --user` service: two upgrades, a reload, a clean stop.
+  Not carried over: rate-limit counters, the in-memory request log, UDP
+  sessions (a flow's next datagram opens a new session in the new koru),
+  health-check state (re-learned at start). Two korus write the event
+  and access logs for the drain period: lines are appended whole, so
+  they interleave but do not mix. Not for containers: there the
+  orchestrator starts the new one and stops the old. Systemd socket
+  activation was the alternative; it needs systemd to know every
+  listener, which fights listeners that follow the configuration.
+  Tested by `scripts/upgrade-test.sh`: requests without a pause through
+  three upgrades, a slow request and a long TCP connection in flight.
 
 - **The PROXY protocol, against HAProxy's specification**
   (proxy-protocol.txt, read November 2026). Receiving, from
@@ -1064,16 +1106,6 @@ Asked for and not built yet, with how each would be done.
   crawlers by verified reverse DNS, the ACME challenge path. It stops
   scripts that do not run JavaScript, not a headless browser: say so in
   the docs. No third-party CAPTCHA. Milestone 5's "bot challenge".
-- **Zero-downtime binary upgrades.** A new koru process takes over the
-  listening sockets and the old one finishes its connections, as nginx's
-  USR2 upgrade and HAProxy's reload do. Two ways: systemd socket
-  activation (systemd holds the sockets and hands them to each new
-  process: least code, systemd only), or koru's own handover (the new
-  process asks the old for its sockets over a Unix socket, `SCM_RIGHTS`;
-  works in containers too). `listeners::Bound` is where either plugs in:
-  it would accept sockets it is given, not only ones it binds. In-memory
-  state (rate-limit counters, the request log) starts empty in the new
-  process; certificates and events are on disk.
 - **Plugins or scripting.** Not Rust dynamic libraries (no stable ABI:
   a plugin built with another compiler version can crash the proxy). In
   order of preference: (1) the hooks koru already has, made general: a

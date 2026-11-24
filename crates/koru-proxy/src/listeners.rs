@@ -16,6 +16,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::os::fd::OwnedFd;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,10 +29,14 @@ use pingora::services::background::BackgroundService;
 use tokio::sync::mpsc;
 
 /// A socket koru listens on.
-pub trait Bind: Sized + Send + 'static {
+pub trait Bind: Sized + Send + From<OwnedFd> + Into<OwnedFd> + 'static {
     /// "tcp" or "udp", for messages.
     const KIND: &'static str;
     fn bind(addr: SocketAddr) -> std::io::Result<Self>;
+    /// Another handle on the same socket: one stays here, to hand to the
+    /// next koru at an upgrade.
+    fn another(&self) -> std::io::Result<Self>;
+    fn nonblocking(&self) -> std::io::Result<()>;
 }
 
 /// The backlog Pingora asks for.
@@ -46,6 +52,12 @@ impl Bind for std::net::TcpListener {
         socket.set_nonblocking(true)?;
         Ok(socket.into())
     }
+    fn another(&self) -> std::io::Result<Self> {
+        self.try_clone()
+    }
+    fn nonblocking(&self) -> std::io::Result<()> {
+        self.set_nonblocking(true)
+    }
 }
 
 impl Bind for std::net::UdpSocket {
@@ -54,6 +66,12 @@ impl Bind for std::net::UdpSocket {
         let s = std::net::UdpSocket::bind(addr)?;
         s.set_nonblocking(true)?;
         Ok(s)
+    }
+    fn another(&self) -> std::io::Result<Self> {
+        self.try_clone()
+    }
+    fn nonblocking(&self) -> std::io::Result<()> {
+        self.set_nonblocking(true)
     }
 }
 
@@ -66,7 +84,8 @@ pub enum Change<S> {
 /// New sockets bound and waiting, and addresses to retire: the result of
 /// [`Bound::prepare`]. Dropping it closes the new sockets again.
 pub struct Prepared<S> {
-    add: Vec<(SocketAddr, S)>,
+    /// The socket to serve on, and a second handle to keep.
+    add: Vec<(SocketAddr, S, S)>,
     remove: Vec<SocketAddr>,
 }
 
@@ -78,7 +97,10 @@ impl<S> Prepared<S> {
 
 /// The addresses of one kind that koru listens on now.
 pub struct Bound<S> {
-    active: Mutex<HashSet<SocketAddr>>,
+    /// Each address in use, with a handle on its socket.
+    active: Mutex<HashMap<SocketAddr, S>>,
+    /// Set when the next koru has taken over: nothing is bound again.
+    retired: AtomicBool,
     tx: mpsc::UnboundedSender<Change<S>>,
     rx: Mutex<Option<mpsc::UnboundedReceiver<Change<S>>>>,
 }
@@ -86,27 +108,66 @@ pub struct Bound<S> {
 impl<S: Bind> Bound<S> {
     pub fn new() -> Arc<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
-        Arc::new(Self { active: Mutex::default(), tx, rx: Mutex::new(Some(rx)) })
+        Arc::new(Self { active: Mutex::default(), retired: AtomicBool::new(false), tx, rx: Mutex::new(Some(rx)) })
     }
 
     /// Bind what `wanted` adds to the addresses in use. Nothing changes
     /// yet; on an error nothing stays bound.
     pub fn prepare(&self, wanted: &[SocketAddr]) -> Result<Prepared<S>, String> {
+        self.prepare_with(wanted, &mut HashMap::new())
+    }
+
+    /// The same, using the sockets in `inherited` (taken over from the
+    /// koru before this one) for their addresses rather than binding anew.
+    pub fn prepare_with(&self, wanted: &[SocketAddr], inherited: &mut HashMap<SocketAddr, S>) -> Result<Prepared<S>, String> {
+        if self.retired.load(Ordering::Acquire) {
+            // The next koru has the listeners: a reload here binds nothing.
+            return Ok(Prepared { add: vec![], remove: vec![] });
+        }
         let active = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let wanted: HashSet<SocketAddr> = wanted.iter().copied().collect();
         let mut add = Vec::new();
-        let mut new: Vec<&SocketAddr> = wanted.difference(&active).collect();
+        let mut new: Vec<&SocketAddr> = wanted.iter().filter(|a| !active.contains_key(a)).collect();
         new.sort();
         for addr in new {
-            let socket = S::bind(*addr).map_err(|e| {
+            let fail = |e: std::io::Error| {
                 let hint = if e.kind() == std::io::ErrorKind::PermissionDenied && addr.port() < 1024 { " (ports below 1024 need CAP_NET_BIND_SERVICE)" } else { "" };
                 format!("cannot listen on {} {addr}: {e}{hint}", S::KIND)
-            })?;
-            add.push((*addr, socket));
+            };
+            let socket = match inherited.remove(addr) {
+                Some(s) => {
+                    s.nonblocking().map_err(fail)?;
+                    s
+                }
+                None => S::bind(*addr).map_err(fail)?,
+            };
+            let kept = socket.another().map_err(fail)?;
+            add.push((*addr, socket, kept));
         }
-        let mut remove: Vec<SocketAddr> = active.difference(&wanted).copied().collect();
+        let mut remove: Vec<SocketAddr> = active.keys().filter(|a| !wanted.contains(a)).copied().collect();
         remove.sort();
         Ok(Prepared { add, remove })
+    }
+
+    /// A handle on every socket in use, for the koru that takes over.
+    pub fn handover(&self) -> std::io::Result<Vec<(SocketAddr, OwnedFd)>> {
+        let active = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out = Vec::new();
+        for (addr, socket) in active.iter() {
+            out.push((*addr, socket.another()?.into()));
+        }
+        out.sort_by_key(|(a, _)| *a);
+        Ok(out)
+    }
+
+    /// Stop listening, for good: the next koru has the sockets.
+    /// Connections already accepted go on.
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+        let mut active = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (addr, _) in active.drain() {
+            let _ = self.tx.send(Change::Remove(addr));
+        }
     }
 
     /// Put a prepared change in force.
@@ -119,8 +180,8 @@ impl<S: Bind> Bound<S> {
             log::info!("no longer listening on {} {addr}", S::KIND);
             let _ = self.tx.send(Change::Remove(addr));
         }
-        for (addr, socket) in prepared.add {
-            active.insert(addr);
+        for (addr, socket, kept) in prepared.add {
+            active.insert(addr, kept);
             log::info!("listening on {} {addr}", S::KIND);
             let _ = self.tx.send(Change::Add(addr, socket));
         }
@@ -132,7 +193,7 @@ impl<S: Bind> Bound<S> {
     }
 
     pub fn addresses(&self) -> Vec<SocketAddr> {
-        let mut v: Vec<SocketAddr> = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().copied().collect();
+        let mut v: Vec<SocketAddr> = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().copied().collect();
         v.sort();
         v
     }
@@ -142,6 +203,20 @@ impl<S: Bind> Bound<S> {
 pub struct TcpService<A> {
     pub bound: Arc<Bound<std::net::TcpListener>>,
     pub app: Arc<A>,
+    /// Connections open now: what a retiring koru waits for.
+    pub connections: Arc<AtomicUsize>,
+    /// Called once the first listeners are accepting: an upgrade tells the
+    /// koru before this one that it may stop.
+    pub started: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// Counts one open connection for as long as it lives.
+struct Open(Arc<AtomicUsize>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[async_trait]
@@ -149,22 +224,33 @@ impl<A: ServerApp + Send + Sync + 'static> BackgroundService for TcpService<A> {
     async fn start(&self, mut shutdown: ShutdownWatch) {
         let Some(mut changes) = self.bound.changes() else { return };
         let mut loops: HashMap<SocketAddr, tokio::task::JoinHandle<()>> = HashMap::new();
+        let for_loops = shutdown.clone();
+        let apply = |change: Change<std::net::TcpListener>, loops: &mut HashMap<SocketAddr, tokio::task::JoinHandle<()>>| match change {
+            Change::Add(addr, listener) => match tokio::net::TcpListener::from_std(listener) {
+                Ok(l) => {
+                    loops.insert(addr, tokio::spawn(accept_loop(l, self.app.clone(), for_loops.clone(), self.connections.clone())));
+                }
+                Err(e) => log::error!("listener {addr}: {e}"),
+            },
+            // Stops accepting and closes the socket; connections already
+            // accepted run in tasks of their own.
+            Change::Remove(addr) => {
+                if let Some(task) = loops.remove(&addr) {
+                    task.abort();
+                }
+            }
+        };
+        // What was bound before the server started; then, accepting, say so.
+        while let Ok(change) = changes.try_recv() {
+            apply(change, &mut loops);
+        }
+        if let Some(started) = self.started.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            tokio::task::spawn_blocking(started);
+        }
         loop {
             tokio::select! {
                 change = changes.recv() => match change {
-                    Some(Change::Add(addr, listener)) => match tokio::net::TcpListener::from_std(listener) {
-                        Ok(l) => {
-                            loops.insert(addr, tokio::spawn(accept_loop(l, self.app.clone(), shutdown.clone())));
-                        }
-                        Err(e) => log::error!("listener {addr}: {e}"),
-                    },
-                    // Stops accepting and closes the socket; connections
-                    // already accepted run in tasks of their own.
-                    Some(Change::Remove(addr)) => {
-                        if let Some(task) = loops.remove(&addr) {
-                            task.abort();
-                        }
-                    }
+                    Some(change) => apply(change, &mut loops),
                     None => break,
                 },
                 changed = shutdown.changed() => {
@@ -184,7 +270,7 @@ impl<A: ServerApp + Send + Sync + 'static> BackgroundService for TcpService<A> {
 /// One listener: every connection in a task of its own, served until the
 /// application is done with it (each `process_new` is one request on a
 /// kept-alive connection).
-async fn accept_loop<A: ServerApp + Send + Sync + 'static>(listener: tokio::net::TcpListener, app: Arc<A>, shutdown: ShutdownWatch) {
+async fn accept_loop<A: ServerApp + Send + Sync + 'static>(listener: tokio::net::TcpListener, app: Arc<A>, shutdown: ShutdownWatch, connections: Arc<AtomicUsize>) {
     use std::os::unix::io::AsRawFd;
     loop {
         match listener.accept().await {
@@ -195,7 +281,10 @@ async fn accept_loop<A: ServerApp + Send + Sync + 'static>(listener: tokio::net:
                 let _ = digest.peer_addr.set(Some(peer.into()));
                 stream.set_socket_digest(digest);
                 let (app, shutdown) = (app.clone(), shutdown.clone());
+                connections.fetch_add(1, Ordering::Relaxed);
+                let open = Open(connections.clone());
                 tokio::spawn(async move {
+                    let _open = open;
                     let mut io: pingora::protocols::Stream = Box::new(stream);
                     while let Some(next) = app.process_new(io, &shutdown).await {
                         io = next;
@@ -246,5 +335,20 @@ mod tests {
         assert_eq!((change.add.len(), change.remove.clone()), (1, vec![b]));
         bound.commit(change);
         assert_eq!(bound.addresses(), { let mut v = vec![a, c]; v.sort(); v });
+
+        // An upgrade: the next koru is handed every socket, uses them
+        // without binding, and this one retires.
+        let handed = bound.handover().unwrap();
+        assert_eq!(handed.len(), 2);
+        let next = Bound::<std::net::TcpListener>::new();
+        let mut inherited: HashMap<SocketAddr, std::net::TcpListener> = handed.into_iter().map(|(addr, fd)| (addr, fd.into())).collect();
+        let d = free();
+        let taken = next.prepare_with(&[a, c, d], &mut inherited).unwrap();
+        assert!(inherited.is_empty(), "both were used");
+        next.commit(taken);
+        assert_eq!(next.addresses().len(), 3, "a and c while this one still has them, and d bound fresh");
+        bound.retire();
+        assert!(bound.addresses().is_empty());
+        assert!(bound.prepare(&[a, b]).unwrap().is_empty(), "a retired koru binds nothing, whatever a reload says");
     }
 }

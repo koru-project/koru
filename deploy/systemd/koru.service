@@ -1,0 +1,64 @@
+# koru as a systemd service, with upgrades that drop no connection.
+#
+#   install -m 755 target/release/koru /usr/local/bin/koru
+#   install -m 644 deploy/systemd/koru.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now koru
+#
+# Needs in /etc/koru/koru.toml:
+#   [server]
+#   upgrade_socket = "/run/koru/upgrade.sock"
+#
+#   systemctl reload koru    re-read the configuration (SIGHUP)
+#   systemctl kill -s USR2 --kill-whom=main koru
+#                            after replacing the binary: the running koru
+#                            starts the new one, hands it the listening
+#                            sockets, finishes its connections and exits.
+#                            `systemctl status` then shows the new main PID.
+#   systemctl restart koru   the plain way: connections are cut.
+[Unit]
+Description=koru web application firewall and reverse proxy
+Documentation=https://github.com/koru-project/koru
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# koru says when it serves, and which process is the main one after an
+# upgrade (the new koru is started by the old, so it is not the process
+# systemd started: NotifyAccess=all lets it say so).
+Type=notify
+NotifyAccess=all
+ExecStart=/usr/local/bin/koru run -c /etc/koru/koru.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+# A stop or restart also ends a koru that is still finishing its
+# connections after an upgrade.
+TimeoutStopSec=60
+
+User=koru
+Group=koru
+# Ports below 1024 without root, also for listeners added by a reload.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# /run/koru (the upgrade socket), /var/lib/koru (certificates, admin
+# database), /var/log/koru (event and access logs).
+RuntimeDirectory=koru
+RuntimeDirectoryPreserve=yes
+StateDirectory=koru
+LogsDirectory=koru
+# The admin interface writes the configuration file.
+ReadWritePaths=/etc/koru
+LimitNOFILE=65536
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -24,6 +24,7 @@ pub mod rules;
 pub mod telemetry;
 pub mod tls;
 pub mod udp;
+pub mod upgrade;
 pub mod upstream;
 
 use std::path::PathBuf;
@@ -80,6 +81,10 @@ pub struct Handles {
     pub http: Arc<client::Client>,
     /// On-demand TLS, when configured.
     pub on_demand: Option<Arc<ondemand::OnDemand>>,
+    /// Upgrades without dropped connections, when `upgrade_socket` is set:
+    /// an extension with a listener of its own offers it here, and stops
+    /// accepting on it when `retiring()` turns true.
+    pub upgrade: Option<Arc<upgrade::Upgrades>>,
     reload: Option<mpsc::Sender<oneshot::Sender<ReloadStatus>>>,
 }
 
@@ -268,6 +273,13 @@ fn udp_addresses(config: &Config) -> Vec<std::net::SocketAddr> {
 /// With `config_path`, SIGHUP re-reads that file and applies it without
 /// dropping connections. `extensions` run as background services beside it.
 pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extension>) -> Result<std::convert::Infallible, String> {
+    run_with(config, config_path, extensions, None)
+}
+
+/// The same, taking over from a running koru the sockets in `inherited`
+/// (`koru run --upgrade`; see `upgrade`).
+pub fn run_with(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extension>, inherited: Option<upgrade::Inherited>) -> Result<std::convert::Infallible, String> {
+    let mut inherited = inherited.unwrap_or_default();
     // Load certificates before anything is bound, so a bad file is an
     // ordinary start-up error.
     // Always, even with no HTTPS listener yet: a reload may add one, and
@@ -293,9 +305,24 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     // Bound before anything else starts, so a port in use is an ordinary
     // start-up error.
     let tcp_bound = listeners::Bound::<std::net::TcpListener>::new();
-    tcp_bound.commit(tcp_bound.prepare(&tcp_addresses(&config)?)?);
+    tcp_bound.commit(tcp_bound.prepare_with(&tcp_addresses(&config)?, &mut inherited.tcp)?);
     let udp_bound = listeners::Bound::<std::net::UdpSocket>::new();
-    udp_bound.commit(udp_bound.prepare(&udp_addresses(&config))?);
+    udp_bound.commit(udp_bound.prepare_with(&udp_addresses(&config), &mut inherited.udp)?);
+    // Upgrades: this koru can be taken over from in its turn, once the one
+    // before it (if any) has let go of the socket.
+    let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (go, may_serve) = std::sync::mpsc::channel();
+    let upgrades = config.upgrade_socket.clone().map(|path| upgrade::Upgrades::new(path, config.upgrade_drain, tcp_bound.clone(), udp_bound.clone(), connections.clone()));
+    if let Some(u) = upgrades.clone() {
+        std::thread::Builder::new().name("koru-upgrade".into()).spawn(move || u.serve(may_serve)).map_err(|e| e.to_string())?;
+    }
+    let respawn = upgrades.as_ref().and_then(|_| upgrade::Respawn::capture());
+    let old_koru = inherited.connection();
+    let started: Box<dyn FnOnce() + Send> = Box::new(move || {
+        upgrade::Inherited::finish(old_koru);
+        upgrade::notify_systemd();
+        let _ = go.send(());
+    });
     let threads = config.threads;
     let listen_https = config.listen_https.clone();
     let admin = config.admin.clone();
@@ -370,7 +397,7 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
     // koru accepts connections itself (see `listeners`): Pingora's own
     // listening service binds once, at start, and a reload could not add
     // or remove a port.
-    let mut accepting = background_service("koru", listeners::TcpService { bound: tcp_bound.clone(), app: Arc::new(router) });
+    let mut accepting = background_service("koru", listeners::TcpService { bound: tcp_bound.clone(), app: Arc::new(router), connections, started: Mutex::new(Some(started)) });
     accepting.threads = Some(threads);
     server.add_service(accepting);
 
@@ -408,12 +435,15 @@ pub fn run(config: Config, config_path: Option<PathBuf>, extensions: Vec<Extensi
         let dns = settings.dns.clone().map(|dns| dns01::Publisher::new(dns, http.clone()));
         server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake, dns, http: http.clone() }));
     }
+    if let Some(respawn) = respawn {
+        server.add_service(background_service("upgrade signal", upgrade::OnSignal(respawn)));
+    }
     server.add_service(background_service("udp", udp::UdpService { bound: udp_bound, runtime: runtime.clone(), resolver: resolver.clone() }));
     server.add_service(background_service("health checks", upstream::Checker { runtime: runtime.clone(), resolver: resolver.clone() }));
     if !upstream_names.is_empty() {
         server.add_service(background_service("dns warm-up", WarmUp { resolver, names: upstream_names }));
     }
-    let handles = Handles { config_path, runtime, telemetry, tls_sites, applied, last_reload, http, on_demand, reload: reload_tx };
+    let handles = Handles { config_path, runtime, telemetry, tls_sites, applied, last_reload, http, on_demand, upgrade: upgrades, reload: reload_tx };
     for ext in extensions {
         server.add_service(background_service("extension", Dyn(ext(handles.clone()))));
     }

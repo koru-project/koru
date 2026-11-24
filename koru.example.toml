@@ -34,6 +34,18 @@ listen_http = ["0.0.0.0:8080"]
 # check for an image without a shell.
 # health_path = "/healthz"
 
+# Upgrading koru without dropping a connection (on a server; in containers,
+# start the new container and stop the old one instead). With this set, a
+# new koru started with `koru run -c koru.toml --upgrade` asks the running
+# one for its listening sockets over this Unix socket, starts serving on
+# them, and the old one stops accepting, finishes its connections (for at
+# most upgrade_drain_secs) and exits. Sending the running koru SIGUSR2 makes
+# it start the new one itself: for systemd, see deploy/systemd/koru.service.
+# The socket is for koru's own user only (mode 600, and the caller's user is
+# checked). If the new koru cannot start, nothing changes.
+# upgrade_socket = "/run/koru/upgrade.sock"
+# upgrade_drain_secs = 300
+
 # Prometheus metrics, as text, at this path on every listener: requests,
 # blocks and detections by site, answers by status class, response bytes, a
 # request-duration histogram, and whether each upstream is in use. Only for

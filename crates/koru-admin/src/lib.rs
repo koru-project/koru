@@ -45,10 +45,19 @@ pub struct Prepared {
 }
 
 pub fn prepare(settings: &AdminSettings) -> Result<Prepared, String> {
+    prepare_with(settings, None)
+}
+
+/// The same, on a listener taken over from the koru before this one
+/// (`koru run --upgrade`) when there is one.
+pub fn prepare_with(settings: &AdminSettings, inherited: Option<std::net::TcpListener>) -> Result<Prepared, String> {
     let reader = db::open(&settings.db)?;
     let writer = db::open(&settings.db)?;
     let tls = tls::prepare(settings).map_err(|e| format!("admin.tls: {e}"))?;
-    let listener = std::net::TcpListener::bind(settings.listen).map_err(|e| format!("admin.listen {}: {e}", settings.listen))?;
+    let listener = match inherited {
+        Some(l) => l,
+        None => std::net::TcpListener::bind(settings.listen).map_err(|e| format!("admin.listen {}: {e}", settings.listen))?,
+    };
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     if db::user_count(&reader)? == 0 {
         log::warn!("admin: no users yet; create one with `koru admin user add <name> -c <config>`");
@@ -85,6 +94,12 @@ impl BackgroundService for AdminService {
             log::error!("admin: cannot start the event writer: {e}");
         }
 
+        // For the koru that takes over from this one: its listener too, and
+        // word of when to stop accepting on it.
+        let mut retiring = handles.upgrade.as_ref().map(|u| u.retiring());
+        if let (Some(u), Ok(again)) = (&handles.upgrade, p.listener.try_clone()) {
+            u.offer("admin", p.settings.listen, again.into());
+        }
         let listener = match tokio::net::TcpListener::from_std(p.listener) {
             Ok(l) => l,
             Err(e) => {
@@ -99,7 +114,15 @@ impl BackgroundService for AdminService {
         tokio::spawn(ca::keep_crls_fresh(state.clone()));
         let app = api::router(state);
         let stop = async move {
-            let _ = shutdown.changed().await;
+            match retiring.as_mut() {
+                Some(r) => tokio::select! {
+                    _ = shutdown.changed() => {}
+                    _ = r.wait_for(|retired| *retired) => {}
+                },
+                None => {
+                    let _ = shutdown.changed().await;
+                }
+            }
         };
         match p.tls {
             None => {

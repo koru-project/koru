@@ -279,6 +279,7 @@ koru admin user add admin -c koru.toml   # the first one; add the rest on the Ac
 | Command | What it does |
 |---|---|
 | `koru run -c koru.toml` | Run the proxy. `SIGHUP` reloads the file. |
+| `koru run -c koru.toml --upgrade` | Take over from the running koru without dropping connections (see below). |
 | `koru check -c koru.toml` | Validate a configuration and exit. |
 | `koru health -c koru.toml` | Ask the running koru whether it is serving (`server.health_path`); exit status 0 or 1. For container health checks. |
 | `koru admin user add NAME -c koru.toml` | Create an admin user (also `list`, `passwd`, `remove`). |
@@ -286,6 +287,32 @@ koru admin user add admin -c koru.toml   # the first one; add the rest on the Ac
 | `koru ca init DIR --name …` | Create a CA for client certificates (also `issue`, `revoke`, `list`, `crl`). |
 | `koru inspect FILE…` | Run the engine on raw HTTP request files and explain the verdict. |
 | `koru bench`, `koru lines` | Measure detection on labelled corpora. |
+
+### Upgrading without dropping connections
+
+On a server, a new koru can take over from the running one: it receives
+the listening sockets (HTTP, HTTPS, `[[tcp]]`, `[[udp]]`, the admin
+interface), starts serving, and the old koru finishes the connections it
+has and exits. No connection is refused in between. Set a socket for it:
+
+```toml
+[server]
+upgrade_socket = "/run/koru/upgrade.sock"
+upgrade_drain_secs = 300      # how long the old one may take to finish
+```
+
+Then replace the binary and either start the new one yourself
+(`koru run -c koru.toml --upgrade`) or send the running one `SIGUSR2`,
+which makes it start its own replacement: under systemd,
+`systemctl kill -s USR2 --kill-whom=main koru`, with the unit in
+[`deploy/systemd/koru.service`](deploy/systemd/koru.service). If the new
+koru cannot start (a configuration that does not load, say), the running
+one carries on untouched.
+
+What does not move over: rate-limit counters, the in-memory request log
+and UDP sessions start empty in the new process, and connections still
+open after `upgrade_drain_secs` are closed. In containers, do not use
+this: start the new container and stop the old one.
 
 ## How well it detects
 
@@ -330,6 +357,7 @@ scripts/stream-test.sh           # TCP pass-through by server name
 scripts/proxyproto-test.sh       # the PROXY protocol from a load balancer
 scripts/ports-test.sh            # TCP and UDP ports
 scripts/listeners-test.sh        # ports added, removed and moved by a reload
+scripts/upgrade-test.sh          # a new koru takes over, no request fails
 scripts/grpc-test.sh             # gRPC, every shape of call (needs Docker)
 scripts/geo-test.sh              # countries, request log
 scripts/admin-test.sh            # admin API

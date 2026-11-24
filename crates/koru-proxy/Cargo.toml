@@ -30,6 +30,7 @@ getrandom.workspace = true
 hickory-resolver.workspace = true
 maxminddb.workspace = true
 uuid.workspace = true
+rustix.workspace = true
 rustls.workspace = true
 sha2.workspace = true
 socket2.workspace = true

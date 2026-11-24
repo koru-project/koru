@@ -246,6 +246,12 @@ struct RawServer {
     event_log: Option<String>,
     access_log: Option<String>,
     health_path: Option<String>,
+    /// Where a new koru asks this one for its listening sockets
+    /// (`koru run --upgrade`), and how long this one then finishes its
+    /// connections.
+    upgrade_socket: Option<String>,
+    #[serde(default = "default_upgrade_drain")]
+    upgrade_drain_secs: u64,
     /// Prometheus metrics, at this path on the listeners, for these clients.
     metrics_path: Option<String>,
     metrics_allow: Option<Vec<String>>,
@@ -302,6 +308,10 @@ struct RawOnDemand {
     refusal_cache_secs: u64,
     #[serde(default = "default_challenges")]
     challenges: Vec<String>,
+}
+
+fn default_upgrade_drain() -> u64 {
+    300
 }
 
 fn default_ask_timeout() -> u64 {
@@ -810,6 +820,10 @@ pub struct Config {
     pub access_log: Option<String>,
     /// A path that answers "koru is up" on every listener and host.
     pub health_path: Option<String>,
+    /// The Unix socket for upgrades without dropped connections, and how
+    /// long a replaced koru finishes its connections.
+    pub upgrade_socket: Option<std::path::PathBuf>,
+    pub upgrade_drain: Duration,
     /// Where metrics are served, and to whom (the machine itself unless set).
     pub metrics_path: Option<String>,
     pub metrics_allow: IpSet,
@@ -895,6 +909,17 @@ impl Config {
             && (!p.starts_with('/') || p.len() < 2 || p.contains(['?', '#', ' ', '*']))
         {
             return invalid(format!("server.health_path: {p:?} must be a path such as /healthz"));
+        }
+        if raw.server.upgrade_socket.as_deref().is_some_and(|p| !p.starts_with('/')) {
+            return invalid("server.upgrade_socket must be an absolute path, such as /run/koru/upgrade.sock");
+        }
+        // A Unix socket's path is limited by the kernel (108 bytes on Linux,
+        // fewer elsewhere).
+        if raw.server.upgrade_socket.as_deref().is_some_and(|p| p.len() > 100) {
+            return invalid("server.upgrade_socket is too long for a Unix socket: at most 100 bytes");
+        }
+        if raw.server.upgrade_drain_secs == 0 {
+            return invalid("server.upgrade_drain_secs must be at least 1");
         }
         if let Some(p) = &raw.server.metrics_path
             && (!p.starts_with('/') || p.len() < 2 || p.contains(['?', '#', ' ', '*']) || raw.server.health_path.as_ref() == Some(p))
@@ -1332,7 +1357,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && streams.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) && !sites.iter().any(|s| s.on_demand_tls) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }`, \"acme\" or \"on-demand\" entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, metrics_path: raw.server.metrics_path, metrics_allow, geoip, sites, site_names, upstream_names, streams, tcp, udp, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, upgrade_socket: raw.server.upgrade_socket.map(Into::into), upgrade_drain: Duration::from_secs(raw.server.upgrade_drain_secs), metrics_path: raw.server.metrics_path, metrics_allow, geoip, sites, site_names, upstream_names, streams, tcp, udp, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 

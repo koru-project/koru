@@ -40,6 +40,11 @@ enum Command {
     Run {
         #[arg(short, long, default_value = "koru.toml")]
         config: PathBuf,
+        /// Take over from the koru already running (its listening sockets,
+        /// through server.upgrade_socket); it finishes its connections and
+        /// exits. For replacing the binary without dropping connections.
+        #[arg(long)]
+        upgrade: bool,
     },
     /// Validate a configuration file and exit.
     Check {
@@ -106,6 +111,15 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // Started by a running koru to replace it (SIGUSR2): see `detach`.
+    match koru_proxy::upgrade::detach() {
+        Some(Ok(())) => return ExitCode::SUCCESS,
+        Some(Err(e)) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+        None => {}
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     match run(Cli::parse()) {
         Ok(code) => code,
@@ -118,16 +132,23 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Command::Run { config } => {
+        Command::Run { config, upgrade } => {
             let cfg = Config::load(&config)?;
             admin_available(&cfg, &config)?;
+            #[cfg_attr(not(feature = "admin"), allow(unused_mut))]
+            let mut inherited = match (upgrade, &cfg.upgrade_socket) {
+                (false, _) => None,
+                (true, Some(path)) => Some(koru_proxy::upgrade::take(path).map_err(anyhow::Error::msg)?),
+                (true, None) => anyhow::bail!("--upgrade needs server.upgrade_socket in {}: the socket the running koru listens on", config.display()),
+            };
             #[cfg_attr(not(feature = "admin"), allow(unused_mut))]
             let mut extensions = Vec::new();
             #[cfg(feature = "admin")]
             if let Some(settings) = &cfg.admin {
-                extensions.push(koru_admin::extension(koru_admin::prepare(settings).map_err(anyhow::Error::msg)?));
+                let listener = inherited.as_mut().and_then(|i| i.admin.remove(&settings.listen));
+                extensions.push(koru_admin::extension(koru_admin::prepare_with(settings, listener).map_err(anyhow::Error::msg)?));
             }
-            match koru_proxy::run(cfg, Some(config), extensions) {
+            match koru_proxy::run_with(cfg, Some(config), extensions, inherited) {
                 Ok(never) => match never {},
                 Err(e) => anyhow::bail!(e),
             }

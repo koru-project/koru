@@ -18,7 +18,8 @@ use crate::upstream::Pool;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawRoute {
-    /// Exact, a prefix (`/api/*`), or with `*` for one segment.
+    /// Exact, a prefix (`/api/*`), or with `*` inside it: one or more
+    /// characters of one segment.
     #[serde(default)]
     pub path: String,
     /// Instead of `path`: a regular expression the path must match.
@@ -35,6 +36,13 @@ pub struct RawRoute {
     /// List directories that have no index file.
     #[serde(default)]
     pub browse: bool,
+    /// Serve `file.br`, `file.zst` or `file.gz` when it is there and the
+    /// client accepts it.
+    #[serde(default)]
+    pub precompressed: bool,
+    /// Texts replaced in the HTML pages of `root`.
+    #[serde(default)]
+    pub substitute: BTreeMap<String, String>,
     pub basic_auth: Option<RawBasicAuth>,
     pub forward_auth: Option<RawRouteForwardAuth>,
     pub upstream_tls_verify: Option<bool>,
@@ -253,19 +261,63 @@ impl Rewrite {
 /// Headers that describe one connection; rewriting them breaks the proxy.
 const UNTOUCHABLE: &[&str] = &["connection", "content-length", "transfer-encoding", "upgrade", "te", "trailer", "keep-alive", "proxy-connection"];
 
+/// What `{nonce}` stands for in response headers and in `substitute`.
+pub const NONCE: &str = "{nonce}";
+
+/// A response's nonce: 128 bits from the system's random source, as 32 hex
+/// digits. Made when first asked for, and the same for the whole response,
+/// so that the header and the page agree. Never reused for another one.
+#[derive(Debug, Default)]
+pub struct Nonce(std::sync::OnceLock<String>);
+
+impl Nonce {
+    pub fn get(&self) -> &str {
+        self.0.get_or_init(|| {
+            let mut bytes = [0u8; 16];
+            // No random source: nothing koru does would be safe. As for
+            // session keys, there is no fallback.
+            getrandom::fill(&mut bytes).expect("the system's random source");
+            bytes.iter().map(|b| format!("{b:02x}")).collect()
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Value {
+    Fixed(HeaderValue),
+    /// Has `{nonce}` in it.
+    WithNonce(String),
+}
+
 /// Headers to set (or, with an empty value, remove).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HeaderOps(Vec<(HeaderName, String, Option<HeaderValue>)>);
+pub struct HeaderOps(Vec<(HeaderName, String, Option<Value>)>);
 
 impl HeaderOps {
+    /// Request headers: fixed values.
     pub fn parse(map: &BTreeMap<String, String>) -> Result<Self, String> {
+        Self::parse_as(map, false)
+    }
+
+    /// Response headers: a value may carry the response's `{nonce}`.
+    pub fn parse_response(map: &BTreeMap<String, String>) -> Result<Self, String> {
+        Self::parse_as(map, true)
+    }
+
+    fn parse_as(map: &BTreeMap<String, String>, response: bool) -> Result<Self, String> {
         let mut ops = Vec::new();
         for (name, value) in map {
             let parsed: HeaderName = name.parse().map_err(|_| format!("{name:?} is not a header name"))?;
             if UNTOUCHABLE.contains(&parsed.as_str()) {
                 return Err(format!("the {name} header belongs to the connection and cannot be changed"));
             }
-            let value = if value.is_empty() { None } else { Some(HeaderValue::from_str(value).map_err(|_| format!("{name}: {value:?} is not a header value"))?) };
+            let fixed = HeaderValue::from_str(value).map_err(|_| format!("{name}: {value:?} is not a header value"))?;
+            let value = match value {
+                v if v.is_empty() => None,
+                v if v.contains(NONCE) && response => Some(Value::WithNonce(v.clone())),
+                v if v.contains(NONCE) => return Err(format!("{name}: {NONCE} is for response headers")),
+                _ => Some(Value::Fixed(fixed)),
+            };
             ops.push((parsed, name.clone(), value));
         }
         Ok(Self(ops))
@@ -275,10 +327,24 @@ impl HeaderOps {
         self.0.is_empty()
     }
 
+    /// Whether a value carries the response's nonce.
+    pub fn uses_nonce(&self) -> bool {
+        self.0.iter().any(|(_, _, v)| matches!(v, Some(Value::WithNonce(_))))
+    }
+
+    /// A page koru writes itself, with the nonce on its `<style>` when the
+    /// site's headers carry one: a policy that allows styles only by nonce
+    /// would otherwise strip the page bare.
+    pub fn sign_styles(&self, page: String, nonce: &Nonce) -> String {
+        if self.uses_nonce() { page.replacen("<style>", &format!("<style nonce=\"{}\">", nonce.get()), 1) } else { page }
+    }
+
     pub fn apply_request(&self, h: &mut pingora::http::RequestHeader) -> pingora::Result<()> {
         for (name, written, value) in &self.0 {
             match value {
-                Some(v) => h.insert_header(written.clone(), v.clone())?,
+                Some(Value::Fixed(v)) => h.insert_header(written.clone(), v.clone())?,
+                // Refused when the file was read.
+                Some(Value::WithNonce(_)) => {}
                 None => {
                     h.remove_header(name);
                 }
@@ -287,16 +353,51 @@ impl HeaderOps {
         Ok(())
     }
 
-    pub fn apply_response(&self, h: &mut pingora::http::ResponseHeader) -> pingora::Result<()> {
+    pub fn apply_response(&self, h: &mut pingora::http::ResponseHeader, nonce: &Nonce) -> pingora::Result<()> {
         for (name, written, value) in &self.0 {
             match value {
-                Some(v) => h.insert_header(written.clone(), v.clone())?,
+                Some(Value::Fixed(v)) => h.insert_header(written.clone(), v.clone())?,
+                Some(Value::WithNonce(v)) => h.insert_header(written.clone(), v.replace(NONCE, nonce.get()))?,
                 None => {
                     h.remove_header(name);
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// `substitute`: texts replaced in the HTML pages a directory serves, each
+/// once, at its first occurrence. A replacement may carry `{nonce}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Substitute(Vec<(Vec<u8>, String)>);
+
+impl Substitute {
+    pub fn parse(map: &BTreeMap<String, String>) -> Result<Self, String> {
+        for (find, with) in map {
+            if find.is_empty() {
+                return Err("substitute: the text to replace must not be empty".into());
+            }
+            // A replacement that contains its own placeholder, or another's,
+            // would make the result depend on the order.
+            if map.keys().any(|k| with.contains(k.as_str())) {
+                return Err(format!("substitute: the replacement for {find:?} contains a text to replace"));
+            }
+        }
+        Ok(Self(map.iter().map(|(find, with)| (find.clone().into_bytes(), with.clone())).collect()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn apply(&self, mut page: Vec<u8>, nonce: &Nonce) -> Vec<u8> {
+        for (find, with) in &self.0 {
+            if let Some(at) = page.windows(find.len()).position(|w| w == find.as_slice()) {
+                page.splice(at..at + find.len(), with.replace(NONCE, nonce.get()).into_bytes());
+            }
+        }
+        page
     }
 }
 
@@ -319,6 +420,8 @@ pub struct RoutePath {
     regex: Option<regex::bytes::Regex>,
     text: Vec<u8>,
     prefix: bool,
+    /// A `path` with `*` inside it, as the expression that matches it.
+    wild: Option<regex::bytes::Regex>,
 }
 
 impl RoutePath {
@@ -330,11 +433,25 @@ impl RoutePath {
             Some(p) => (p, true),
             None => (s, false),
         };
-        // Inside the path a `*` is one whole segment: `/files/*/collab`.
-        if text.split('/').any(|seg| seg.contains('*') && seg != "*") {
-            return Err(format!("path {s:?}: inside a path `*` must be a whole segment (`/files/*/collab`); at the end it means everything below"));
+        if s.contains("**") {
+            return Err(format!("path {s:?}: `**` means nothing more than `*`; a `*` never crosses a `/`, and at the end of the path it means everything below"));
         }
-        Ok(Self { regex: None, text: text.as_bytes().to_vec(), prefix })
+        // Inside the path a `*` is one or more characters of one segment:
+        // `/files/*/collab`, `/*-wasm/app.js`. Matched as a regular
+        // expression, in time linear in the path.
+        let wild = if text.contains('*') {
+            let literal = |t: &str| t.split('*').map(regex::escape).collect::<Vec<_>>().join("[^/]+");
+            let re = match (prefix, text.strip_suffix('/')) {
+                (false, _) => format!("(?s-u)^{}$", literal(text)),
+                // `/a/*/b/*` is also for `/a/x/b` itself.
+                (true, Some(dir)) if !dir.is_empty() => format!("(?s-u)^{}(?:/|$)", literal(dir)),
+                (true, _) => format!("(?s-u)^{}", literal(text)),
+            };
+            Some(regex::bytes::RegexBuilder::new(&re).size_limit(1 << 20).build().map_err(|e| format!("path {s:?}: {e}"))?)
+        } else {
+            None
+        };
+        Ok(Self { regex: None, text: text.as_bytes().to_vec(), prefix, wild })
     }
 
     /// A route for the paths a regular expression matches. Rust's regex
@@ -346,37 +463,20 @@ impl RoutePath {
             return Err("path_regex must not be empty".into());
         }
         let regex = regex::bytes::RegexBuilder::new(re).size_limit(1 << 20).build().map_err(|e| format!("path_regex {re:?}: {e}"))?;
-        Ok(Self { regex: Some(regex), text: re.as_bytes().to_vec(), prefix: false })
+        Ok(Self { regex: Some(regex), text: re.as_bytes().to_vec(), prefix: false, wild: None })
     }
 
     /// Match the path as the upstream will read it (see [`canonical_path`]).
     pub fn matches(&self, canonical: &[u8]) -> bool {
-        if let Some(re) = &self.regex {
+        if let Some(re) = self.regex.as_ref().or(self.wild.as_ref()) {
             return re.is_match(canonical);
         }
-        match (self.prefix, Self::glob(&self.text, canonical)) {
+        match (self.prefix, canonical.strip_prefix(self.text.as_slice())) {
             (false, rest) => rest == Some(&b""[..]),
             (true, Some(_)) => true,
             // `/api/*` is also for `/api` itself.
-            (true, None) => self.text.strip_suffix(b"/").is_some_and(|dir| !dir.is_empty() && Self::glob(dir, canonical) == Some(&b""[..])),
+            (true, None) => self.text.strip_suffix(b"/").is_some_and(|dir| !dir.is_empty() && dir == canonical),
         }
-    }
-
-    /// Match `pattern` against the start of `path`: literal bytes, and `*`
-    /// for one segment (one or more bytes other than `/`). What is left of
-    /// `path` after the pattern, or `None`.
-    fn glob<'a>(pattern: &[u8], mut path: &'a [u8]) -> Option<&'a [u8]> {
-        for (i, piece) in pattern.split(|&b| b == b'*').enumerate() {
-            if i > 0 {
-                let n = path.iter().take_while(|&&b| b != b'/').count();
-                if n == 0 {
-                    return None;
-                }
-                path = &path[n..];
-            }
-            path = path.strip_prefix(piece)?;
-        }
-        Some(path)
     }
 
     /// The pattern as written: `/login`, `/api/*`, or `~` and the
@@ -463,10 +563,14 @@ impl Route {
         if raw.root.is_some() && !raw.request_headers.is_empty() {
             return Err(at("request_headers do not apply to files".into()));
         }
+        if (raw.precompressed || !raw.substitute.is_empty()) && raw.root.is_none() {
+            return Err(at("precompressed and substitute are for the files of `root`; this route has none".into()));
+        }
         if raw.browse && raw.root.is_none() {
             return Err(at("browse lists the directories of `root`; this route has none".into()));
         }
-        let files = raw.root.as_deref().map(|root| Files::parse_with(root, raw.index.as_deref(), raw.fallback.as_deref(), raw.browse)).transpose().map_err(at)?;
+        let substitute = Substitute::parse(&raw.substitute).map_err(at)?;
+        let files = raw.root.as_deref().map(|root| Files::parse_with(root, raw.index.as_deref(), raw.fallback.as_deref(), raw.browse)).transpose().map_err(at)?.map(|f| f.with(substitute, raw.precompressed));
         let basic_auth = raw.basic_auth.map(BasicAuth::parse).transpose().map_err(|e| at(format!("basic_auth: {e}")))?.map(Arc::new);
         let forward_auth = match raw.forward_auth {
             None => None,
@@ -502,7 +606,7 @@ impl Route {
             rewrite,
             redirect,
             request_headers: HeaderOps::parse(&raw.request_headers).map_err(|e| at(format!("request_headers: {e}")))?,
-            response_headers: HeaderOps::parse(&raw.response_headers).map_err(|e| at(format!("response_headers: {e}")))?,
+            response_headers: HeaderOps::parse_response(&raw.response_headers).map_err(|e| at(format!("response_headers: {e}")))?,
         })
     }
 }
@@ -541,6 +645,35 @@ mod tests {
 
     fn target<'a>(path: &'a str, query: Option<&'a str>) -> Target<'a> {
         Target { scheme: "http", host: "www.example.com", path: path.as_bytes(), query: query.map(str::as_bytes) }
+    }
+
+    #[test]
+    fn nonces_and_substitutions() {
+        let (a, b) = (Nonce::default(), Nonce::default());
+        assert_eq!(a.get().len(), 32);
+        assert!(a.get().bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(a.get(), a.get());
+        assert_ne!(a.get(), b.get());
+
+        let map = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+        let csp = map(&[("Content-Security-Policy", "style-src 'self' 'nonce-{nonce}'"), ("X-Env", "prod")]);
+        let ops = HeaderOps::parse_response(&csp).unwrap();
+        assert!(ops.uses_nonce());
+        let mut resp = pingora::http::ResponseHeader::build(200, None).unwrap();
+        ops.apply_response(&mut resp, &a).unwrap();
+        assert_eq!(resp.headers["content-security-policy"], format!("style-src 'self' 'nonce-{}'", a.get()).as_str());
+        assert!(HeaderOps::parse(&csp).unwrap_err().contains("response headers"));
+        assert!(!HeaderOps::parse_response(&map(&[("X-Env", "prod")])).unwrap().uses_nonce());
+        assert_eq!(ops.sign_styles("<style>a</style><style>b</style>".into(), &a), format!("<style nonce=\"{}\">a</style><style>b</style>", a.get()));
+
+        // Each text once, at its first occurrence; the same nonce as the header.
+        let sub = Substitute::parse(&map(&[("__NONCE__", "{nonce}"), ("__ENV__", "prod")])).unwrap();
+        let page = sub.apply(b"<meta content=\"__NONCE__\"><p>__ENV__ __NONCE__</p>".to_vec(), &a);
+        assert_eq!(String::from_utf8(page).unwrap(), format!("<meta content=\"{}\"><p>prod __NONCE__</p>", a.get()));
+        assert_eq!(sub.apply(b"nothing here".to_vec(), &a), b"nothing here");
+        assert!(Substitute::parse(&map(&[("", "x")])).unwrap_err().contains("empty"));
+        assert!(Substitute::parse(&map(&[("A", "xBx"), ("B", "y")])).unwrap_err().contains("contains"));
+        assert!(Substitute::default().is_empty());
     }
 
     #[test]
@@ -595,7 +728,7 @@ mod tests {
         assert!(RoutePath::parse("/api*").unwrap().matches(b"/api"));
         let exact = RoutePath::parse("/login").unwrap();
         assert!(exact.matches(b"/login") && !exact.matches(b"/login/x"));
-        assert!(RoutePath::parse("api").is_err() && RoutePath::parse("/a/x*/b").is_err() && RoutePath::parse("/a/**/b").is_err());
+        assert!(RoutePath::parse("api").is_err() && RoutePath::parse("/a/x*/b").is_ok() && RoutePath::parse("/a/**/b").is_err());
         // A regular expression in place of a path.
         let re = RoutePath::parse_regex(r"^/api/v[0-9]+/files/[^/]+/(collab|presence)/ws$").unwrap();
         assert!(re.matches(b"/api/v2/files/9f2c/collab/ws") && re.matches(b"/api/v10/files/x/presence/ws"));
@@ -612,6 +745,21 @@ mod tests {
         assert!(!ws.matches(b"/api/v1/drive/files/a/b/collab/ws"), "one segment, not two");
         assert!(!ws.matches(b"/api/v1/drive/files/9f2c/collab"));
         assert_eq!(ws.pattern(), "/api/v1/drive/files/*/collab/ws");
+        // `*` as part of a segment: one or more characters, never a `/`.
+        let wasm = RoutePath::parse("/*-wasm/*").unwrap();
+        assert!(wasm.matches(b"/crypto-wasm/mod.wasm") && wasm.matches(b"/a-wasm/b/c") && wasm.matches(b"/a-wasm"));
+        assert!(!wasm.matches(b"/-wasm/x") && !wasm.matches(b"/a/b-wasm/x") && !wasm.matches(b"/a-wasmx/y") && !wasm.matches(b"/assets/a-wasm"));
+        let js = RoutePath::parse("/assets/*.js").unwrap();
+        assert!(js.matches(b"/assets/app.js") && js.matches(b"/assets/a.b.js"));
+        assert!(!js.matches(b"/assets/.js") && !js.matches(b"/assets/x/app.js") && !js.matches(b"/assets/app.jsx") && !js.matches(b"/assets/app.js/"));
+        let two = RoutePath::parse("/v*/users/*-*").unwrap();
+        assert!(two.matches(b"/v2/users/a-b") && two.matches(b"/v2/users/a-b-c") && !two.matches(b"/v/users/a-b") && !two.matches(b"/v2/users/ab"));
+        // The last `*` is "everything below", which may be nothing.
+        assert!(two.matches(b"/v2/users/a-"));
+        // Dots and other punctuation are themselves.
+        assert!(!RoutePath::parse("/a.b/*/c").unwrap().matches(b"/aXb/1/c"));
+        assert!(RoutePath::parse("/a/*/b/*").unwrap().matches(b"/a/1/b") && RoutePath::parse("/pre*/x*").unwrap().matches(b"/prefix/xyz/more"));
+        assert!(RoutePath::parse("/a/**").unwrap_err().contains("**"));
         // ... and with everything below at the end.
         let shares = RoutePath::parse("/shares/*/files/*").unwrap();
         assert!(shares.matches(b"/shares/abc/files/x/y.txt") && shares.matches(b"/shares/abc/files/") && shares.matches(b"/shares/abc/files"));
@@ -660,7 +808,7 @@ mod tests {
         let mut resp = pingora::http::ResponseHeader::build(200, None).unwrap();
         resp.insert_header("Server", "upstream").unwrap();
         resp.insert_header("x-env", "dev").unwrap();
-        ops.apply_response(&mut resp).unwrap();
+        ops.apply_response(&mut resp, &Nonce::default()).unwrap();
         assert!(resp.headers.get("server").is_none());
         assert_eq!(resp.headers.get_all("x-env").iter().collect::<Vec<_>>(), ["prod"]);
     }

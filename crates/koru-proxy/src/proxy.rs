@@ -157,6 +157,11 @@ pub struct Ctx {
     /// Not worth a line in the access log (health checks).
     quiet: bool,
     started: Option<Instant>,
+    /// What the client's `Accept-Encoding` said, before it was narrowed to
+    /// the one coding koru compresses with.
+    accept_encoding: Option<String>,
+    /// This response's `{nonce}`, for headers and substituted pages.
+    nonce: crate::route::Nonce,
 }
 
 struct Prefix {
@@ -295,6 +300,7 @@ async fn answer(session: &mut Session, site: Option<&Site>, status: u16, error: 
     let header = |name: http::header::HeaderName| session.req_header().headers.get(name).and_then(|v| v.to_str().ok());
     let host = request_host(session).map(crate::config::normalize_host).unwrap_or_default();
     let time = crate::events::rfc3339(std::time::SystemTime::now());
+    let nonce = crate::route::Nonce::default();
     let page = site.and_then(|s| s.error_pages.render(status, event_id.unwrap_or_default(), &host, &time));
     let (content_type, body) = match page {
         Some(page) => page,
@@ -302,7 +308,11 @@ async fn answer(session: &mut Session, site: Option<&Site>, status: u16, error: 
         None if status != 401 && event_id.is_some() && crate::blockpage::wants_html(header(http::header::ACCEPT)) => {
             let lang = crate::blockpage::Lang::from_accept(header(http::header::ACCEPT_LANGUAGE));
             let details = crate::blockpage::Details { status, event_id: event_id.unwrap_or_default(), host: &host, time: &time, contact: site.and_then(|s| s.block_contact.as_deref()) };
-            ("text/html; charset=utf-8", Bytes::from(crate::blockpage::render(lang, &details)))
+            let page = crate::blockpage::render(lang, &details);
+            ("text/html; charset=utf-8", Bytes::from(match site {
+                Some(site) => site.response_headers.sign_styles(page, &nonce),
+                None => page,
+            }))
         }
         None => {
             let mut json = serde_json::Map::new();
@@ -324,7 +334,7 @@ async fn answer(session: &mut Session, site: Option<&Site>, status: u16, error: 
     // The site's response headers go on what koru says itself, too: a
     // browser must see Strict-Transport-Security on an error as on a page.
     if let Some(site) = site {
-        site.response_headers.apply_response(&mut resp)?;
+        site.response_headers.apply_response(&mut resp, &nonce)?;
     }
     session.write_response_header(Box::new(resp), false).await?;
     session.write_response_body(Some(body), true).await
@@ -580,7 +590,7 @@ impl KoruProxy {
             let mut resp = ResponseHeader::build(308, Some(3))?;
             resp.insert_header(http::header::LOCATION, location)?;
             resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
-            site.response_headers.apply_response(&mut resp)?;
+            site.response_headers.apply_response(&mut resp, &ctx.nonce)?;
             session.write_response_header(Box::new(resp), true).await?;
             return Ok(true);
         }
@@ -667,7 +677,7 @@ impl KoruProxy {
                 let mut resp = ResponseHeader::build(status, Some(2))?;
                 resp.insert_header(http::header::LOCATION, location)?;
                 resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
-                site.response_headers.apply_response(&mut resp)?;
+                site.response_headers.apply_response(&mut resp, &ctx.nonce)?;
                 session.write_response_header(Box::new(resp), true).await?;
                 return Ok(true);
             }
@@ -747,6 +757,9 @@ impl KoruProxy {
     }
 }
 
+/// The largest page `substitute` reads into memory.
+const SUBSTITUTE_LIMIT: u64 = 4 * 1024 * 1024;
+
 /// Send a file from the site's (or route's) directory.
 async fn serve_files(session: &mut Session, site: &Site, files: &Files, ctx: &Ctx) -> Result<()> {
     use crate::files::{Found, Range};
@@ -767,7 +780,7 @@ async fn serve_files(session: &mut Session, site: &Site, files: &Files, ctx: &Ct
             None => original.to_vec(),
         };
         let header = |name: http::HeaderName| req.headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let conditions = (header(http::header::IF_NONE_MATCH), header(http::header::IF_MODIFIED_SINCE), header(http::header::RANGE), header(http::header::IF_RANGE));
+        let conditions = (header(http::header::IF_NONE_MATCH), header(http::header::IF_MODIFIED_SINCE), header(http::header::RANGE), header(http::header::IF_RANGE), header(http::header::ACCEPT_ENCODING));
         (head, path, original.to_vec(), query.map(<[u8]>::to_vec), conditions)
     };
     let entry = match files.find(&crate::route::canonical_path(&path)).await {
@@ -786,16 +799,16 @@ async fn serve_files(session: &mut Session, site: &Site, files: &Files, ctx: &Ct
             let mut resp = ResponseHeader::build(308, Some(2))?;
             resp.insert_header(http::header::LOCATION, location)?;
             resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
-            site.response_headers.apply_response(&mut resp)?;
+            site.response_headers.apply_response(&mut resp, &ctx.nonce)?;
             return session.write_response_header(Box::new(resp), true).await;
         }
         Found::Listing(entries) => {
-            let body = Bytes::from(crate::files::listing_page(&crate::route::canonical_path(&path), &entries));
+            let body = Bytes::from(site.response_headers.sign_styles(crate::files::listing_page(&crate::route::canonical_path(&path), &entries), &ctx.nonce));
             let mut resp = ResponseHeader::build(200, Some(4))?;
             resp.insert_header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")?;
             resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
             resp.insert_header(http::header::CACHE_CONTROL, "no-cache")?;
-            site.response_headers.apply_response(&mut resp)?;
+            site.response_headers.apply_response(&mut resp, &ctx.nonce)?;
             session.write_response_header(Box::new(resp), head).await?;
             if !head {
                 session.write_response_body(Some(body), true).await?;
@@ -804,13 +817,56 @@ async fn serve_files(session: &mut Session, site: &Site, files: &Files, ctx: &Ct
         }
         Found::Nothing => return answer(session, Some(site), 404, "not found", None, &[]).await,
     };
+    let content_type = crate::files::content_type(&entry.path);
+    let route = ctx.route.and_then(|i| site.routes.get(i));
+
+    // A page with texts to replace is made for this response alone: read
+    // whole, changed, and sent with nothing that would let a cache keep it
+    // or ask "has it changed?" (no ETag, no Last-Modified, no ranges, no
+    // precompressed copy). Compression, if the site has it, is done on
+    // the way out.
+    if !files.substitute.is_empty() && content_type.starts_with("text/html") {
+        if entry.len > SUBSTITUTE_LIMIT {
+            log::warn!("{}: {} bytes is more than substitute reads ({SUBSTITUTE_LIMIT}); served as it is", entry.path.display(), entry.len);
+        } else {
+            let Ok(page) = tokio::fs::read(&entry.path).await else {
+                return answer(session, Some(site), 404, "not found", None, &[]).await;
+            };
+            let body = Bytes::from(files.substitute.apply(page, &ctx.nonce));
+            let mut resp = ResponseHeader::build(200, Some(6))?;
+            resp.insert_header(http::header::CONTENT_TYPE, content_type)?;
+            resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
+            resp.insert_header(http::header::CACHE_CONTROL, "no-cache")?;
+            site.response_headers.apply_response(&mut resp, &ctx.nonce)?;
+            if let Some(route) = route {
+                route.response_headers.apply_response(&mut resp, &ctx.nonce)?;
+            }
+            resp.remove_header(&http::header::ETAG);
+            resp.remove_header(&http::header::LAST_MODIFIED);
+            session.write_response_header(Box::new(resp), head).await?;
+            if !head {
+                session.write_response_body(Some(body), true).await?;
+            }
+            return Ok(());
+        }
+    }
+
+    // A compressed copy beside the file, for a client that accepts it and
+    // wants the whole file (a range is of the file as it is).
+    let (if_none_match, if_modified_since, range, if_range, accept_encoding) = conditions;
+    let (entry, encoding) = match ctx.accept_encoding.as_deref().or(accept_encoding.as_deref()) {
+        Some(accepted) if files.precompressed && range.is_none() => match files.encoded(&entry, accepted).await {
+            Some((copy, coding)) => (copy, Some(coding)),
+            None => (entry, None),
+        },
+        _ => (entry, None),
+    };
     let Ok(mut file) = tokio::fs::File::open(&entry.path).await else {
         return answer(session, Some(site), 404, "not found", None, &[]).await;
     };
 
     let etag = crate::files::etag(&entry);
     let modified = crate::files::http_date(entry.modified);
-    let (if_none_match, if_modified_since, range, if_range) = conditions;
     let unchanged = crate::files::not_modified(if_none_match.as_deref(), if_modified_since.as_deref(), &etag, &modified);
     // A range is for the version the client already has part of.
     let range = match range {
@@ -833,21 +889,29 @@ async fn serve_files(session: &mut Session, site: &Site, files: &Files, ctx: &Ct
             resp.insert_header(http::header::CONTENT_LENGTH, "0")?;
         }
         _ => {
-            resp.insert_header(http::header::CONTENT_TYPE, crate::files::content_type(&entry.path))?;
+            resp.insert_header(http::header::CONTENT_TYPE, content_type)?;
             resp.insert_header(http::header::CONTENT_LENGTH, len.to_string())?;
-            resp.insert_header(http::header::ACCEPT_RANGES, "bytes")?;
+            match encoding {
+                Some(coding) => resp.insert_header(http::header::CONTENT_ENCODING, coding)?,
+                None => resp.insert_header(http::header::ACCEPT_RANGES, "bytes")?,
+            }
             if status == 206 {
                 resp.insert_header(http::header::CONTENT_RANGE, format!("bytes {first}-{}/{}", first + len - 1, entry.len))?;
             }
         }
     }
-    site.response_headers.apply_response(&mut resp)?;
-    if let Some(route) = ctx.route.and_then(|i| site.routes.get(i)) {
-        route.response_headers.apply_response(&mut resp)?;
+    // Which copy is sent depends on what the client accepts: caches must
+    // know.
+    if files.precompressed {
+        resp.insert_header(http::header::VARY, "Accept-Encoding")?;
+    }
+    site.response_headers.apply_response(&mut resp, &ctx.nonce)?;
+    if let Some(route) = route {
+        route.response_headers.apply_response(&mut resp, &ctx.nonce)?;
     }
     // Part of a file is sent as it is on disk: its offsets are meaningless
-    // once compressed.
-    if status != 200
+    // once compressed. A compressed copy is not compressed again.
+    if (status != 200 || encoding.is_some())
         && let Some(compression) = session.downstream_modules_ctx.get_mut::<ResponseCompression>()
     {
         compression.adjust_level(0);
@@ -913,7 +977,7 @@ impl ProxyHttp for KoruProxy {
 
     /// Switch compression on for sites that ask for it. Decided here
     /// because Pingora reads `Accept-Encoding` right after this hook.
-    async fn early_request_filter(&self, session: &mut Session, _ctx: &mut Self::CTX) -> Result<()> {
+    async fn early_request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<()> {
         use pingora::protocols::http::compression::Algorithm;
         let rt = self.runtime.load();
         let wanted = request_host(session).and_then(|h| rt.sites.lookup(h)).is_some_and(|s| s.compress(s.route_for(path_and_query(session.req_header()).0)));
@@ -940,6 +1004,7 @@ impl ProxyHttp for KoruProxy {
         };
         // Said through the header Pingora reads; the upstream sees it too,
         // and may do the compressing itself.
+        ctx.accept_encoding = Some(accepted);
         session.req_header_mut().insert_header(http::header::ACCEPT_ENCODING, algorithm.as_str())?;
         if let Some(compression) = session.downstream_modules_ctx.get_mut::<ResponseCompression>() {
             compression.adjust_algorithm_level(algorithm, level);
@@ -971,7 +1036,7 @@ impl ProxyHttp for KoruProxy {
                         resp.append_header(name, value)?;
                     }
                     resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
-                    site.response_headers.apply_response(&mut resp)?;
+                    site.response_headers.apply_response(&mut resp, &ctx.nonce)?;
                     session.write_response_header(Box::new(resp), body.is_empty()).await?;
                     if !body.is_empty() {
                         session.write_response_body(Some(body), true).await?;
@@ -1103,9 +1168,9 @@ impl ProxyHttp for KoruProxy {
             compression.adjust_level(0);
         }
         if let Some(site) = &ctx.site {
-            site.response_headers.apply_response(response)?;
+            site.response_headers.apply_response(response, &ctx.nonce)?;
             if let Some(route) = ctx.route.and_then(|i| site.routes.get(i)) {
-                route.response_headers.apply_response(response)?;
+                route.response_headers.apply_response(response, &ctx.nonce)?;
             }
         }
         Ok(())
@@ -1182,7 +1247,7 @@ impl ProxyHttp for KoruProxy {
                 resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
                 resp.insert_header(http::header::CACHE_CONTROL, "no-store")?;
                 if let Some(site) = &site {
-                    site.response_headers.apply_response(&mut resp)?;
+                    site.response_headers.apply_response(&mut resp, &ctx.nonce)?;
                 }
                 session.set_keepalive(None);
                 session.write_response_header(Box::new(resp), body.is_empty()).await?;

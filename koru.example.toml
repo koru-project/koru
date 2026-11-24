@@ -194,6 +194,17 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # fallback = "/index.html"                 # sent instead of 404: for single-page applications
 # browse = true                            # list directories that have no index file (off unless set:
 #                                          # a listing shows everything in them, dotfiles excepted)
+# precompressed = true                     # send app.js.br, app.js.zst or app.js.gz when it lies beside app.js
+#                                          # and the client accepts it; otherwise `compress` does it on the way out
+# Texts replaced in the HTML pages of this directory, each once, at its
+# first occurrence. `{nonce}` is a random value (128 bits, 32 hex digits)
+# made for each response; the same one stands for `{nonce}` in
+# response_headers, so a Content-Security-Policy can allow exactly the
+# <style> or <script> elements of this page. Such a page is made anew for
+# every response: it gets no ETag or Last-Modified, takes no ranges, is
+# never read from a precompressed copy, and is sent with
+# Cache-Control: no-cache unless response_headers say otherwise.
+# substitute = { "__CSP_NONCE__" = "{nonce}" }
 #
 # upstream_tls_verify = false              # HTTPS upstream with a self-signed certificate: encrypt, but do not check who answers
 #
@@ -255,6 +266,7 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # X-Env = "production"
 #
 # [site.response_headers]                 # also on what koru answers itself: blocks, redirects, errors
+# Content-Security-Policy = "default-src 'self'; style-src 'self' 'nonce-{nonce}'"   # {nonce}: see `substitute`
 # Strict-Transport-Security = "max-age=31536000"
 # X-Content-Type-Options = "nosniff"
 # Referrer-Policy = "no-referrer"
@@ -312,8 +324,9 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 #
 # Routes: parts of the site that go to other servers, are changed on the
 # way, or are redirected. `path` is exact, or a prefix when it ends in `*`
-# (`/api/*` also covers `/api`). Inside a path, `*` stands for exactly one
-# segment: `/files/*/collab/ws`. Or give `path_regex` in place of `path`:
+# (`/api/*` also covers `/api`). Inside a path, `*` stands for one or more
+# characters of one segment, never a `/`: `/files/*/collab/ws`,
+# `/*-wasm/*`, `/assets/*.js`. Or give `path_regex` in place of `path`:
 # a regular expression (linear-time: a path cannot be written to stall it),
 # matching anywhere in the path unless anchored with ^ and $; not usable
 # with strip_prefix. The first route that matches is used; a

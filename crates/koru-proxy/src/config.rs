@@ -468,6 +468,12 @@ struct RawSite {
     /// List directories that have no index file.
     #[serde(default)]
     browse: bool,
+    /// Serve `file.br`, `file.zst` or `file.gz` when it is there.
+    #[serde(default)]
+    precompressed: bool,
+    /// Texts replaced in the HTML pages of `root`.
+    #[serde(default)]
+    substitute: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     compress: bool,
     #[serde(default)]
@@ -1127,7 +1133,11 @@ impl Config {
             if rs.browse && rs.root.is_none() {
                 return invalid(format!("site {label}: browse lists the directories of `root`; the site has none"));
             }
-            let files = rs.root.as_deref().map(|root| Files::parse_with(root, rs.index.as_deref(), rs.fallback.as_deref(), rs.browse)).transpose().map_err(at)?;
+            if (rs.precompressed || !rs.substitute.is_empty()) && rs.root.is_none() {
+                return invalid(format!("site {label}: precompressed and substitute are for the files of `root`; the site has none"));
+            }
+            let substitute = crate::route::Substitute::parse(&rs.substitute).map_err(at)?;
+            let files = rs.root.as_deref().map(|root| Files::parse_with(root, rs.index.as_deref(), rs.fallback.as_deref(), rs.browse)).transpose().map_err(at)?.map(|f| f.with(substitute, rs.precompressed));
             let error_pages = ErrorPages::load(&rs.error_pages).map_err(|e| at(format!("error_pages: {e}")))?;
             let basic_auth = rs.basic_auth.map(BasicAuth::parse).transpose().map_err(|e| at(format!("basic_auth: {e}")))?.map(Arc::new);
             if rs.connect_timeout_secs == 0 {
@@ -1168,7 +1178,7 @@ impl Config {
                 }
             }
             let request_headers = HeaderOps::parse(&rs.request_headers).map_err(|e| at(format!("request_headers: {e}")))?;
-            let response_headers = HeaderOps::parse(&rs.response_headers).map_err(|e| at(format!("response_headers: {e}")))?;
+            let response_headers = HeaderOps::parse_response(&rs.response_headers).map_err(|e| at(format!("response_headers: {e}")))?;
             let ips = |field: &str, list: &[String]| IpSet::parse(list).map_err(|e| ConfigError::Invalid(format!("site {label}: {field}: {e}")));
             let allowed_methods: Vec<String> = rs.allowed_methods.iter().map(|m| m.to_ascii_uppercase()).collect();
             if allowed_methods.is_empty() || allowed_methods.iter().any(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic())) {

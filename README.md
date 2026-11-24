@@ -220,6 +220,35 @@ fallback = "/index.html"
 compress = true
 ```
 
+**A single-page application with a strict Content-Security-Policy**
+
+`{nonce}` is a random value made for each response: the same in the
+header and in the page, where `substitute` puts it in place of a
+placeholder. That page is never cached or revalidated. Hashed assets are
+exact files (a missing one is a 404, not the page), cached for good, and
+sent from `app.js.br` or `app.js.gz` when those lie beside them.
+
+```toml
+[[site]]
+hosts = ["app.example.com"]
+root = "/var/www/app"
+fallback = "/index.html"
+compress = true
+substitute = { "__CSP_NONCE__" = "{nonce}" }   # <meta name="csp-nonce" content="__CSP_NONCE__">
+
+[site.response_headers]
+Content-Security-Policy = "default-src 'self'; style-src 'self' 'nonce-{nonce}'"
+Cache-Control = "no-cache"
+
+[[site.route]]
+path = "/assets/*"
+root = "/var/www/app"       # no fallback here: exact files or 404
+mode = "off"
+precompressed = true
+[site.route.response_headers]
+Cache-Control = "public, max-age=31536000, immutable"
+```
+
 **Applications behind a sign-in service** (forward authentication)
 
 ```toml
@@ -351,6 +380,7 @@ cargo clippy --all-targets
 scripts/smoke.sh                 # blocking, policy, reload
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket
 scripts/static-test.sh           # files, compression, error pages, basic auth
+scripts/spa-test.sh              # single-page apps: CSP nonce, compressed copies
 scripts/gate-test.sh             # forward auth, self-signed upstreams, streaming
 scripts/privacy-test.sh          # log privacy, uninspected uploads
 scripts/stream-test.sh           # TCP pass-through by server name

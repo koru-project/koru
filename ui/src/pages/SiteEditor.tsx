@@ -60,7 +60,7 @@ export function forKind(site: SiteConfig, kind: Kind): SiteConfig {
     for (const k of ['upstreams', 'health_check', 'upstream_tls_verify', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'request_headers'] as const) delete out[k]
   }
   if (kind !== 'files') {
-    for (const k of ['root', 'index', 'fallback'] as const) delete out[k]
+    for (const k of ['root', 'index', 'fallback', 'browse', 'precompressed', 'substitute'] as const) delete (out as Record<string, unknown>)[k]
   }
   if (kind !== 'redirect') {
     delete out.redirect
@@ -100,7 +100,7 @@ function tidyRoute(r: Route): Route {
   if (r.upstream_tls_verify !== undefined) route.upstream_tls_verify = r.upstream_tls_verify
   if (r.mode) route.mode = r.mode
   // Settings the editor has no fields for yet are kept as they are.
-  for (const k of ['inspect_body', 'compress', 'browse', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit'] as const) {
+  for (const k of ['inspect_body', 'compress', 'browse', 'precompressed', 'substitute', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit'] as const) {
     if (r[k] !== undefined) Object.assign(route, { [k]: r[k] })
   }
   if (r.strip_prefix?.trim()) route.strip_prefix = r.strip_prefix.trim()

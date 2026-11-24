@@ -498,6 +498,42 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   file must lie inside the root after following symbolic links, and no
   path segment may start with a dot (except `.well-known`). Requests for
   files pass access policy, rules and the engine like any other.
+
+- **A nonce per response** (`route::Nonce`), for a
+  Content-Security-Policy that allows inline `<style>` or `<script>`
+  only by nonce. 128 bits from the system's random source, 32 hex
+  digits, made when first asked for and held in the request's context,
+  so that every use within one response gives the same value: `{nonce}`
+  in `response_headers` (site and route), and `{nonce}` in `substitute`,
+  which replaces a placeholder in the HTML pages of a `root` (each text
+  once, at its first occurrence; pages up to 4 MiB, larger ones are
+  served unchanged with a warning). A substituted page is the one kind
+  of file that must never be reused: it is read whole and sent without
+  `ETag`, `Last-Modified` or `Accept-Ranges`, conditional and range
+  requests get the whole page with a new nonce, a precompressed copy is
+  never used, and `Cache-Control: no-cache` is the default. Compression
+  is done on the way out. Proxied responses can carry `{nonce}` in a
+  header, but their bodies are not rewritten: an application that
+  writes its own pages should write its own nonce. Pages koru writes
+  itself (the block page, directory listings) get the nonce on their
+  `<style>` when the site's headers use one; otherwise such a policy
+  strips them bare.
+
+- **Precompressed files** (`precompressed = true`): `app.js.br`,
+  `.zst` or `.gz` beside `app.js` is sent to a client whose
+  `Accept-Encoding` takes it (best first, `q=0` respected), with the
+  original's content type, `Vary: Accept-Encoding`, its own length and
+  `ETag`. The copy must be a file inside the root like any other. A
+  range request gets the file itself. Without a copy, `compress` does
+  it on the way out. The copy is not checked against the original:
+  whoever builds the site keeps them in step.
+
+- **`*` in a route's path** is one or more characters of one segment
+  (`/files/*/ws`, `/*-wasm/*`, `/assets/*.js`); at the end, everything
+  below. Paths with an inner `*` are compiled to a regular expression
+  (linear time). Tested by `scripts/spa-test.sh`, which is laid out
+  like Kutup's app hosts: a root and a policy per host, exact files
+  beside the fallback, 404 for a host not listed.
 - **Compression** (`compress = true`): Pingora's response compression, for
   upstream responses and files alike; it leaves images and other
   compressed types alone. Pingora compresses with the first encoding the

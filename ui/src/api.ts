@@ -208,6 +208,10 @@ export interface SiteConfig {
   index?: string[]
   fallback?: string
   compress?: boolean
+  /** Serve file.br, file.zst or file.gz when it is there. */
+  precompressed?: boolean
+  /** Texts replaced in the HTML pages of root; a value may carry {nonce}. */
+  substitute?: Record<string, string>
   /** Status to file, for the answers koru writes itself. */
   error_pages?: Record<string, string>
   basic_auth?: BasicAuth
@@ -282,11 +286,15 @@ export interface HealthCheck {
 
 /** Part of a site handled differently: its own upstreams, path or redirect. */
 export interface Route {
-  /** Exact, a prefix, or with * for one segment. Empty when path_regex is used. */
+  /** Exact, a prefix, or with * for part of one segment. Empty when path_regex is used. */
   path: string
   /** In place of path: a regular expression the path must match. */
   path_regex?: string
   compress?: boolean
+  /** Serve file.br, file.zst or file.gz when it is there. */
+  precompressed?: boolean
+  /** Texts replaced in the HTML pages of root; a value may carry {nonce}. */
+  substitute?: Record<string, string>
   browse?: boolean
   upstreams?: string[]
   root?: string

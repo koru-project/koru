@@ -19,6 +19,24 @@ pub struct Files {
     fallback: Option<Vec<u8>>,
     /// List a directory that has no index file (`browse = true`).
     browse: bool,
+    /// Texts replaced in its HTML pages.
+    pub substitute: crate::route::Substitute,
+    /// Serve `file.br`, `file.zst`, `file.gz` to clients that accept them.
+    pub precompressed: bool,
+}
+
+/// Compressed copies a file may have beside it: the `Accept-Encoding` name
+/// and the extension, best first.
+const ENCODINGS: [(&str, &str); 3] = [("br", "br"), ("zstd", "zst"), ("gzip", "gz")];
+
+/// Whether an `Accept-Encoding` header takes `coding` (named, and not with
+/// `q=0`).
+fn accepts(header: &str, coding: &str) -> bool {
+    header.split(',').any(|item| {
+        let mut parts = item.split(';').map(str::trim);
+        parts.next().is_some_and(|name| name.eq_ignore_ascii_case(coding))
+            && !parts.any(|p| p.strip_prefix("q=").or_else(|| p.strip_prefix("Q=")).is_some_and(|q| q.parse::<f32>().is_ok_and(|q| q == 0.0)))
+    })
 }
 
 /// One line of a directory listing.
@@ -73,7 +91,35 @@ impl Files {
         {
             return Err(format!("fallback {f:?} must be a file under the root, such as /index.html"));
         }
-        Ok(Self { root: dir, index, fallback: fallback.map(|f| f.as_bytes().to_vec()), browse })
+        Ok(Self { root: dir, index, fallback: fallback.map(|f| f.as_bytes().to_vec()), browse, substitute: Default::default(), precompressed: false })
+    }
+
+    pub fn with(mut self, substitute: crate::route::Substitute, precompressed: bool) -> Self {
+        self.substitute = substitute;
+        self.precompressed = precompressed;
+        self
+    }
+
+    /// The compressed copy of a file to send to a client with this
+    /// `Accept-Encoding`, and its `Content-Encoding`: `app.js.br` beside
+    /// `app.js`, a file inside the root like any other.
+    pub async fn encoded(&self, entry: &Entry, accept_encoding: &str) -> Option<(Entry, &'static str)> {
+        for (coding, extension) in ENCODINGS {
+            if !accepts(accept_encoding, coding) {
+                continue;
+            }
+            let mut name = entry.path.clone().into_os_string();
+            name.push(".");
+            name.push(extension);
+            let Ok(real) = tokio::fs::canonicalize(PathBuf::from(name)).await else { continue };
+            if let Ok(meta) = tokio::fs::metadata(&real).await
+                && meta.is_file()
+                && real.starts_with(&self.root)
+            {
+                return Some((Entry { path: real, len: meta.len(), modified: meta.modified().unwrap_or(UNIX_EPOCH) }, coding));
+            }
+        }
+        None
     }
 
     /// The file or directory a decoded, dot-free path names, if it is one
@@ -404,6 +450,29 @@ mod tests {
             Found::Listing(l) => format!("listing:{}", l.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(",")),
             Found::Nothing => "nothing".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn compressed_copies() {
+        let dir = site();
+        let www = dir.join("www");
+        std::fs::write(www.join("app.js.br"), b"br").unwrap();
+        std::fs::write(www.join("app.js.gz"), b"gzip!").unwrap();
+        let files = Files::parse(www.to_str().unwrap(), None, None).unwrap();
+        let Found::File(entry) = files.find(b"/app.js").await else { panic!("app.js") };
+        let pick = |accept: &'static str| { let (files, entry) = (files.clone(), entry.clone()); async move { files.encoded(&entry, accept).await.map(|(e, coding)| (coding, e.len)) } };
+        assert_eq!(pick("gzip, deflate, br").await, Some(("br", 2)));
+        assert_eq!(pick("gzip").await, Some(("gzip", 5)));
+        assert_eq!(pick("GZIP;q=0.5, br;q=0").await, Some(("gzip", 5)));
+        // zstd is accepted but there is no .zst; identity and unknown codings get the file.
+        assert_eq!(pick("zstd").await, None);
+        assert_eq!(pick("identity").await, None);
+        assert_eq!(pick("").await, None);
+        // A copy that leads outside the root is not one.
+        std::fs::write(dir.join("outside"), b"x").unwrap();
+        std::os::unix::fs::symlink(dir.join("outside"), www.join("app.js.zst")).unwrap();
+        assert_eq!(pick("zstd").await, None);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]

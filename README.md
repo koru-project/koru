@@ -38,8 +38,8 @@ or only logs them while you find out what your traffic looks like.
   redirects and header changes.
 - Several upstreams per site, failover when one refuses connections, and
   health checks.
-- Static files, response compression (zstd, brotli, gzip), custom error
-  pages.
+- Static files with optional directory listings, response compression
+  (zstd, brotli, gzip), custom error pages.
 - Access control: basic authentication, forward authentication (ask
   another service), client certificates (mTLS) with koru's own CA.
 - TCP pass-through by server name on the HTTPS port, with the PROXY

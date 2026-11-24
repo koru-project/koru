@@ -447,6 +447,9 @@ struct RawSite {
     root: Option<String>,
     index: Option<Vec<String>>,
     fallback: Option<String>,
+    /// List directories that have no index file.
+    #[serde(default)]
+    browse: bool,
     #[serde(default)]
     compress: bool,
     #[serde(default)]
@@ -1051,7 +1054,10 @@ impl Config {
             if rs.root.is_none() && (rs.index.is_some() || rs.fallback.is_some()) {
                 return invalid(format!("site {label}: index and fallback need root"));
             }
-            let files = rs.root.as_deref().map(|root| Files::parse(root, rs.index.as_deref(), rs.fallback.as_deref())).transpose().map_err(at)?;
+            if rs.browse && rs.root.is_none() {
+                return invalid(format!("site {label}: browse lists the directories of `root`; the site has none"));
+            }
+            let files = rs.root.as_deref().map(|root| Files::parse_with(root, rs.index.as_deref(), rs.fallback.as_deref(), rs.browse)).transpose().map_err(at)?;
             let error_pages = ErrorPages::load(&rs.error_pages).map_err(|e| at(format!("error_pages: {e}")))?;
             let basic_auth = rs.basic_auth.map(BasicAuth::parse).transpose().map_err(|e| at(format!("basic_auth: {e}")))?.map(Arc::new);
             if rs.connect_timeout_secs == 0 {

@@ -762,6 +762,19 @@ async fn serve_files(session: &mut Session, site: &Site, files: &Files, ctx: &Ct
             site.response_headers.apply_response(&mut resp)?;
             return session.write_response_header(Box::new(resp), true).await;
         }
+        Found::Listing(entries) => {
+            let body = Bytes::from(crate::files::listing_page(&crate::route::canonical_path(&path), &entries));
+            let mut resp = ResponseHeader::build(200, Some(4))?;
+            resp.insert_header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")?;
+            resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
+            resp.insert_header(http::header::CACHE_CONTROL, "no-cache")?;
+            site.response_headers.apply_response(&mut resp)?;
+            session.write_response_header(Box::new(resp), head).await?;
+            if !head {
+                session.write_response_body(Some(body), true).await?;
+            }
+            return Ok(());
+        }
         Found::Nothing => return answer(session, Some(site), 404, "not found", None, &[]).await,
     };
     let Ok(mut file) = tokio::fs::File::open(&entry.path).await else {

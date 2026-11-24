@@ -162,6 +162,8 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # root = "/var/www/example"
 # index = ["index.html"]                   # tried when a directory is asked for (default)
 # fallback = "/index.html"                 # sent instead of 404: for single-page applications
+# browse = true                            # list directories that have no index file (off unless set:
+#                                          # a listing shows everything in them, dotfiles excepted)
 #
 # upstream_tls_verify = false              # HTTPS upstream with a self-signed certificate: encrypt, but do not check who answers
 #

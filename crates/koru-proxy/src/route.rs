@@ -28,6 +28,9 @@ pub struct RawRoute {
     pub root: Option<String>,
     pub index: Option<Vec<String>>,
     pub fallback: Option<String>,
+    /// List directories that have no index file.
+    #[serde(default)]
+    pub browse: bool,
     pub basic_auth: Option<RawBasicAuth>,
     pub forward_auth: Option<RawRouteForwardAuth>,
     pub upstream_tls_verify: Option<bool>,
@@ -429,7 +432,10 @@ impl Route {
         if raw.root.is_some() && !raw.request_headers.is_empty() {
             return Err(at("request_headers do not apply to files".into()));
         }
-        let files = raw.root.as_deref().map(|root| Files::parse(root, raw.index.as_deref(), raw.fallback.as_deref())).transpose().map_err(at)?;
+        if raw.browse && raw.root.is_none() {
+            return Err(at("browse lists the directories of `root`; this route has none".into()));
+        }
+        let files = raw.root.as_deref().map(|root| Files::parse_with(root, raw.index.as_deref(), raw.fallback.as_deref(), raw.browse)).transpose().map_err(at)?;
         let basic_auth = raw.basic_auth.map(BasicAuth::parse).transpose().map_err(|e| at(format!("basic_auth: {e}")))?.map(Arc::new);
         let forward_auth = match raw.forward_auth {
             None => None,

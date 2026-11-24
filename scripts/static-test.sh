@@ -22,6 +22,9 @@ python3 -c 'print("console.log(\"koru\");\n" * 400, end="")' > "$work/www/app.js
 cp "$work/www/app.js" "$work/assets/app.js"
 head -c 5000 /dev/urandom > "$work/www/photo.jpg"
 printf '0123456789' > "$work/www/digits.txt"
+mkdir -p "$work/www/downloads/old"
+printf 'release notes' > "$work/www/downloads/notes.txt"
+printf 'x' > "$work/www/downloads/.hidden"
 printf '<p>Nothing here ({status}).</p>' > "$work/pages/404.html"
 printf '<p>Blocked. Reference: {event_id}</p>' > "$work/pages/403.html"
 printf '<p>The application is not answering.</p>' > "$work/pages/502.html"
@@ -82,6 +85,12 @@ path = "/packed/*"
 upstreams = ["http://127.0.0.1:19211"]
 strip_prefix = "/packed"
 compress = true
+
+# The same files, with directory listings.
+[[site]]
+hosts = ["browse.test"]
+root = "$work/www"
+browse = true
 
 # A single-page application.
 [[site]]
@@ -220,6 +229,12 @@ lacks  "a route that turns it off"         "content-encoding" "$(head_of static.
 check  "… the site's other paths keep it"  "content-encoding: gzip" "$(head_of static.test -H 'Accept-Encoding: gzip' "$url/app.js")"
 check  "a route that turns it on"          "content-encoding: gzip" "$(head_of plain.test -H 'Accept-Encoding: gzip' "$url/packed/big")"
 lacks  "… the site's other paths do not"   "content-encoding" "$(head_of plain.test -H 'Accept-Encoding: gzip' "$url/app.js")"
+# Directory listings: only where asked for.
+check  "browse: a directory is listed"     "notes.txt</a>" "$(get browse.test "$url/downloads/")"
+check  "browse: … subdirectories first"    'href="old/"' "$(get browse.test "$url/downloads/")"
+lacks  "browse: … dotfiles are not"        "hidden" "$(get browse.test "$url/downloads/")"
+check  "browse: an index file still wins"  "home" "$(get browse.test "$url/")"
+check  "browse: off elsewhere"             "404" "$(get plain.test -o /dev/null -w '%{http_code}' "$url/downloads/")"
 lacks  "sites without compress"            "content-encoding" "$(head_of spa.test -H 'Accept-Encoding: gzip' "$url/app.js")"
 
 # Error pages.

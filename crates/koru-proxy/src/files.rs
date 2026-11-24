@@ -17,6 +17,17 @@ pub struct Files {
     index: Vec<String>,
     /// Served when nothing else matches (`/index.html` for a single-page app).
     fallback: Option<Vec<u8>>,
+    /// List a directory that has no index file (`browse = true`).
+    browse: bool,
+}
+
+/// One line of a directory listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub name: String,
+    pub dir: bool,
+    pub len: u64,
+    pub modified: SystemTime,
 }
 
 /// A file to send.
@@ -33,6 +44,8 @@ pub enum Found {
     File(Entry),
     /// A directory asked for without its final slash.
     AddSlash,
+    /// A directory without an index file, where listings are on.
+    Listing(Vec<Listed>),
     Nothing,
 }
 
@@ -42,6 +55,11 @@ fn plain_name(name: &str) -> bool {
 
 impl Files {
     pub fn parse(root: &str, index: Option<&[String]>, fallback: Option<&str>) -> Result<Self, String> {
+        Self::parse_with(root, index, fallback, false)
+    }
+
+    /// The same, with directory listings (`browse`) on or off.
+    pub fn parse_with(root: &str, index: Option<&[String]>, fallback: Option<&str>, browse: bool) -> Result<Self, String> {
         let dir = std::fs::canonicalize(root).map_err(|e| format!("root {root:?}: {e}"))?;
         if !dir.is_dir() {
             return Err(format!("root {root:?} is not a directory"));
@@ -55,7 +73,7 @@ impl Files {
         {
             return Err(format!("fallback {f:?} must be a file under the root, such as /index.html"));
         }
-        Ok(Self { root: dir, index, fallback: fallback.map(|f| f.as_bytes().to_vec()) })
+        Ok(Self { root: dir, index, fallback: fallback.map(|f| f.as_bytes().to_vec()), browse })
     }
 
     /// The file or directory a decoded, dot-free path names, if it is one
@@ -99,6 +117,9 @@ impl Files {
                         return Self::entry(candidate, &meta);
                     }
                 }
+                if self.browse {
+                    return Found::Listing(self.list(&dir).await);
+                }
             }
             _ => {}
         }
@@ -110,6 +131,95 @@ impl Files {
         }
         Found::Nothing
     }
+}
+
+impl Files {
+    /// What a listing of `dir` shows: what the file server would serve from
+    /// it. No dotfiles, nothing that leads outside the root, directories
+    /// first, then by name.
+    async fn list(&self, dir: &Path) -> Vec<Listed> {
+        let mut out = Vec::new();
+        let Ok(mut entries) = tokio::fs::read_dir(dir).await else { return out };
+        while let Ok(Some(e)) = entries.next_entry().await {
+            let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
+            if name.starts_with('.') && name != ".well-known" {
+                continue;
+            }
+            // Through links, as a request for it would go.
+            let Ok(real) = tokio::fs::canonicalize(e.path()).await else { continue };
+            if !real.starts_with(&self.root) {
+                continue;
+            }
+            let Ok(meta) = tokio::fs::metadata(&real).await else { continue };
+            if !meta.is_dir() && !meta.is_file() {
+                continue;
+            }
+            out.push(Listed { name, dir: meta.is_dir(), len: meta.len(), modified: meta.modified().unwrap_or(UNIX_EPOCH) });
+            if out.len() >= MAX_LISTED {
+                break;
+            }
+        }
+        out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.cmp(&b.name)));
+        out
+    }
+}
+
+/// The most entries a listing shows.
+const MAX_LISTED: usize = 10_000;
+
+/// A directory listing as a page. `path` is the directory as requested
+/// (it ends in `/`). Names are the server's files, but still escaped: a
+/// file name can hold any character.
+pub fn listing_page(path: &[u8], entries: &[Listed]) -> String {
+    let esc = crate::blockpage::escape;
+    let shown = esc(&String::from_utf8_lossy(path));
+    let size = |n: u64| match n {
+        0..=1023 => format!("{n} B"),
+        1024..=1_048_575 => format!("{:.1} KB", n as f64 / 1024.0),
+        1_048_576..=1_073_741_823 => format!("{:.1} MB", n as f64 / 1_048_576.0),
+        _ => format!("{:.1} GB", n as f64 / 1_073_741_824.0),
+    };
+    let mut rows = String::new();
+    if path != b"/" {
+        rows.push_str("<tr><td><a href=\"../\">../</a></td><td></td><td></td></tr>\n");
+    }
+    for e in entries {
+        let slash = if e.dir { "/" } else { "" };
+        rows.push_str(&format!(
+            "<tr><td><a href=\"{}{slash}\">{}{slash}</a></td><td class=\"n\">{}</td><td class=\"d\">{}</td></tr>\n",
+            esc(&encode_path(e.name.as_bytes()).replace('/', "%2F")),
+            esc(&e.name),
+            if e.dir { String::new() } else { size(e.len) },
+            esc(&http_date(e.modified)),
+        ));
+    }
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Index of {shown}</title>
+<style>
+:root {{ color-scheme: light dark; }}
+body {{ margin: 24px auto; max-width: 880px; padding: 0 16px; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }}
+h1 {{ font-size: 20px; overflow-wrap: anywhere; }}
+table {{ width: 100%; border-collapse: collapse; }}
+td {{ padding: 4px 8px; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }}
+td:first-child {{ overflow-wrap: anywhere; }}
+.n, .d {{ white-space: nowrap; text-align: right; opacity: .75; font-variant-numeric: tabular-nums; }}
+a {{ text-decoration: none; }} a:hover {{ text-decoration: underline; }}
+</style>
+</head>
+<body>
+<h1>Index of {shown}</h1>
+<table>
+{rows}</table>
+</body>
+</html>
+"#
+    )
 }
 
 /// The `Content-Type` for a file, from its extension.
@@ -291,6 +401,7 @@ mod tests {
         match files.find(path.as_bytes()).await {
             Found::File(e) => e.path.strip_prefix(&files.root).unwrap().display().to_string(),
             Found::AddSlash => "add-slash".into(),
+            Found::Listing(l) => format!("listing:{}", l.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(",")),
             Found::Nothing => "nothing".into(),
         }
     }
@@ -381,6 +492,35 @@ mod tests {
     fn location_encoding() {
         assert_eq!(encode_path(b"/docs/a b/\xc3\xa9\"<>"), "/docs/a%20b/%C3%A9%22%3C%3E");
         assert_eq!(encode_path(b"/a\r\nX: y"), "/a%0D%0AX:%20y");
+    }
+
+    #[tokio::test]
+    async fn listings() {
+        let dir = site();
+        let www = dir.join("www");
+        std::fs::create_dir_all(www.join("pub/sub")).unwrap();
+        std::fs::write(www.join("pub/b.txt"), "bb").unwrap();
+        std::fs::write(www.join("pub/a <b>&.txt"), "a").unwrap();
+        std::fs::write(www.join("pub/.secret"), "x").unwrap();
+        std::fs::write(dir.join("outside.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.join("outside.txt"), www.join("pub/leak.txt")).unwrap();
+        // Off unless asked for: a directory without an index is nothing.
+        let off = Files::parse(www.to_str().unwrap(), None, None).unwrap();
+        assert_eq!(name(&off, "/pub/").await, "nothing");
+        let on = Files::parse_with(www.to_str().unwrap(), None, None, true).unwrap();
+        // Directories first; no dotfiles; nothing that leads out of the root.
+        assert_eq!(name(&on, "/pub/").await, "listing:sub,a <b>&.txt,b.txt");
+        assert_eq!(name(&on, "/pub").await, "add-slash");
+        // An index file still wins, and a file is a file.
+        assert_eq!(name(&on, "/docs/").await, "docs/index.html");
+        assert_eq!(name(&on, "/pub/b.txt").await, "pub/b.txt");
+        let Found::Listing(entries) = on.find(b"/pub/").await else { panic!() };
+        let page = listing_page(b"/pub/", &entries);
+        assert!(page.contains("<a href=\"sub/\">sub/</a>") && page.contains("<a href=\"../\">"));
+        assert!(page.contains("href=\"a%20%3Cb%3E&amp;.txt\"") && page.contains(">a &lt;b&gt;&amp;.txt<"), "{page}");
+        assert!(!page.contains("<b>") && !page.contains("leak") && !page.contains(".secret"));
+        assert!(!listing_page(b"/", &[]).contains("../"), "the root has no parent to offer");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -90,8 +90,8 @@ interface.
 git clone https://github.com/koru-project/koru && cd koru
 
 # The admin interface is built first and embedded in the binary.
-corepack pnpm --dir ui install
-corepack pnpm --dir ui build
+# (Run pnpm inside ui/: corepack takes the pnpm version pinned there.)
+(cd ui && corepack pnpm install && corepack pnpm build)
 cargo build --release
 
 cp koru.example.toml koru.toml      # then edit it
@@ -223,6 +223,25 @@ url = "http://account:8080/gate/check"
 copy_headers = ["Remote-User", "Remote-Email", "Remote-Groups"]
 ```
 
+**What a blocked visitor sees**
+
+A browser gets a page that says the request was blocked, with the event ID
+to send to you; you find the event by that ID on the admin's Events page or
+in the event log. The page is in the browser's language when koru has it
+(English and Turkish now; each language is one file in
+`crates/koru-proxy/locales/blockpage/`). API clients get JSON with the same
+ID. Add a contact line, or replace the page with your own:
+
+![The block page: "This request was blocked", with the event ID, the time and a contact address](docs/images/blocked.png)
+
+```toml
+[server]
+block_contact = "security@example.com"   # every site; a site can override it
+
+[site.error_pages]
+403 = "/etc/koru/pages/blocked.html"     # {event_id}, {status}, {host}, {time}
+```
+
 **The admin interface**
 
 ```toml
@@ -287,7 +306,7 @@ the full list of known gaps.
 ```sh
 cargo test                       # unit tests
 cargo clippy --all-targets
-corepack pnpm --dir ui test      # interface tests
+(cd ui && corepack pnpm test)    # interface tests
 
 # End-to-end tests; each starts koru and throwaway upstreams.
 # They need a release build, python3, curl and openssl.

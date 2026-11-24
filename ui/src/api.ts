@@ -231,6 +231,7 @@ export interface SiteConfig {
   mode?: 'off' | 'detect' | 'block'
   threshold?: number
   block_status?: number
+  block_contact?: string
   on_error?: 'pass' | 'block'
   body_inspect_limit?: number
   oversize_body?: 'pass' | 'reject'

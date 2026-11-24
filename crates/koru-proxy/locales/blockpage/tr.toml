@@ -1,0 +1,10 @@
+# Engellenen bir ziyaretçinin gördüğü sayfa (src/blockpage.rs); bkz. en.toml.
+blocked_title = "Bu istek engellendi"
+blocked_text = "{host} önündeki güvenlik duvarı bu isteği güvenli görünmediği için durdurdu. Olağan bir şey yapıyorduysanız büyük olasılıkla bir hatadır."
+busy_title = "Çok fazla istek"
+busy_text = "Kısa sürede {host} adresine çok fazla istek gönderdiniz. Biraz bekleyip yeniden deneyin."
+ask = "Bir hata olduğunu düşünüyorsanız bu olay kimliğini sitenin yöneticisine gönderin:"
+event_id = "Olay kimliği"
+time = "Zaman (UTC)"
+contact = "İletişim"
+footer = "koru ile korunuyor"

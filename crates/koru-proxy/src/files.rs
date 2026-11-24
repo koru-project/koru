@@ -248,15 +248,18 @@ impl ErrorPages {
         self.0.is_empty()
     }
 
-    /// The page for a status, with `{status}` and `{event_id}` filled in.
-    pub fn render(&self, status: u16, event_id: &str) -> Option<(&'static str, Bytes)> {
+    /// The page for a status, with `{status}`, `{event_id}`, `{host}` and
+    /// `{time}` filled in.
+    pub fn render(&self, status: u16, event_id: &str, host: &str, time: &str) -> Option<(&'static str, Bytes)> {
         let (content_type, body) = self.0.get(&status)?;
         let text = match std::str::from_utf8(body) {
-            Ok(t) if t.contains("{status}") || t.contains("{event_id}") => t,
+            Ok(t) if ["{status}", "{event_id}", "{host}", "{time}"].iter().any(|p| t.contains(p)) => t,
             _ => return Some((content_type, body.clone())),
         };
-        // An event id is hex; nothing a client sent ends up in the page.
-        Some((content_type, Bytes::from(text.replace("{status}", &status.to_string()).replace("{event_id}", event_id))))
+        // The host is the client's: escaped, so it cannot add markup. An
+        // event id is hex, and the time is ours.
+        let text = text.replace("{status}", &status.to_string()).replace("{event_id}", event_id).replace("{time}", time).replace("{host}", &crate::blockpage::escape(host));
+        Some((content_type, Bytes::from(text)))
     }
 }
 
@@ -385,14 +388,17 @@ mod tests {
         let dir = site();
         let page = dir.join("blocked.html");
         std::fs::write(&page, "<p>Blocked ({status}). Reference: {event_id}</p>").unwrap();
+        let tpl = dir.join("429.html");
+        std::fs::write(&tpl, "{host} at {time}").unwrap();
         let logo = dir.join("502.png");
         std::fs::write(&logo, [0xff, 0x00, b'{']).unwrap();
         let map = |pairs: &[(&str, &Path)]| pairs.iter().map(|(s, p)| (s.to_string(), p.display().to_string())).collect::<BTreeMap<_, _>>();
-        let pages = ErrorPages::load(&map(&[("403", &page), ("502", &logo)])).unwrap();
-        let (kind, body) = pages.render(403, "abc123").unwrap();
+        let pages = ErrorPages::load(&map(&[("403", &page), ("502", &logo), ("429", &tpl)])).unwrap();
+        let (kind, body) = pages.render(403, "abc123", "h", "t").unwrap();
         assert_eq!((kind, &body[..]), ("text/html; charset=utf-8", &b"<p>Blocked (403). Reference: abc123</p>"[..]));
-        assert_eq!(pages.render(502, "x").unwrap().1[..], [0xff, 0x00, b'{']);
-        assert!(pages.render(404, "x").is_none());
+        assert_eq!(pages.render(502, "x", "h", "t").unwrap().1[..], [0xff, 0x00, b'{']);
+        assert_eq!(&pages.render(429, "x", "<a>.example", "2026-11-24T05:34:51Z").unwrap().1[..], b"&lt;a&gt;.example at 2026-11-24T05:34:51Z");
+        assert!(pages.render(404, "x", "h", "t").is_none());
         assert!(ErrorPages::load(&map(&[("200", &page)])).unwrap_err().contains("4xx or 5xx"));
         assert!(ErrorPages::load(&map(&[("404", Path::new("/nonexistent-koru.html"))])).unwrap_err().contains("cannot read"));
         std::fs::remove_dir_all(dir).unwrap();

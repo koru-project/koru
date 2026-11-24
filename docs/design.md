@@ -27,7 +27,7 @@ rule-language interpreter.
 | `koru-admin` | Admin API (Axum, OpenAPI via utoipa) and the embedded web interface, in the koru process. SQLite for users, sessions, events, configuration history and the audit trail. |
 
 `ui/` is the web interface: React 18, strict TypeScript, Vite, pnpm, English
-and Turkish, following kutup's frontend conventions. `pnpm --dir ui build`
+and Turkish, following kutup's frontend conventions. `pnpm build` (in `ui/`)
 writes `ui/dist`, which `koru-admin`'s build script embeds into the binary;
 without it the API still works and `/` says how to build the interface.
 
@@ -279,7 +279,7 @@ Users are created on the server: `koru admin user add NAME -c koru.toml`
 - Sign-ins, changes, reloads and CLI user management go to an audit trail.
 - The API is described at `/api/v1/openapi.json`.
 - Tests: unit tests in `koru-admin` (database, config editing),
-  `pnpm --dir ui test` (locales complete in both languages, edit helpers),
+  `pnpm test` (in `ui/`) (locales complete in both languages, edit helpers),
   and `scripts/admin-test.sh` end to end.
 
 ### Countries and the request log

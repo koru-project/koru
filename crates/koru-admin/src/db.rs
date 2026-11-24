@@ -423,7 +423,8 @@ pub fn query_events(conn: &Connection, q: &EventQuery) -> Result<EventPage> {
         let pat = format!("%{}%", like_escape(v));
         add(" AND (target LIKE ? ESCAPE '\\'", pat.clone().into());
         add(" OR reason LIKE ? ESCAPE '\\'", pat.into());
-        add(" OR id = ?)", v.to_string().into());
+        // A pasted event id, perhaps with spaces around it or in capitals.
+        add(" OR id = ?)", v.trim().to_ascii_lowercase().into());
     }
     if let Some(v) = q.since {
         add(" AND time >= ?", v.into());

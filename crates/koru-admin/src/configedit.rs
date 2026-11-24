@@ -52,6 +52,7 @@ const SITE_ORDER: &[&str] = &[
     "mode",
     "threshold",
     "block_status",
+    "block_contact",
     "on_error",
     "body_inspect_limit",
     "oversize_body",

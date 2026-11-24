@@ -26,6 +26,11 @@ listen_http = ["0.0.0.0:8080"]
 # SIGHUP, so replace the file with a newer one and signal.
 # geoip_db = "/var/lib/koru/country.mmdb"
 
+# Who a blocked visitor should write to, shown on koru's block page beside
+# the request's event ID: an e-mail address, a web address or a few words.
+# A site's own block_contact overrides it.
+# block_contact = "security@example.com"
+
 # Automatic certificates (ACME, HTTP-01 challenge) for sites with
 # `tls = "acme"`. Each host name must resolve to this machine and reach
 # listen_http on port 80 from the internet. Wildcard hosts are not supported.
@@ -172,10 +177,17 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # Headers not named here, such as an upstream's own Content-Security-Policy,
 # pass through untouched.
 #
+# A blocked or refused browser gets koru's own page: what happened, and the
+# event ID to send to you (find it on the admin's Events page, or in the
+# event log). In the browser's language when koru has it (English, Turkish).
+# API clients get JSON with the same ID. Who to write to, on that page
+# (overrides [server] block_contact):
+# block_contact = "security@example.com"
+#
 # Your own pages for the answers koru writes itself (blocks, refusals, 404
 # for files, 502/504 when the upstream fails), by status. Read at start and
-# on reload. `{status}` and `{event_id}` in a page are filled in. Without a
-# page the answer is a short JSON body.
+# on reload. `{status}`, `{event_id}`, `{host}` and `{time}` in a page are
+# filled in. Without a page, koru's block page or a short JSON body.
 # [site.error_pages]
 # 403 = "/etc/koru/pages/blocked.html"
 # 502 = "/etc/koru/pages/down.html"

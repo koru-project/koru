@@ -197,6 +197,8 @@
     "threshold": "Saldırı eşiği",
     "thresholdHint": "Bir isteğin saldırı sayıldığı anomali puanı (varsayılan 5).",
     "blockStatus": "Engelleme durum kodu",
+    "blockContact": "Engellenen ziyaretçiler için iletişim",
+    "blockContactHint": "Engellenen bir tarayıcının gördüğü sayfada, olay kimliğinin yanında gösterilir: bir e-posta adresi, bir web adresi ya da birkaç sözcük. Boşsa sunucu genelindeki block_contact kullanılır.",
     "onError": "Denetim başarısız olursa",
     "onErrorHint": "Motorun kendisi bir istekte hata verdiğinde ne yapılacağı.",
     "pass": "İsteği ilet",

@@ -37,6 +37,7 @@ listen_http = ["127.0.0.1:18081"]
 listen_https = ["127.0.0.1:18444"]
 trusted_proxies = ["127.0.0.1"]
 event_log = "$work/events.jsonl"
+block_contact = "security@example.com"
 
 [[site]]
 hosts = ["block.test"]
@@ -138,6 +139,15 @@ sleep 2
 expect "clean request passes"            200 -H 'Host: block.test' "$url/?q=hello"
 expect "SQL injection is blocked"        403 -H 'Host: block.test' "$url/?id=1%27%20or%20%271%27=%271"
 expect "XSS in a form body is blocked"   403 -H 'Host: block.test' -d 'c=<script>alert(1)</script>' "$url/comment"
+# What a blocked client is told: a page for a browser, JSON for the rest;
+# both with the event id that the event log has.
+page=$(curl -s -H 'Host: block.test' -H 'Accept: text/html,*/*;q=0.8' -H 'Accept-Language: tr-TR,tr;q=0.9' "$url/?id=1%27%20or%20%271%27=%271")
+pid=$(printf '%s' "$page" | sed -n 's/.*class="id">\([0-9a-f]*\)<.*/\1/p')
+check  "block page: shows an event id"     "32" "${#pid}"
+check  "block page: in the browser's language" "Bu istek engellendi" "$page"
+check  "block page: the contact"             'mailto:security@example.com' "$page"
+check  "block page: its id is the event's"   "\"event_id\":\"$pid\"" "$(grep -F "$pid" "$work/events.jsonl")"
+check  "block page: JSON for an API client"  '"event_id":"' "$(curl -s -H 'Host: block.test' -H 'Accept: application/json' "$url/?id=1%27%20or%20%271%27=%271")"
 expect "detect mode lets it through"     200 -H 'Host: detect.test' "$url/?id=1%27%20or%20%271%27=%271"
 expect "unknown host"                    404 -H 'Host: nowhere.test' "$url/"
 expect "method not allowed"              405 -H 'Host: block.test' -X DELETE "$url/x"

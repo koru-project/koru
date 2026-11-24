@@ -197,6 +197,8 @@
     "threshold": "Attack threshold",
     "thresholdHint": "Anomaly score at which a request counts as an attack (default 5).",
     "blockStatus": "Block status",
+    "blockContact": "Contact for blocked visitors",
+    "blockContactHint": "Shown on the page a blocked browser gets, beside its event ID: an e-mail address, a web address or a few words. Empty: the server-wide block_contact, if any.",
     "onError": "If inspection fails",
     "onErrorHint": "What to do when the engine itself fails on a request.",
     "pass": "Forward the request",

@@ -1,0 +1,12 @@
+# The page a blocked visitor sees (src/blockpage.rs). One file per language,
+# named by its code (ISO 639-1); add a new one to LOCALES in blockpage.rs.
+# Every key is required. `{host}` is replaced by the site's host name.
+blocked_title = "This request was blocked"
+blocked_text = "The firewall in front of {host} stopped this request because it looked unsafe. If you were doing something ordinary, this was probably a mistake."
+busy_title = "Too many requests"
+busy_text = "You sent too many requests to {host} in a short time. Wait a little, then try again."
+ask = "If you think it was a mistake, send this event ID to the site's administrator:"
+event_id = "Event ID"
+time = "Time (UTC)"
+contact = "Contact"
+footer = "Protected by koru"

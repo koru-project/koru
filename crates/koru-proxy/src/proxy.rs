@@ -242,10 +242,21 @@ fn declared_length(session: &Session) -> Option<usize> {
 }
 
 /// An answer koru writes itself: the site's own page for the status when
-/// it has one, a short JSON body otherwise.
+/// it has one; for a refusal with an event id, koru's block page to a
+/// browser; a short JSON body otherwise.
 async fn answer(session: &mut Session, site: Option<&Site>, status: u16, error: &str, event_id: Option<&str>, extra: &[(http::HeaderName, String)]) -> Result<()> {
-    let (content_type, body) = match site.and_then(|s| s.error_pages.render(status, event_id.unwrap_or_default())) {
+    let header = |name: http::header::HeaderName| session.req_header().headers.get(name).and_then(|v| v.to_str().ok());
+    let host = request_host(session).map(crate::config::normalize_host).unwrap_or_default();
+    let time = crate::events::rfc3339(std::time::SystemTime::now());
+    let page = site.and_then(|s| s.error_pages.render(status, event_id.unwrap_or_default(), &host, &time));
+    let (content_type, body) = match page {
         Some(page) => page,
+        // A visitor blocked by mistake can send the id to whoever runs the site.
+        None if status != 401 && event_id.is_some() && crate::blockpage::wants_html(header(http::header::ACCEPT)) => {
+            let lang = crate::blockpage::Lang::from_accept(header(http::header::ACCEPT_LANGUAGE));
+            let details = crate::blockpage::Details { status, event_id: event_id.unwrap_or_default(), host: &host, time: &time, contact: site.and_then(|s| s.block_contact.as_deref()) };
+            ("text/html; charset=utf-8", Bytes::from(crate::blockpage::render(lang, &details)))
+        }
         None => {
             let mut json = serde_json::Map::new();
             json.insert("error".into(), error.into());
@@ -1055,7 +1066,9 @@ impl ProxyHttp for KoruProxy {
         // Written here rather than by Pingora, so that the site's page
         // and its response headers are on it.
         let site = ctx.site.clone();
-        let (content_type, body) = match site.as_ref().and_then(|s| s.error_pages.render(code, "")) {
+        let host = request_host(session).map(crate::config::normalize_host).unwrap_or_default();
+        let time = crate::events::rfc3339(std::time::SystemTime::now());
+        let (content_type, body) = match site.as_ref().and_then(|s| s.error_pages.render(code, "", &host, &time)) {
             Some(page) => (Some(page.0), page.1),
             None => (None, Bytes::new()),
         };

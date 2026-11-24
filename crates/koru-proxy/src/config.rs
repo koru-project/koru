@@ -240,6 +240,8 @@ struct RawServer {
     access_log: Option<String>,
     health_path: Option<String>,
     geoip_db: Option<String>,
+    /// Shown on the page a blocked visitor gets, unless a site says otherwise.
+    block_contact: Option<String>,
     acme: Option<RawAcme>,
 }
 
@@ -332,6 +334,7 @@ struct RawSite {
     compress: bool,
     #[serde(default)]
     error_pages: std::collections::BTreeMap<String, String>,
+    block_contact: Option<String>,
     basic_auth: Option<RawBasicAuth>,
     forward_auth: Option<crate::forward::RawForwardAuth>,
     #[serde(default = "default_true")]
@@ -458,6 +461,8 @@ pub struct Site {
     pub threshold: u32,
     /// HTTP status sent when a request is blocked.
     pub block_status: u16,
+    /// Who a blocked visitor should write to, on koru's own block page.
+    pub block_contact: Option<String>,
     /// Upper-case method names; anything else gets 405.
     pub allowed_methods: Vec<String>,
     /// Clients refused outright.
@@ -1021,6 +1026,7 @@ impl Config {
                 body_timeout_secs: rs.body_timeout_secs,
                 threshold: rs.threshold,
                 block_status: rs.block_status,
+                block_contact: rs.block_contact.clone().or_else(|| raw.server.block_contact.clone()).filter(|c| !c.trim().is_empty()),
                 allowed_methods,
                 ip_deny: ips("ip_deny", &rs.ip_deny)?,
                 ip_allow: ips("ip_allow", &rs.ip_allow)?,

@@ -440,6 +440,9 @@ export default function SiteEditor() {
             <Field label={t('site.blockStatus')} htmlFor={`${id}-bs`}>
               <NumberInput id={`${id}-bs`} min={400} placeholder="403" value={draft.block_status} onChange={(v) => set({ block_status: v })} />
             </Field>
+            <Field label={t('site.blockContact')} htmlFor={`${id}-bc`} hint={t('site.blockContactHint')}>
+              <input id={`${id}-bc`} type="text" autoComplete="off" placeholder="security@example.com" value={draft.block_contact ?? ''} onChange={(e) => set({ block_contact: e.target.value.trim() === '' ? undefined : e.target.value })} />
+            </Field>
             <Field label={t('site.onError')} htmlFor={`${id}-oe`} hint={t('site.onErrorHint')}>
               <select id={`${id}-oe`} value={draft.on_error ?? 'pass'} onChange={(e) => set({ on_error: e.target.value as 'pass' | 'block' })}>
                 <option value="pass">{t('site.pass')}</option>

@@ -7,8 +7,8 @@
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
-trap 'kill $echo $pp $uecho $uecho2 $waf 2>/dev/null; rm -rf "$work"' EXIT
-echo= pp= uecho= uecho2= waf=
+trap 'kill $echo $pp $uecho $uecho2 $upp $waf 2>/dev/null; rm -rf "$work"' EXIT
+echo= pp= uecho= uecho2= upp= waf=
 fail=0
 koru="$root/target/release/koru"
 
@@ -43,6 +43,22 @@ s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(('127.0.0.1', port)
 while True:
     d, a = s.recvfrom(65535)
     s.sendto(f"{tag}:{d.decode()}".encode(), a)
+PY
+# A UDP upstream that reads a PROXY v2 header when one is there.
+cat > "$work/udp-pp.py" <<'PY'
+import socket, struct, sys
+port = int(sys.argv[1])
+SIG = b'\r\n\r\n\x00\r\nQUIT\n'
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(('127.0.0.1', port))
+while True:
+    d, a = s.recvfrom(65535)
+    if d.startswith(SIG):
+        fam, n = d[13], struct.unpack('!H', d[14:16])[0]
+        body, payload = d[16:16 + n], d[16 + n:]
+        ip = socket.inet_ntoa(body[0:4]); sport = struct.unpack('!H', body[8:10])[0]; dport = struct.unpack('!H', body[10:12])[0]
+        s.sendto(f"pp[{fam:#04x} {ip}:{sport}>{dport}]{payload.decode()}".encode(), a)
+    else:
+        s.sendto(b"plain:" + d, a)
 PY
 # Clients.
 cat > "$work/c.py" <<'PY'
@@ -98,6 +114,19 @@ upstream = "127.0.0.1:$1"
 ip_deny = ["127.0.0.2"]
 idle_timeout_secs = 1
 max_sessions = 2
+
+[[udp]]
+name = "pp-every"
+listen = "127.0.0.1:18712"
+upstream = "127.0.0.1:19713"
+proxy_protocol = "v2"
+
+[[udp]]
+name = "pp-first"
+listen = "127.0.0.1:18713"
+upstream = "127.0.0.1:19713"
+proxy_protocol = "v2"
+proxy_protocol_framing = "first-datagram"
 TOML
 }
 config 19711
@@ -112,6 +141,7 @@ python3 -I "$work/tcp.py" 19701 echo - 2>/dev/null & echo=$!
 python3 -I "$work/tcp.py" 19702 proxy "$work/pp.log" 2>/dev/null & pp=$!
 python3 -I "$work/udp.py" 19711 one 2>/dev/null & uecho=$!
 python3 -I "$work/udp.py" 19712 two 2>/dev/null & uecho2=$!
+python3 -I "$work/udp-pp.py" 19713 2>/dev/null & upp=$!
 "$koru" run -c "$work/koru.toml" > "$work/koru.log" 2>&1 & waf=$!
 for _ in $(seq 50); do c tcp 127.0.0.1 18701 hi | grep -q echo && break; sleep 0.1; done
 
@@ -140,6 +170,12 @@ check "… the two had their own replies"     "one:s1 one:s1 | one:s2 one:s2" "$
 sleep 2
 check "udp: idle sessions end, logged"      '"udp":"turn-udp"'            "$(cat "$work/access.jsonl")"
 check "… with the bytes"                    '"bytes_from_client":2'       "$(grep '"udp":"turn-udp"' "$work/access.jsonl" | head -1)"
+
+# The PROXY protocol on UDP: the v2 header with the DGRAM transport (0x12).
+check "udp: PROXY v2 on every datagram"     "pp[0x12 127.0.0.1:" "$(c udp 127.0.0.1 18712 a,b)"
+check "… both of them"                      "]a pp[0x12"                  "$(c udp 127.0.0.1 18712 a,b)"
+check "… with the port it came to"          ">18712]"                     "$(c udp 127.0.0.1 18712 a)"
+check "udp: PROXY v2 on the first only"     "]a plain:b"                  "$(c udp 127.0.0.1 18713 a,b)"
 
 # A reload moves the UDP upstream: new sessions go to the new one.
 config 19712

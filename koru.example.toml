@@ -374,12 +374,18 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # ip_deny = ["203.0.113.0/24"]
 #
 # UDP: one session per client address, each with its own socket to the
-# upstream so replies find their client. The upstream sees koru's address
-# (UDP servers rarely read a PROXY header).
+# upstream so replies find their client. The upstream sees koru's address,
+# unless proxy_protocol = "v2": a PROXY v2 header (UDP form) with the
+# client's address, in the same datagram as the payload. HAProxy's
+# specification does not say whether it goes on every datagram or the
+# first, so choose what the upstream expects. Few UDP servers read it
+# (coturn does not).
 # [[udp]]
 # name = "turn-udp"
 # listen = "0.0.0.0:3478"                  # the same port number as a [[tcp]] is fine
 # upstream = "10.0.0.5:3478"
+# proxy_protocol = "v2"                    # optional; v1 has no UDP form
+# proxy_protocol_framing = "every-datagram"   # or "first-datagram" (each client's first)
 # idle_timeout_secs = 60                   # a session ends after this long without a datagram
 # max_sessions = 10000                     # clients at once; datagrams from more are dropped
 # ip_deny = []

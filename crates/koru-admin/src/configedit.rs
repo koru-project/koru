@@ -204,7 +204,7 @@ pub enum List {
 }
 
 const STREAM_ORDER: &[&str] = &["hosts", "upstream", "proxy_protocol", "connect_timeout_secs"];
-const PORT_ORDER: &[&str] = &["name", "listen", "upstream", "proxy_protocol", "connect_timeout_secs", "idle_timeout_secs", "max_sessions", "ip_allow", "ip_deny"];
+const PORT_ORDER: &[&str] = &["name", "listen", "upstream", "proxy_protocol", "proxy_protocol_framing", "connect_timeout_secs", "idle_timeout_secs", "max_sessions", "ip_allow", "ip_deny"];
 
 impl List {
     fn key(self) -> &'static str {

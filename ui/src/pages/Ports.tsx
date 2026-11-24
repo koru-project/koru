@@ -17,7 +17,8 @@ function clean(kind: Kind, p: PortConfig): PortConfig {
   const lines = (v?: string[]) => (v ?? []).map((x) => x.trim()).filter(Boolean)
   const out: PortConfig = { listen: p.listen.trim(), upstream: p.upstream.trim() }
   if (p.name?.trim()) out.name = p.name.trim()
-  if (kind === 'tcp' && p.proxy_protocol) out.proxy_protocol = p.proxy_protocol
+  if (p.proxy_protocol && (kind === 'tcp' || p.proxy_protocol === 'v2')) out.proxy_protocol = p.proxy_protocol
+  if (kind === 'udp' && out.proxy_protocol && p.proxy_protocol_framing === 'first-datagram') out.proxy_protocol_framing = p.proxy_protocol_framing
   if (p.connect_timeout_secs !== undefined) out.connect_timeout_secs = p.connect_timeout_secs
   if (p.idle_timeout_secs !== undefined) out.idle_timeout_secs = p.idle_timeout_secs
   if (kind === 'udp' && p.max_sessions !== undefined) out.max_sessions = p.max_sessions
@@ -43,7 +44,7 @@ export default function Ports({ config }: { config: ConfigView }) {
     ...(parsed?.tcp ?? []).map((port, index) => ({ kind: 'tcp' as const, index, port })),
     ...(parsed?.udp ?? []).map((port, index) => ({ kind: 'udp' as const, index, port })),
   ]
-  const ids = { kind: useId(), name: useId(), listen: useId(), up: useId(), pp: useId(), ct: useId(), idle: useId(), max: useId(), allow: useId(), deny: useId() }
+  const ids = { kind: useId(), name: useId(), listen: useId(), up: useId(), pp: useId(), framing: useId(), ct: useId(), idle: useId(), max: useId(), allow: useId(), deny: useId() }
 
   // null: closed; index -1: a new one.
   const [editing, setEditing] = useState<{ kind: Kind; index: number } | null>(null)
@@ -157,20 +158,27 @@ export default function Ports({ config }: { config: ConfigView }) {
             <Field label={t('streams.upstream')} htmlFor={ids.up} hint={t('ports.upstreamHint')}>
               <input id={ids.up} type="text" className="mono" spellCheck={false} placeholder="10.0.0.5:3478" value={draft.upstream} onChange={(e) => setDraft({ ...draft, upstream: e.target.value })} />
             </Field>
-            {kind === 'tcp' ? (
-              <Field label={t('streams.proxyProtocol')} htmlFor={ids.pp} hint={t('streams.proxyProtocolHint')}>
-                <select id={ids.pp} value={draft.proxy_protocol ?? ''} onChange={(e) => setDraft({ ...draft, proxy_protocol: (e.target.value || undefined) as PortConfig['proxy_protocol'] })}>
-                  <option value="">{t('streams.ppNone')}</option>
-                  <option value="v1">V1</option>
-                  <option value="v2">V2</option>
+            <Field label={t('streams.proxyProtocol')} htmlFor={ids.pp} hint={kind === 'tcp' ? t('streams.proxyProtocolHint') : t('ports.ppUdpHint')}>
+              <select id={ids.pp} value={draft.proxy_protocol ?? ''} onChange={(e) => setDraft({ ...draft, proxy_protocol: (e.target.value || undefined) as PortConfig['proxy_protocol'] })}>
+                <option value="">{t('streams.ppNone')}</option>
+                {kind === 'tcp' && <option value="v1">V1</option>}
+                <option value="v2">V2</option>
+              </select>
+            </Field>
+            {kind === 'udp' && draft.proxy_protocol === 'v2' ? (
+              <Field label={t('ports.framing')} htmlFor={ids.framing} hint={t('ports.framingHint')}>
+                <select id={ids.framing} value={draft.proxy_protocol_framing ?? 'every-datagram'} onChange={(e) => setDraft({ ...draft, proxy_protocol_framing: e.target.value as PortConfig['proxy_protocol_framing'] })}>
+                  <option value="every-datagram">{t('ports.everyDatagram')}</option>
+                  <option value="first-datagram">{t('ports.firstDatagram')}</option>
                 </select>
               </Field>
             ) : (
-              <NumberField id={ids.max} label={t('ports.maxSessions')} hint={t('ports.maxSessionsHint')} placeholder="10000" value={draft.max_sessions} onChange={(v) => setDraft({ ...draft, max_sessions: v })} />
+              <span />
             )}
+            {kind === 'udp' && <NumberField id={ids.max} label={t('ports.maxSessions')} hint={t('ports.maxSessionsHint')} placeholder="10000" value={draft.max_sessions} onChange={(v) => setDraft({ ...draft, max_sessions: v })} />}
             <NumberField id={ids.idle} label={t('ports.idle')} hint={kind === 'tcp' ? t('ports.idleTcp') : t('ports.idleUdp')} placeholder={kind === 'tcp' ? '' : '60'} value={draft.idle_timeout_secs} onChange={(v) => setDraft({ ...draft, idle_timeout_secs: v })} />
             <NumberField id={ids.ct} label={t('streams.connectTimeout')} placeholder="5" value={draft.connect_timeout_secs} onChange={(v) => setDraft({ ...draft, connect_timeout_secs: v })} />
-            <span />
+            {kind === 'tcp' && <span />}
             <Field label={t('ports.allow')} htmlFor={ids.allow} hint={t('ports.allowHint')}>
               <LinesInput id={ids.allow} rows={2} placeholder="10.0.0.0/8" value={draft.ip_allow ?? []} onChange={(v) => setDraft({ ...draft, ip_allow: v })} />
             </Field>
@@ -178,7 +186,7 @@ export default function Ports({ config }: { config: ConfigView }) {
               <LinesInput id={ids.deny} rows={2} placeholder="203.0.113.0/24" value={draft.ip_deny ?? []} onChange={(v) => setDraft({ ...draft, ip_deny: v })} />
             </Field>
           </div>
-          {kind === 'udp' && <p className="small muted">{t('ports.udpNote')}</p>}
+          {kind === 'udp' && !draft.proxy_protocol && <p className="small muted">{t('ports.udpNote')}</p>}
           <div className="actions">
             <button type="button" className="btn" onClick={() => setEditing(null)}>
               {t('common.cancel')}

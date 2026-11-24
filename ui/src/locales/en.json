@@ -593,8 +593,13 @@
     "deny": "Refuse these clients",
     "editTitle": "Edit port",
     "restart": "A new port, or a changed listen address, takes effect when koru restarts. The rest applies at once.",
-    "udpNote": "The upstream sees koru's address, not the client's: UDP servers rarely read the PROXY protocol.",
+    "udpNote": "Without the PROXY protocol the upstream sees koru's address, not the client's.",
     "remove": "Remove {{name}}",
-    "removeBody": "The port stops being forwarded when koru restarts."
+    "removeBody": "The port stops being forwarded when koru restarts.",
+    "ppUdpHint": "Tells the upstream the client's address (v2, UDP form). Only if the upstream reads it: coturn does not.",
+    "framing": "PROXY header on",
+    "framingHint": "The specification leaves this open; match what the upstream expects.",
+    "everyDatagram": "Every datagram",
+    "firstDatagram": "The first datagram of each client"
   }
 }

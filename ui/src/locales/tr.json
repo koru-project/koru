@@ -593,8 +593,13 @@
     "deny": "Bu istemcileri reddet",
     "editTitle": "Bağlantı noktasını düzenle",
     "restart": "Yeni bir bağlantı noktası ya da değişen dinleme adresi koru yeniden başladığında geçerli olur. Gerisi hemen uygulanır.",
-    "udpNote": "Hedef sunucu istemcinin değil koru'nun adresini görür: UDP sunucuları PROXY protokolünü nadiren okur.",
+    "udpNote": "PROXY protokolü olmadan hedef sunucu istemcinin değil koru'nun adresini görür.",
     "remove": "{{name}} kaldırılsın",
-    "removeBody": "Bağlantı noktası koru yeniden başladığında iletilmeyi bırakır."
+    "removeBody": "Bağlantı noktası koru yeniden başladığında iletilmeyi bırakır.",
+    "ppUdpHint": "Hedef sunucuya istemcinin adresini bildirir (v2, UDP biçimi). Yalnızca hedef sunucu okuyorsa: coturn okumaz.",
+    "framing": "PROXY başlığı",
+    "framingHint": "Belirtim bunu açık bırakır; hedef sunucunun beklediğine uyun.",
+    "everyDatagram": "Her veri paketinde",
+    "firstDatagram": "Her istemcinin ilk veri paketinde"
   }
 }

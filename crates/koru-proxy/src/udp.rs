@@ -7,8 +7,13 @@
 //! new clients' datagrams are dropped. `ip_allow` and `ip_deny` apply to
 //! the client's address; others' datagrams are dropped without an answer.
 //!
-//! The upstream sees koru's address, not the client's: UDP servers (TURN
-//! among them) rarely read a PROXY header. One access-log line per session.
+//! The upstream sees koru's address, unless `proxy_protocol = "v2"`: then
+//! each datagram (or, with `proxy_protocol_framing = "first-datagram"`,
+//! each session's first) carries a PROXY v2 header with the client's
+//! address and the DGRAM transport, in the same datagram as the payload.
+//! The HAProxy specification defines the header but not its framing on
+//! UDP, hence the choice. Few UDP servers read it (coturn does not). One
+//! access-log line per session.
 //!
 //! The listening sockets are bound when koru starts; the rest of an entry
 //! (upstream, limits, lists) follows reloads.
@@ -72,6 +77,8 @@ impl BackgroundService for UdpService {
 
 struct Session {
     upstream: Arc<UdpSocket>,
+    /// Whether the PROXY header has gone with a datagram yet.
+    header_sent: Arc<std::sync::atomic::AtomicBool>,
     /// Milliseconds since `epoch` of the last datagram either way.
     last: Arc<AtomicU64>,
     from_client: Arc<AtomicU64>,
@@ -101,8 +108,8 @@ async fn serve(listener: Arc<UdpSocket>, runtime: SharedRuntime, resolver: Arc<R
         if !route.admits(Some(client.ip())) {
             continue;
         }
-        let existing = sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&client).map(|s| (s.upstream.clone(), s.last.clone(), s.from_client.clone()));
-        let (upstream, last, from_client) = match existing {
+        let existing = sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&client).map(|s| (s.upstream.clone(), s.last.clone(), s.from_client.clone(), s.header_sent.clone()));
+        let (upstream, last, from_client, header_sent) = match existing {
             Some(s) => s,
             None => {
                 if sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len() >= route.max_sessions {
@@ -114,9 +121,10 @@ async fn serve(listener: Arc<UdpSocket>, runtime: SharedRuntime, resolver: Arc<R
                         let up = Arc::new(up);
                         let last = Arc::new(AtomicU64::new(epoch.elapsed().as_millis() as u64));
                         let from_client = Arc::new(AtomicU64::new(0));
-                        sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(client, Session { upstream: up.clone(), last: last.clone(), from_client: from_client.clone() });
+                        let header_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(client, Session { upstream: up.clone(), header_sent: header_sent.clone(), last: last.clone(), from_client: from_client.clone() });
                         tokio::spawn(replies(listener.clone(), up.clone(), client, route.clone(), sessions.clone(), last.clone(), from_client.clone(), epoch, runtime.clone()));
-                        (up, last, from_client)
+                        (up, last, from_client, header_sent)
                     }
                     Err(e) => {
                         log::warn!("udp {}: upstream {}: {e}", route.name, route.target);
@@ -127,7 +135,15 @@ async fn serve(listener: Arc<UdpSocket>, runtime: SharedRuntime, resolver: Arc<R
         };
         last.store(epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
         from_client.fetch_add(n as u64, Ordering::Relaxed);
-        if let Err(e) = upstream.send(&buf[..n]).await {
+        let sent = if route.proxy_protocol.is_some() && (route.proxy_protocol_every_datagram || !header_sent.swap(true, Ordering::Relaxed)) {
+            // Header and payload in one datagram: they arrive together or not at all.
+            let mut datagram = crate::stream::proxy_header_udp(client, local);
+            datagram.extend_from_slice(&buf[..n]);
+            upstream.send(&datagram).await
+        } else {
+            upstream.send(&buf[..n]).await
+        };
+        if let Err(e) = sent {
             log::debug!("udp {}: to {}: {e}", route.name, route.target);
         }
     }

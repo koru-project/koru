@@ -567,8 +567,15 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   so that replies go back to the right client, ending after
   `idle_timeout_secs` without a datagram (default 60), at most
   `max_sessions` (default 10,000; further clients' datagrams dropped), one
-  access-log line per session. UDP upstreams see koru's address: the
-  PROXY protocol has a UDP form, but TURN servers do not read it. A port
+  access-log line per session. UDP upstreams see koru's address unless
+  `proxy_protocol = "v2"`: the v2 header with the DGRAM transport (family
+  bytes 0x12/0x22), put in the same datagram as the payload. HAProxy's
+  specification defines that header but says nothing on its framing over
+  UDP (its text is about connections), so `proxy_protocol_framing` chooses
+  `every-datagram` (the default: a lost or reordered first datagram cannot
+  hide the client from an upstream that keeps no state) or
+  `first-datagram`. Version 1 has no UDP form and is refused. coturn reads
+  neither. A port
   can be TCP and UDP at once; a TCP port cannot also be an HTTP or admin
   listener. Listen addresses are bound at start (a reload warns that a
   change needs a restart); upstreams, lists and limits follow reloads.

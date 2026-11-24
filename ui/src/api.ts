@@ -390,6 +390,8 @@ export interface PortConfig {
   listen: string
   upstream: string
   proxy_protocol?: 'v1' | 'v2'
+  /** UDP only. */
+  proxy_protocol_framing?: 'every-datagram' | 'first-datagram'
   connect_timeout_secs?: number
   idle_timeout_secs?: number
   max_sessions?: number

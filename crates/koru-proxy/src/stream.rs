@@ -51,8 +51,10 @@ pub struct RawPort {
     listen: String,
     upstream: String,
     name: Option<String>,
-    /// TCP only.
+    /// TCP: "v1" or "v2". UDP: "v2" only.
     proxy_protocol: Option<String>,
+    /// UDP only: "every-datagram" (default) or "first-datagram".
+    proxy_protocol_framing: Option<String>,
     #[serde(default = "default_connect_timeout")]
     connect_timeout_secs: u64,
     /// TCP: none unless set. UDP: 60 seconds unless set.
@@ -119,6 +121,8 @@ pub struct PortRoute {
     pub listen: SocketAddr,
     pub target: Target,
     pub proxy_protocol: Option<ProxyProtocol>,
+    /// UDP: the PROXY header on every datagram, or only a session's first.
+    pub proxy_protocol_every_datagram: bool,
     pub connect_timeout: Duration,
     pub idle_timeout: Option<Duration>,
     pub max_sessions: usize,
@@ -132,10 +136,18 @@ impl PortRoute {
         let target = Target::parse(&raw.upstream)?;
         let proxy_protocol = match (raw.proxy_protocol.as_deref(), transport) {
             (None, _) => None,
-            (Some(_), Transport::Udp) => return Err("proxy_protocol is for [[tcp]]; UDP upstreams rarely read it".into()),
+            (Some("v1"), Transport::Udp) => return Err("proxy_protocol \"v1\" has no form for UDP; use \"v2\"".into()),
             (Some("v1"), _) => Some(ProxyProtocol::V1),
             (Some("v2"), _) => Some(ProxyProtocol::V2),
             (Some(other), _) => return Err(format!("proxy_protocol must be \"v1\" or \"v2\", not {other:?}")),
+        };
+        let proxy_protocol_every_datagram = match (raw.proxy_protocol_framing.as_deref(), transport) {
+            (None, _) => true,
+            (Some(_), Transport::Tcp) => return Err("proxy_protocol_framing is for [[udp]]".into()),
+            (Some(_), _) if proxy_protocol.is_none() => return Err("proxy_protocol_framing needs proxy_protocol = \"v2\"".into()),
+            (Some("every-datagram"), _) => true,
+            (Some("first-datagram"), _) => false,
+            (Some(other), _) => return Err(format!("proxy_protocol_framing must be \"every-datagram\" or \"first-datagram\", not {other:?}")),
         };
         if raw.max_sessions.is_some() && transport == Transport::Tcp {
             return Err("max_sessions is for [[udp]]".into());
@@ -152,6 +164,7 @@ impl PortRoute {
             listen,
             target,
             proxy_protocol,
+            proxy_protocol_every_datagram,
             connect_timeout: Duration::from_secs(raw.connect_timeout_secs),
             idle_timeout,
             max_sessions: raw.max_sessions.unwrap_or(10_000),
@@ -359,6 +372,19 @@ pub fn parse_hello(record: &[u8]) -> Option<Hello> {
 
 /// The PROXY protocol header announcing `client` (as seen by us on `local`).
 pub fn proxy_header(version: ProxyProtocol, client: SocketAddr, local: SocketAddr) -> Vec<u8> {
+    header(version, client, local, 0x1)
+}
+
+/// The PROXY protocol v2 header for a UDP datagram from `client` to
+/// `local` (transport DGRAM: family bytes 0x12 and 0x22). Version 1 has no
+/// form for UDP.
+pub fn proxy_header_udp(client: SocketAddr, local: SocketAddr) -> Vec<u8> {
+    header(ProxyProtocol::V2, client, local, 0x2)
+}
+
+/// `transport`: 0x1 for a stream (TCP), 0x2 for datagrams (UDP), as the low
+/// half of the v2 family byte.
+fn header(version: ProxyProtocol, client: SocketAddr, local: SocketAddr, transport: u8) -> Vec<u8> {
     // An IPv4 client on an IPv6 socket is an IPv4 client.
     let plain = |a: SocketAddr| match a.ip() {
         IpAddr::V6(v6) => SocketAddr::new(v6.to_ipv4_mapped().map_or(a.ip(), IpAddr::V4), a.port()),
@@ -375,12 +401,12 @@ pub fn proxy_header(version: ProxyProtocol, client: SocketAddr, local: SocketAdd
             let mut addrs = Vec::new();
             match (c, l) {
                 (IpAddr::V4(c), IpAddr::V4(l)) => {
-                    out.push(0x11); // TCP over IPv4
+                    out.push(0x10 | transport); // IPv4: TCP 0x11, UDP 0x12
                     addrs.extend_from_slice(&c.octets());
                     addrs.extend_from_slice(&l.octets());
                 }
                 (IpAddr::V6(c), IpAddr::V6(l)) => {
-                    out.push(0x21); // TCP over IPv6
+                    out.push(0x20 | transport); // IPv6: TCP 0x21, UDP 0x22
                     addrs.extend_from_slice(&c.octets());
                     addrs.extend_from_slice(&l.octets());
                 }
@@ -702,10 +728,33 @@ pub mod tests {
         assert!(!only.listens_on("127.0.0.2:25".parse().unwrap()));
         let u = port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"", Transport::Udp).unwrap();
         assert_eq!((u.idle_timeout, u.max_sessions), (Some(Duration::from_secs(60)), 10_000));
-        assert!(port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"\nproxy_protocol = \"v2\"", Transport::Udp).unwrap_err().contains("for [[tcp]]"));
+        assert!(port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"\nproxy_protocol = \"v1\"", Transport::Udp).unwrap_err().contains("no form for UDP"));
+        let pp = port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"\nproxy_protocol = \"v2\"", Transport::Udp).unwrap();
+        assert!(pp.proxy_protocol_every_datagram);
+        let first = port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"\nproxy_protocol = \"v2\"\nproxy_protocol_framing = \"first-datagram\"", Transport::Udp).unwrap();
+        assert!(!first.proxy_protocol_every_datagram);
+        assert!(port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"\nproxy_protocol_framing = \"first-datagram\"", Transport::Udp).unwrap_err().contains("needs proxy_protocol"));
+        assert!(port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"\nproxy_protocol_framing = \"every-datagram\"", Transport::Tcp).unwrap_err().contains("for [[udp]]"));
         assert!(port("listen = \"0.0.0.0:3478\"\nupstream = \"10.0.0.5:3478\"\nmax_sessions = 5", Transport::Tcp).unwrap_err().contains("for [[udp]]"));
         assert!(port("listen = \"3478\"\nupstream = \"10.0.0.5:3478\"", Transport::Tcp).unwrap_err().contains("ip:port"));
         assert!(port("listen = \"0.0.0.0:1\"\nupstream = \"http://x:1\"", Transport::Tcp).unwrap_err().contains("without a scheme"));
+    }
+
+    #[test]
+    fn udp_header() {
+        // UDP over IPv4: family/transport 0x12, 12 address bytes, 28 in all.
+        let h = proxy_header_udp("192.0.2.9:40001".parse().unwrap(), "10.0.0.2:3478".parse().unwrap());
+        assert_eq!(h.len(), 28);
+        assert_eq!(&h[..12], b"\r\n\r\n\0\r\nQUIT\n");
+        assert_eq!((h[12], h[13], u16::from_be_bytes([h[14], h[15]])), (0x21, 0x12, 12));
+        assert_eq!(&h[16..20], &[192, 0, 2, 9]);
+        assert_eq!(&h[20..24], &[10, 0, 0, 2]);
+        assert_eq!((u16::from_be_bytes([h[24], h[25]]), u16::from_be_bytes([h[26], h[27]])), (40001, 3478));
+        // UDP over IPv6: 0x22, 36 address bytes, 52 in all.
+        let h = proxy_header_udp("[2001:db8::9]:5000".parse().unwrap(), "[2001:db8::2]:3478".parse().unwrap());
+        assert_eq!((h.len(), h[13], u16::from_be_bytes([h[14], h[15]])), (52, 0x22, 36));
+        // TCP is unchanged.
+        assert_eq!(proxy_header(ProxyProtocol::V2, "192.0.2.9:1".parse().unwrap(), "10.0.0.2:2".parse().unwrap())[13], 0x11);
     }
 
     #[tokio::test]

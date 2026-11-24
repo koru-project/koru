@@ -184,7 +184,10 @@
     "target": "Hedef",
     "edit": "Düzenle",
     "view": "Görüntüle",
-    "tlsOnDemand": "İstek üzerine"
+    "tlsOnDemand": "İstek üzerine",
+    "underAttackOn": "Herkesi denetle",
+    "underAttackOff": "Denetimi kapat",
+    "underAttackHint": "Saldırı altında: her ziyaretçi tarayıcı denetiminden geçmelidir. Kendi ayarı olan rotalar ayarını korur."
   },
   "site": {
     "newTitle": "Yeni site",
@@ -382,7 +385,27 @@
     "routeCompressHint": "Site ne derse desin, bu rotanın yanıtlarının sıkıştırılıp sıkıştırılmayacağı.",
     "asSite": "Sitedeki gibi",
     "on": "Açık",
-    "off": "Kapalı"
+    "off": "Kapalı",
+    "challenge": "Tarayıcı denetimi",
+    "challengeSub": "Ziyaretçi siteye ulaşmadan önce tarayıcısı kısa bir betik çalıştırır ve bir geçiş alır. JavaScript çalıştırmayan programları durdurur; bir programın yönettiği gerçek tarayıcı yine geçer. API, besleme ve webhook rotalarında kapalı tutun.",
+    "challengeMode": "Ne zaman",
+    "challenge_off": "Kapalı",
+    "challenge_suspicious": "Şüpheli istemciler",
+    "challenge_always": "Herkes",
+    "challengeHint_off": "Kimse denetlenmez.",
+    "challengeHint_suspicious": "Yalnızca çok fazla istek gönderen ya da motorun bir şey bulduğu istek gönderen istemciler.",
+    "challengeHint_always": "Geçişi olmayan her ziyaretçi. Saldırı altındaki bir site ya da oturum açma sayfası gibi bir alan için.",
+    "challengeKind": "Tarayıcının yapması gereken",
+    "challengeKind_pow": "İş kanıtı",
+    "challengeKind_js": "Betiği çalıştırmak",
+    "challengeKindHint_pow": "Tarayıcının bir saniyeden kısa sürede bitirdiği, toplu saldırıyı pahalı kılan bir hesaplama. Şüpheli istemcilere daha fazlası verilir.",
+    "challengeKindHint_js": "Betiğin yalnızca çalışması yeter: ziyaretçi beklemez, betiği çalıştıran saldırgana da maliyeti olmaz.",
+    "challengeDifficulty": "Zorluk",
+    "challengeDifficultyHint": "Özetin başında olması gereken sıfır bit sayısı, 1-24; belirtilmezse 16. Her bir fazlası işi ikiye katlar.",
+    "challengeRate": "Bir istemciyi şüpheli yapan dakikadaki istek sayısı",
+    "challengeRateHint": "Belirtilmezse 120; 0 hiçbir zaman. Bu sitede istemci adresi başına sayılır.",
+    "challengeCrawlers": "Arama motoru tarayıcılarına izin ver (adları değil adresleri denetlenir)",
+    "routeChallengeHint": "Site ne derse desin, bu rotadaki tarayıcı denetimi."
   },
   "config": {
     "title": "Yapılandırma dosyası",

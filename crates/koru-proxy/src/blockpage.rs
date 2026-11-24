@@ -23,7 +23,7 @@ const LOCALES: &[(&str, &str)] = &[
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Words {
+pub(crate) struct Words {
     blocked_title: String,
     blocked_text: String,
     busy_title: String,
@@ -32,7 +32,15 @@ struct Words {
     event_id: String,
     time: String,
     contact: String,
-    footer: String,
+    pub(crate) footer: String,
+    pub(crate) challenge_title: String,
+    pub(crate) challenge_text: String,
+    pub(crate) challenge_noscript: String,
+}
+
+/// The wording in a language, for the other pages koru writes.
+pub(crate) fn words(lang: Lang) -> &'static Words {
+    lang.words()
 }
 
 static WORDS: LazyLock<Vec<(&'static str, Words)>> = LazyLock::new(|| {

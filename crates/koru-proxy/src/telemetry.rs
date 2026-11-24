@@ -18,6 +18,9 @@ pub struct SiteCounters {
     pub blocked: AtomicU64,
     pub detected: AtomicU64,
     pub logged: AtomicU64,
+    /// The browser challenge: times it was asked for, and passed.
+    pub challenged: AtomicU64,
+    pub challenge_passed: AtomicU64,
     /// Answers by status class, 1xx to 5xx; and the bytes of their bodies.
     pub status: [AtomicU64; 5],
     pub bytes: AtomicU64,
@@ -122,7 +125,7 @@ impl Telemetry {
         // The first request of a new minute claims and clears the slot. A
         // count racing the reset may land in either minute; that is fine.
         if seen != minute && b.minute.compare_exchange(seen, minute, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            for c in [&b.counters.requests, &b.counters.blocked, &b.counters.detected, &b.counters.logged] {
+            for c in [&b.counters.requests, &b.counters.blocked, &b.counters.detected, &b.counters.logged, &b.counters.challenged, &b.counters.challenge_passed] {
                 c.store(0, Ordering::Relaxed);
             }
         }
@@ -173,6 +176,8 @@ impl Telemetry {
         family("koru_requests_total", "Requests received, by site.", &|c| c.requests.load(Ordering::Relaxed));
         family("koru_blocked_total", "Requests blocked or refused, by site.", &|c| c.blocked.load(Ordering::Relaxed));
         family("koru_detected_total", "Attacks seen but let through (detect mode), by site.", &|c| c.detected.load(Ordering::Relaxed));
+        family("koru_challenges_total", "Browser challenges asked for, by site.", &|c| c.challenged.load(Ordering::Relaxed));
+        family("koru_challenges_passed_total", "Browser challenges passed, by site.", &|c| c.challenge_passed.load(Ordering::Relaxed));
         family("koru_response_bytes_total", "Bytes of response bodies sent, by site.", &|c| c.bytes.load(Ordering::Relaxed));
         let _ = writeln!(out, "# HELP koru_responses_total Answers sent, by site and status class.\n# TYPE koru_responses_total counter");
         for (site, c) in &sites {
@@ -199,13 +204,16 @@ impl Telemetry {
         self.bucket(now_minute()).requests.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Count an event by its action (`block`, `detect`, `log`; others are ignored).
+    /// Count an event by its action (`block`, `detect`, `log`, and the
+    /// browser challenge's `challenge` and `challenge-passed`; others are ignored).
     pub fn action(&self, site: &SiteCounters, action: &str) {
         fn field<'a>(c: &'a SiteCounters, action: &str) -> Option<&'a AtomicU64> {
             match action {
                 "block" => Some(&c.blocked),
                 "detect" => Some(&c.detected),
                 "log" => Some(&c.logged),
+                "challenge" => Some(&c.challenged),
+                "challenge-passed" => Some(&c.challenge_passed),
                 _ => None,
             }
         }

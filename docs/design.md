@@ -499,6 +499,55 @@ reverse-proxy feature set; the settings are in `koru.example.toml`.
   path segment may start with a dot (except `.well-known`). Requests for
   files pass access policy, rules and the engine like any other.
 
+- **The browser challenge** (`challenge.rs`): `challenge = "off" |
+  "suspicious" | "always"` on a site, or a table; a route may set its own
+  mode. Off unless set.
+  - *The exchange.* A client without a valid pass that asks for a page
+    (GET or HEAD accepting HTML) gets koru's page, 403 and never cached;
+    its script (`/.koru/challenge.js`, a file so that a policy with
+    `script-src 'self'` lets it run; the page's `<style>` carries the
+    site's nonce) finds a nonce such that SHA-256(salt:nonce) starts with
+    `difficulty` zero bits and sends the form to `/.koru/challenge`; koru
+    answers 303 to where the visitor was going, with the pass in a cookie
+    (`HttpOnly`, `SameSite=Lax`, `Secure` over TLS). Anything else
+    without a pass (a script's request, a form post) is refused with 403
+    and `X-Koru-Challenge: required`: a browser earns its pass on the
+    page it loads first.
+  - *Two kinds.* `pow`: 16 bits by default, 65,000 hashes on average, a
+    fraction of a second in a browser (the hash is written in JavaScript:
+    the browser's own is not available over plain HTTP). `js`: no zero
+    bits asked; the script has to run and hash, which stops what does not
+    run scripts and costs an attacker who does nothing.
+  - *Nothing is stored.* The puzzle (salt, expiry in five minutes,
+    difficulty) and the pass (expiry, difficulty solved) are each signed
+    with HMAC-SHA256 together with the site and the client's network
+    (/24, /48 for IPv6): not forgeable, no use on another site or from
+    another network, while a phone that changes address inside its
+    network keeps its pass. The key is `server.challenge_secret_file`,
+    or one made at start (then a restart or an upgrade asks every
+    browser again, and several instances need the file).
+  - *Suspicious* means: more than `suspect_rate` requests a minute from
+    one address to this site, or a request the engine found something
+    in, even below the threshold or in detect mode. It lasts
+    `suspect_secs`, per site and address, in memory. A suspect is asked
+    for 4 bits more (16 times the work) than the site's difficulty, also
+    when it already holds a pass earned at less.
+  - *Who is not asked.* Routes with `challenge = "off"`; addresses in
+    `ip_trust`; ACME challenges, health and metrics (answered earlier);
+    and search-engine crawlers, when `allow_crawlers` (default) and the
+    address is theirs by the test the engines publish: its reverse
+    record names a host under the engine's domain and that name
+    resolves back to the address (`Resolver::belongs_to`; one lookup an
+    hour per address). The user agent alone opens nothing.
+  - *What it does not do.* A real browser driven by a program passes.
+    Clients without JavaScript cannot. No CAPTCHA and no third party.
+  - Counted in the metrics (`koru_challenges_total`,
+    `koru_challenges_passed_total`); a failed answer is an event. The
+    admin interface has the settings in the site editor and a switch per
+    site on the list ("Challenge everyone"). Tested by
+    `scripts/challenge-test.sh`, which solves the puzzle with the script
+    koru serves, run by node.
+
 - **A nonce per response** (`route::Nonce`), for a
   Content-Security-Policy that allows inline `<style>` or `<script>`
   only by nonce. 128 bits from the system's random source, 32 hex
@@ -1165,15 +1214,6 @@ according to the site's `on_error`.
 
 Asked for and not built yet, with how each would be done.
 
-- **A JavaScript challenge for bots.** A site or route setting. A browser
-  without a valid pass gets a small page whose script solves a
-  proof-of-work puzzle and posts the answer; koru answers with a signed
-  cookie (HMAC over the client address, the site and an expiry) and the
-  original request goes on. Requests that carry the cookie pass untouched.
-  Exempt: non-browser clients by rule (API paths, a token header), known
-  crawlers by verified reverse DNS, the ACME challenge path. It stops
-  scripts that do not run JavaScript, not a headless browser: say so in
-  the docs. No third-party CAPTCHA. Milestone 5's "bot challenge".
 - **Plugins or scripting.** Not Rust dynamic libraries (no stable ABI:
   a plugin built with another compiler version can crash the proxy). In
   order of preference: (1) the hooks koru already has, made general: a

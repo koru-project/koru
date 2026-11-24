@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ArrowDown, ArrowUp, Plus, Trash2, UserRound } from 'lucide-react'
-import { ApiError, api, type BasicAuth, type Condition, type Exclusion, type Headers, type HealthCheck, type Route, type Rule, type SiteConfig, type Test } from '../api'
+import { ApiError, api, type BasicAuth, type Challenge, type ChallengeMode, type Condition, type Exclusion, type Headers, type HealthCheck, type Route, type Rule, type SiteConfig, type Test } from '../api'
 import { Dialog, Field, HeadersInput, LinesInput, Notice, clean, errorText } from '../components/ui'
 
 const TESTS: Test[] = ['contains', 'equals', 'prefix', 'suffix', 'regex', 'exists']
@@ -71,6 +71,23 @@ export function forKind(site: SiteConfig, kind: Kind): SiteConfig {
   return out
 }
 
+/** A site's challenge as a table, whichever way the file writes it. */
+export function challengeOf(site: Pick<SiteConfig, 'challenge'>): Challenge {
+  return typeof site.challenge === 'string' ? { mode: site.challenge } : (site.challenge ?? {})
+}
+
+/** As the file should have it: nothing when off with nothing else set, the
+ *  mode alone when that is all there is, else the table. */
+export function tidyChallenge(c: Challenge): SiteConfig['challenge'] {
+  const out = Object.fromEntries(Object.entries(c).filter(([, v]) => v !== undefined && v !== '' && !(typeof v === 'number' && Number.isNaN(v)))) as Challenge
+  if ((out.mode ?? 'off') === 'off') delete out.mode
+  if (out.kind === 'pow') delete out.kind
+  const keys = Object.keys(out)
+  if (keys.length === 0) return undefined
+  if (keys.length === 1 && out.mode) return out.mode
+  return out
+}
+
 function tidyHeaders(headers: Headers | undefined): Headers | undefined {
   const entries = Object.entries(headers ?? {})
     .map(([name, value]) => [name.trim(), value.trim()])
@@ -103,6 +120,7 @@ function tidyRoute(r: Route): Route {
   if (r.forward_auth !== undefined) route.forward_auth = r.forward_auth
   if (r.upstream_tls_verify !== undefined) route.upstream_tls_verify = r.upstream_tls_verify
   if (r.mode) route.mode = r.mode
+  if (r.challenge) route.challenge = r.challenge
   // Settings the editor has no fields for yet are kept as they are.
   for (const k of ['inspect_body', 'compress', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit'] as const) {
     if (r[k] !== undefined) Object.assign(route, { [k]: r[k] })
@@ -194,6 +212,9 @@ export function tidy(site: SiteConfig): SiteConfig {
   else delete out.index
   if (!out.root) delete out.fallback
   if (!out.compress) delete out.compress
+  const challenge = tidyChallenge(challengeOf(out))
+  if (challenge) out.challenge = challenge
+  else delete out.challenge
   if (!out.root || !out.browse) delete out.browse
   if (!out.root || !out.precompressed) delete out.precompressed
   const substitute = out.root ? tidyHeaders(out.substitute) : undefined
@@ -692,6 +713,47 @@ export default function SiteEditor() {
           )}
         </Section>
 
+        <Section title={t('site.challenge')} sub={t('site.challengeSub')}>
+          {(() => {
+            const c = challengeOf(draft)
+            const setC = (patch: Challenge) => set({ challenge: { ...c, ...patch } })
+            const mode = c.mode ?? 'off'
+            return (
+              <>
+                <div className="grid-2">
+                  <Field label={t('site.challengeMode')} htmlFor={`${id}-ch-mode`} hint={t(`site.challengeHint_${mode}`)}>
+                    <select id={`${id}-ch-mode`} value={mode} onChange={(e) => setC({ mode: e.target.value as ChallengeMode })}>
+                      {(['off', 'suspicious', 'always'] as const).map((m) => (
+                        <option key={m} value={m}>
+                          {t(`site.challenge_${m}`)}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label={t('site.challengeKind')} htmlFor={`${id}-ch-kind`} hint={t(`site.challengeKindHint_${c.kind ?? 'pow'}`)}>
+                    <select id={`${id}-ch-kind`} value={c.kind ?? 'pow'} onChange={(e) => setC({ kind: e.target.value as 'pow' | 'js' })}>
+                      <option value="pow">{t('site.challengeKind_pow')}</option>
+                      <option value="js">{t('site.challengeKind_js')}</option>
+                    </select>
+                  </Field>
+                  {(c.kind ?? 'pow') === 'pow' && (
+                    <Field label={t('site.challengeDifficulty')} htmlFor={`${id}-ch-diff`} hint={t('site.challengeDifficultyHint')}>
+                      <input id={`${id}-ch-diff`} type="number" min={1} max={24} placeholder="16" value={c.difficulty ?? ''} onChange={(e) => setC({ difficulty: e.target.value === '' ? undefined : Number(e.target.value) })} />
+                    </Field>
+                  )}
+                  <Field label={t('site.challengeRate')} htmlFor={`${id}-ch-rate`} hint={t('site.challengeRateHint')}>
+                    <input id={`${id}-ch-rate`} type="number" min={0} placeholder="120" value={c.suspect_rate ?? ''} onChange={(e) => setC({ suspect_rate: e.target.value === '' ? undefined : Number(e.target.value) })} />
+                  </Field>
+                </div>
+                <label className="check" style={{ marginTop: 12 }}>
+                  <input type="checkbox" checked={c.allow_crawlers !== false} onChange={(e) => setC({ allow_crawlers: e.target.checked ? undefined : false })} />
+                  {t('site.challengeCrawlers')}
+                </label>
+              </>
+            )
+          })()}
+        </Section>
+
         <Section title={t('site.signIn')} sub={t('site.signInSub')}>
           <AuthEditor id={`${id}-auth`} value={draft.basic_auth} onChange={(v) => set({ basic_auth: v })} />
           <label className="check" style={{ marginTop: 12 }}>
@@ -950,6 +1012,16 @@ export default function SiteEditor() {
                             <HeadersInput id={`${rid}-sub`} value={r.substitute} onChange={(v) => upd({ substitute: v })} placeholder="__CSP_NONCE__: {nonce}" />
                           </Field>
                         )}
+                        <Field label={t('site.challenge')} htmlFor={`${rid}-ch`} hint={t('site.routeChallengeHint')}>
+                          <select id={`${rid}-ch`} value={r.challenge ?? ''} onChange={(e) => upd({ challenge: (e.target.value || undefined) as ChallengeMode | undefined })}>
+                            <option value="">{t('site.asSite')}</option>
+                            {(['off', 'suspicious', 'always'] as const).map((m) => (
+                              <option key={m} value={m}>
+                                {t(`site.challenge_${m}`)}
+                              </option>
+                            ))}
+                          </select>
+                        </Field>
                         <Field label={t('site.routeCompress')} htmlFor={`${rid}-cmp`} hint={t('site.routeCompressHint')}>
                           <select id={`${rid}-cmp`} value={r.compress === undefined ? '' : r.compress ? 'on' : 'off'} onChange={(e) => upd({ compress: e.target.value === '' ? undefined : e.target.value === 'on' })}>
                             <option value="">{t('site.asSite')}</option>

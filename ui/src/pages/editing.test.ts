@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ambiguousPath, buildExclusion } from './ExcludeDialog'
-import { forKind, kindOf, tidy } from './SiteEditor'
+import { challengeOf, forKind, kindOf, tidy, tidyChallenge } from './SiteEditor'
 import { formatHeaders, parseHeaders } from '../components/ui'
 import type { Finding } from '../api'
 import { bytes, countryName, flag } from '../format'
@@ -234,5 +234,25 @@ describe('tidy: files served as an app', () => {
     ])
     const proxied = tidy({ hosts: ['a'], upstreams: ['http://x'], precompressed: true, browse: true, substitute: { a: 'b' } })
     expect(proxied).toEqual({ hosts: ['a'], upstreams: ['http://x'], rule: [], exclude: [] })
+  })
+})
+
+describe('the browser challenge', () => {
+  it('is written as briefly as it can be', () => {
+    expect(tidyChallenge({})).toBeUndefined()
+    expect(tidyChallenge({ mode: 'off' })).toBeUndefined()
+    expect(tidyChallenge({ mode: 'always' })).toBe('always')
+    expect(tidyChallenge({ mode: 'always', kind: 'pow', difficulty: undefined })).toBe('always')
+    expect(tidyChallenge({ mode: 'suspicious', kind: 'js', suspect_rate: 30 })).toEqual({ mode: 'suspicious', kind: 'js', suspect_rate: 30 })
+    // Switched off, the rest is kept for when it is switched on again.
+    expect(tidyChallenge({ mode: 'off', difficulty: 20 })).toEqual({ difficulty: 20 })
+    expect(challengeOf({ challenge: 'always' })).toEqual({ mode: 'always' })
+    expect(challengeOf({})).toEqual({})
+  })
+  it('survives a save, on sites and routes', () => {
+    const out = tidy({ hosts: ['a'], upstreams: ['http://x'], challenge: { mode: 'always', difficulty: 18 }, route: [{ path: '/api/*', challenge: 'off' }, { path: '/x' }] })
+    expect(out.challenge).toEqual({ mode: 'always', difficulty: 18 })
+    expect(out.route).toEqual([{ path: '/api/*', challenge: 'off' }, { path: '/x' }])
+    expect(tidy({ hosts: ['a'], upstreams: ['http://x'], challenge: 'off' }).challenge).toBeUndefined()
   })
 })

@@ -184,7 +184,10 @@
     "target": "Goes to",
     "edit": "Edit",
     "view": "View",
-    "tlsOnDemand": "On demand"
+    "tlsOnDemand": "On demand",
+    "underAttackOn": "Challenge everyone",
+    "underAttackOff": "Stop challenging",
+    "underAttackHint": "Under attack: every visitor must pass the browser challenge. Routes with their own setting keep it."
   },
   "site": {
     "newTitle": "New site",
@@ -382,7 +385,27 @@
     "routeCompressHint": "Whether this route's responses are compressed, whatever the site says.",
     "asSite": "As the site",
     "on": "On",
-    "off": "Off"
+    "off": "Off",
+    "challenge": "Browser challenge",
+    "challengeSub": "Before a visitor reaches the site, their browser runs a short script and gets a pass. Stops programs that do not run JavaScript; a real browser driven by a program still gets through. Keep it off on routes for APIs, feeds and webhooks.",
+    "challengeMode": "When",
+    "challenge_off": "Off",
+    "challenge_suspicious": "Suspicious clients",
+    "challenge_always": "Everyone",
+    "challengeHint_off": "Nobody is challenged.",
+    "challengeHint_suspicious": "Only clients that sent too many requests, or a request the engine found something in.",
+    "challengeHint_always": "Every visitor without a pass. For a site under attack, or an area such as a sign-in page.",
+    "challengeKind": "What the browser must do",
+    "challengeKind_pow": "Proof of work",
+    "challengeKind_js": "Run the script",
+    "challengeKindHint_pow": "A calculation that takes a browser a fraction of a second and makes a flood costly. Suspicious clients get more of it.",
+    "challengeKindHint_js": "The script only has to run: no waiting for the visitor, no cost for an attacker who runs it.",
+    "challengeDifficulty": "Difficulty",
+    "challengeDifficultyHint": "Zero bits the hash must start with, 1 to 24; 16 unless set. Each one more doubles the work.",
+    "challengeRate": "Requests a minute that make a client suspicious",
+    "challengeRateHint": "120 unless set; 0 never. Counted per client address on this site.",
+    "challengeCrawlers": "Let search-engine crawlers through (their address is checked, not their name)",
+    "routeChallengeHint": "The browser challenge on this route, whatever the site says."
   },
   "config": {
     "title": "Configuration file",

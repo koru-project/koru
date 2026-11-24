@@ -272,6 +272,31 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # burst = 50
 # zone = "auth"
 
+# The browser challenge: before a client reaches the site, its browser runs
+# a short script and gets a pass (a signed cookie, 12 hours unless set).
+# Stops programs that do not run JavaScript, and with proof of work makes a
+# flood costly; a real browser driven by a program still passes. Clients
+# without JavaScript are shut out, so: off unless set, and keep it off on
+# routes for APIs, feeds and webhooks (`challenge = "off"` on the route).
+# Search-engine crawlers pass once their address is checked to be theirs.
+#   "off"         nobody (default)
+#   "suspicious"  clients that sent more than suspect_rate requests a
+#                 minute, or a request the engine found something in
+#   "always"      everyone without a pass: a site under attack, a sign-in page
+# challenge = "always"                     # the mode alone, or the table:
+# [site.challenge]
+# mode = "suspicious"
+# kind = "pow"                # "pow": proof of work (default); "js": the script only has to run
+# difficulty = 16             # pow: zero bits of the hash, 1-24; each one doubles the work.
+#                             # 16 is a fraction of a second; suspects get 4 more
+# valid_secs = 43200          # how long a pass lasts
+# suspect_rate = 120          # requests a minute that make a client suspect; 0: never
+# suspect_secs = 900          # how long it stays suspect
+# allow_crawlers = true
+# Passes are signed with a key made at each start, so a restart asks every
+# browser again; to keep them, and to share them between koru instances:
+# [server] challenge_secret_file = "/etc/koru/challenge-secret"   # openssl rand -hex 32
+
 # Headers set on requests to the upstream and on its responses to the
 # client. An empty value removes the header. koru always sets
 # X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host and X-Real-IP.

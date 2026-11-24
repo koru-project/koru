@@ -26,6 +26,9 @@ or only logs them while you find out what your traffic looks like.
 - Per site or per route: `off`, `detect` (log only) or `block`.
 - Your own rules, exclusions for false positives, IP allow/deny lists,
   rate limits, and allow/deny by country with a GeoIP database.
+- A browser challenge (proof of work, or a plain script check) for
+  everyone or only for suspicious clients, per site or per route: for a
+  site under attack, or a sign-in page. No third-party CAPTCHA.
 
 **Reverse proxy**
 
@@ -381,6 +384,7 @@ scripts/smoke.sh                 # blocking, policy, reload
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket
 scripts/static-test.sh           # files, compression, error pages, basic auth
 scripts/spa-test.sh              # single-page apps: CSP nonce, compressed copies
+scripts/challenge-test.sh        # the browser challenge (needs node)
 scripts/gate-test.sh             # forward auth, self-signed upstreams, streaming
 scripts/privacy-test.sh          # log privacy, uninspected uploads
 scripts/stream-test.sh           # TCP pass-through by server name

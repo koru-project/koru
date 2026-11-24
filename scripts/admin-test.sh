@@ -80,6 +80,15 @@ check  "route written as a section"      '[[site.route]]' "$(cat "$work/koru.tom
 expect "route in force"                  301 -H 'Host: app.test' "http://127.0.0.1:18181/old/page"
 check  "header in force"                 'x-frame-options: DENY' "$(curl -s -D - -o /dev/null -H 'Host: app.test' "http://127.0.0.1:18181/" | tr 'XFO' 'xfo')"
 check  "status: upstream health"         '"upstream_health":[{"upstream":"http://127.0.0.1:19102","state":"up"}]' "$(curl -s -b "$jar" "$api/status")"
+# The browser challenge, switched on and off as the sites list does it.
+version=$(curl -s -b "$jar" "$api/config" | json '["version"]')
+check  "challenge: switched on"          '"changed":true' "$(post PUT /config/sites/0 "{\"version\":\"$version\",\"site\":${routed%\}},\"challenge\":\"always\"}}")"
+check  "challenge: written to the file"  'challenge = "always"' "$(cat "$work/koru.toml")"
+check  "challenge: in force"             'x-koru-challenge: required' "$(curl -s -D - -o /dev/null -H 'Host: app.test' -H 'Accept: text/html' "http://127.0.0.1:18181/" | tr 'A-Z' 'a-z')"
+version=$(curl -s -b "$jar" "$api/config" | json '["version"]')
+check  "challenge: a bad one refused"    'between 1 and 24' "$(post PUT /config/sites/0 "{\"version\":\"$version\",\"site\":${routed%\}},\"challenge\":{\"mode\":\"always\",\"difficulty\":40}}}")"
+check  "challenge: switched off"         '"changed":true' "$(post PUT /config/sites/0 "{\"version\":\"$version\",\"site\":$routed}")"
+expect "challenge: gone"                 200 -H 'Host: app.test' -H 'Accept: text/html' "http://127.0.0.1:18181/"
 version=$(curl -s -b "$jar" "$api/config" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 check  "stream checked like the file"    'needs server.listen_https' "$(post POST /config/streams "{\"version\":\"$version\",\"entry\":{\"hosts\":[\"turn.test\"],\"upstream\":\"127.0.0.1:3478\"}}")"
 check  "… and not written"               '0' "$(grep -c turn.test "$work/koru.toml")"

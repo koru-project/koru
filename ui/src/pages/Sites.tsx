@@ -1,19 +1,33 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { CornerUpRight, Folder, Lock, Pencil, Plus } from 'lucide-react'
+import { CornerUpRight, Folder, Lock, Pencil, Plus, ShieldAlert } from 'lucide-react'
 import { api } from '../api'
 import { Empty, ModeBadge, Notice, errorText } from '../components/ui'
 import Streams from './Streams'
 import Ports from './Ports'
 import OnDemand from './OnDemand'
+import { challengeOf, tidyChallenge } from './SiteEditor'
 
 export default function Sites() {
   const { t } = useTranslation()
   const config = useQuery({ queryKey: ['config'], queryFn: api.config })
   const sites = config.data?.parsed?.site ?? []
   const navigate = useNavigate()
+  const client = useQueryClient()
+  // "Under attack": every visitor of a site must pass the browser
+  // challenge, switched on and off without opening the editor.
+  const challenge = useMutation({
+    mutationFn: ({ index, on }: { index: number; on: boolean }) => {
+      const site = sites[index]
+      return api.saveSite(index, { ...site, challenge: tidyChallenge({ ...challengeOf(site), mode: on ? 'always' : 'off' }) }, config.data?.version ?? '', on ? 'browser challenge for everyone' : 'browser challenge off')
+    },
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['config'] })
+      void client.invalidateQueries({ queryKey: ['status'] })
+    },
+  })
   const [filter, setFilter] = useState('')
   const needle = filter.trim().toLowerCase()
   const shown = sites.map((s, i) => ({ s, i })).filter(({ s }) => !needle || [...(s.hosts ?? []), ...(s.upstreams ?? []), s.root ?? '', s.redirect ?? ''].some((v) => v.toLowerCase().includes(needle)))
@@ -33,6 +47,7 @@ export default function Sites() {
         )}
       </div>
       {config.isError && <Notice kind="error">{errorText(config.error)}</Notice>}
+      {challenge.isError && <Notice kind="error">{errorText(challenge.error)}</Notice>}
       {config.data && !config.data.writable && <Notice kind="warning">{t('config.readOnly')}</Notice>}
       {sites.length > 6 && (
         <div className="filters" role="search">
@@ -86,6 +101,12 @@ export default function Sites() {
                     </td>
                     <td>
                       <ModeBadge mode={s.mode ?? 'detect'} />
+                      {(challengeOf(s).mode ?? 'off') !== 'off' && (
+                        <span className={`badge ${challengeOf(s).mode === 'always' ? 'warn' : ''}`} style={{ marginInlineStart: 6 }}>
+                          <ShieldAlert size={13} aria-hidden />
+                          {t(`site.challenge_${challengeOf(s).mode}`)}
+                        </span>
+                      )}
                     </td>
                     <td>
                       {s.tls ? (
@@ -100,6 +121,22 @@ export default function Sites() {
                     <td className="num">{s.route?.length ?? 0}</td>
                     <td className="num">{(s.rule?.length ?? 0) + (s.exclude?.length ?? 0)}</td>
                     <td className="num">
+                      {config.data?.writable && !s.redirect && (
+                        <button
+                          type="button"
+                          className="btn small"
+                          style={{ marginInlineEnd: 6 }}
+                          disabled={challenge.isPending}
+                          title={t('sites.underAttackHint')}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            challenge.mutate({ index: i, on: challengeOf(s).mode !== 'always' })
+                          }}
+                        >
+                          <ShieldAlert size={14} aria-hidden />
+                          {challengeOf(s).mode === 'always' ? t('sites.underAttackOff') : t('sites.underAttackOn')}
+                        </button>
+                      )}
                       <Link className="btn small" to={`/sites/${i}`} onClick={(e) => e.stopPropagation()}>
                         <Pencil size={14} aria-hidden />
                         {config.data?.writable ? t('sites.edit') : t('sites.view')}

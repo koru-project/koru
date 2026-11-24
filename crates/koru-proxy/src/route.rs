@@ -47,6 +47,8 @@ pub struct RawRoute {
     pub forward_auth: Option<RawRouteForwardAuth>,
     pub upstream_tls_verify: Option<bool>,
     pub mode: Option<crate::config::Mode>,
+    /// The browser challenge here: "off", "suspicious" or "always".
+    pub challenge: Option<crate::challenge::Mode>,
     pub inspect_body: Option<bool>,
     /// Compress this route's answers, or not, whatever the site says.
     pub compress: Option<bool>,
@@ -518,6 +520,8 @@ pub struct Route {
     pub upstream_tls_verify: Option<bool>,
     /// Inspection for this route (off, detect, block); the site's when absent.
     pub mode: Option<crate::config::Mode>,
+    /// When clients are challenged here; as the site says when absent.
+    pub challenge: Option<crate::challenge::Mode>,
     /// Whether request bodies are held and inspected; the site's setting when absent.
     pub inspect_body: Option<bool>,
     pub compress: Option<bool>,
@@ -591,6 +595,7 @@ impl Route {
             forward_auth,
             upstream_tls_verify: raw.upstream_tls_verify,
             mode: raw.mode,
+            challenge: raw.challenge,
             inspect_body: raw.inspect_body,
             compress: raw.compress,
             connect_timeout: match raw.connect_timeout_secs {

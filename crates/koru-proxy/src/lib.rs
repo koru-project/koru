@@ -3,6 +3,7 @@
 pub mod acme;
 pub mod auth;
 pub mod blockpage;
+pub mod challenge;
 pub mod client;
 pub mod config;
 pub mod dns01;

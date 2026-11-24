@@ -255,6 +255,9 @@ struct RawServer {
     /// Prometheus metrics, at this path on the listeners, for these clients.
     metrics_path: Option<String>,
     metrics_allow: Option<Vec<String>>,
+    /// Signs the browser challenge's puzzles and passes; without it a key
+    /// is made at each start.
+    challenge_secret_file: Option<String>,
     geoip_db: Option<String>,
     /// Shown on the page a blocked visitor gets, unless a site says otherwise.
     block_contact: Option<String>,
@@ -480,6 +483,8 @@ struct RawSite {
     #[serde(default)]
     error_pages: std::collections::BTreeMap<String, String>,
     block_contact: Option<String>,
+    /// The browser challenge: "off" (default), "suspicious", "always", or a table.
+    challenge: Option<crate::challenge::RawChallenge>,
     basic_auth: Option<RawBasicAuth>,
     forward_auth: Option<crate::forward::RawForwardAuth>,
     #[serde(default = "default_true")]
@@ -608,6 +613,10 @@ pub struct Site {
     pub block_status: u16,
     /// Who a blocked visitor should write to, on koru's own block page.
     pub block_contact: Option<String>,
+    /// The browser challenge; a route may have a mode of its own.
+    pub challenge: crate::challenge::Settings,
+    /// Some part of the site has it on.
+    pub has_challenge: bool,
     /// Upper-case method names; anything else gets 405.
     pub allowed_methods: Vec<String>,
     /// Clients refused outright.
@@ -678,6 +687,11 @@ impl Site {
 
     fn route(&self, route: Option<usize>) -> Option<&Route> {
         route.and_then(|i| self.routes.get(i))
+    }
+
+    /// When clients of `route` are challenged: the route's own mode, else the site's.
+    pub fn challenge_mode(&self, route: Option<usize>) -> crate::challenge::Mode {
+        self.route(route).and_then(|r| r.challenge).unwrap_or(self.challenge.mode)
     }
 
     /// Whether answers on `route` are compressed: the route's own setting,
@@ -834,6 +848,8 @@ pub struct Config {
     /// Where metrics are served, and to whom (the machine itself unless set).
     pub metrics_path: Option<String>,
     pub metrics_allow: IpSet,
+    /// Signs the browser challenge, when the configuration names a secret.
+    pub challenge_key: Option<Arc<Vec<u8>>>,
     /// Which country an address is in, when a database is configured.
     pub geoip: Option<Arc<crate::geo::GeoIp>>,
     pub sites: SiteTable,
@@ -933,6 +949,16 @@ impl Config {
         {
             return invalid(format!("server.metrics_path: {p:?} must be a path such as /metrics, and not the health path"));
         }
+        let challenge_key = match &raw.server.challenge_secret_file {
+            Some(file) => {
+                let secret = std::fs::read_to_string(file).map_err(|e| ConfigError::Invalid(format!("server.challenge_secret_file {file}: {e}")))?.trim().to_string();
+                if secret.len() < 32 {
+                    return invalid(format!("server.challenge_secret_file {file}: a secret of at least 32 characters is needed (openssl rand -hex 32)"));
+                }
+                Some(Arc::new(secret.into_bytes()))
+            }
+            None => None,
+        };
         let metrics_allow = IpSet::parse(raw.server.metrics_allow.as_deref().unwrap_or(&["127.0.0.0/8".to_string(), "::1".to_string()])).map_err(|e| ConfigError::Invalid(format!("server.metrics_allow: {e}")))?;
         let geoip = raw.server.geoip_db.as_deref().map(crate::geo::GeoIp::open).transpose().map_err(|e| ConfigError::Invalid(format!("server.geoip_db: {e}")))?.map(Arc::new);
         let trusted_proxies = IpSet::parse(&raw.server.trusted_proxies).map_err(|e| ConfigError::Invalid(format!("server.trusted_proxies: {e}")))?;
@@ -1191,6 +1217,8 @@ impl Config {
             }
             let request_headers = HeaderOps::parse(&rs.request_headers).map_err(|e| at(format!("request_headers: {e}")))?;
             let response_headers = HeaderOps::parse_response(&rs.response_headers).map_err(|e| at(format!("response_headers: {e}")))?;
+            let challenge = crate::challenge::Settings::parse(rs.challenge.clone()).map_err(at)?;
+            let has_challenge = challenge.mode != crate::challenge::Mode::Off || routes.iter().any(|r| r.challenge.is_some_and(|m| m != crate::challenge::Mode::Off));
             let ips = |field: &str, list: &[String]| IpSet::parse(list).map_err(|e| ConfigError::Invalid(format!("site {label}: {field}: {e}")));
             let allowed_methods: Vec<String> = rs.allowed_methods.iter().map(|m| m.to_ascii_uppercase()).collect();
             if allowed_methods.is_empty() || allowed_methods.iter().any(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic())) {
@@ -1302,6 +1330,8 @@ impl Config {
                 threshold: rs.threshold,
                 block_status: rs.block_status,
                 block_contact: rs.block_contact.clone().or_else(|| raw.server.block_contact.clone()).filter(|c| !c.trim().is_empty()),
+                has_challenge,
+                challenge,
                 allowed_methods,
                 ip_deny: ips("ip_deny", &rs.ip_deny)?,
                 ip_allow: ips("ip_allow", &rs.ip_allow)?,
@@ -1379,7 +1409,7 @@ impl Config {
         if !raw.server.listen_https.is_empty() && streams.is_empty() && !tls.iter().any(|t| !admin_hosts_only(t, &admin)) && !sites.iter().any(|s| s.on_demand_tls) {
             return invalid("server.listen_https is set but no site has a `tls = { cert, key }`, \"acme\" or \"on-demand\" entry");
         }
-        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, upgrade_socket: raw.server.upgrade_socket.map(Into::into), upgrade_drain: Duration::from_secs(raw.server.upgrade_drain_secs), metrics_path: raw.server.metrics_path, metrics_allow, geoip, sites, site_names, upstream_names, streams, tcp, udp, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
+        Ok(Self { listen_http: raw.server.listen_http, listen_https: raw.server.listen_https, tls, acme, threads, trusted_proxies, proxy_protocol_from, event_log: raw.server.event_log, access_log: raw.server.access_log, health_path: raw.server.health_path, upgrade_socket: raw.server.upgrade_socket.map(Into::into), upgrade_drain: Duration::from_secs(raw.server.upgrade_drain_secs), metrics_path: raw.server.metrics_path, metrics_allow, challenge_key, geoip, sites, site_names, upstream_names, streams, tcp, udp, client_cert_required: every_site_requires && !loaded_cas.is_empty(), client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(), admin })
     }
 }
 

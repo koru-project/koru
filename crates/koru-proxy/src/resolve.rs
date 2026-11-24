@@ -40,6 +40,11 @@ const RECHECK: Duration = Duration::from_secs(1);
 pub trait Lookup: Send + Sync {
     /// The addresses of `host` and how long they may be cached.
     async fn lookup(&self, host: &str) -> Result<(Vec<IpAddr>, Duration), String>;
+
+    /// The names an address says it has (PTR records).
+    async fn reverse(&self, _addr: IpAddr) -> Result<Vec<String>, String> {
+        Err("no reverse lookups here".into())
+    }
 }
 
 /// The system's DNS configuration (`/etc/resolv.conf`, `/etc/hosts`).
@@ -65,6 +70,11 @@ impl Lookup for SystemDns {
             return Err("no addresses".into());
         }
         Ok((addrs, ttl))
+    }
+
+    async fn reverse(&self, addr: IpAddr) -> Result<Vec<String>, String> {
+        let answer = self.0.reverse_lookup(addr).await.map_err(|e| e.to_string())?;
+        Ok(answer.answers().iter().filter_map(|r| match &r.data { hickory_resolver::proto::rr::RData::PTR(name) => Some(name.to_string()), _ => None }).collect())
     }
 }
 
@@ -101,6 +111,27 @@ fn clamp(ttl: Duration) -> Duration {
 impl Resolver {
     pub fn new(lookup: Arc<dyn Lookup>) -> Arc<Self> {
         Arc::new(Self { lookup, cache: RwLock::default(), first: Mutex::default(), failed: Mutex::default(), next: AtomicUsize::new(0) })
+    }
+
+    /// Whether an address belongs to one of `domains`, by the test the
+    /// search engines publish for their crawlers: the address names a host
+    /// under the domain (reverse lookup), and that host name leads back to
+    /// the address (forward lookup). Only the second half makes it proof:
+    /// anyone can write any name into the reverse record of their own
+    /// address.
+    pub async fn belongs_to(&self, addr: IpAddr, domains: &[&str]) -> bool {
+        let check = async {
+            for name in self.lookup.reverse(addr).await.unwrap_or_default() {
+                let name = name.trim_end_matches('.').to_ascii_lowercase();
+                if domains.iter().any(|d| name.strip_suffix(d).is_some_and(|host| host.ends_with('.')))
+                    && self.lookup.lookup(&name).await.is_ok_and(|(addrs, _)| addrs.contains(&addr))
+                {
+                    return true;
+                }
+            }
+            false
+        };
+        tokio::time::timeout(Duration::from_secs(3), check).await.unwrap_or(false)
     }
 
     fn cached(&self, host: &str) -> Option<Arc<Entry>> {

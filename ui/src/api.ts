@@ -199,8 +199,27 @@ export interface EventStats {
   total: number
 }
 
+/** When clients must pass the browser challenge. */
+export type ChallengeMode = 'off' | 'suspicious' | 'always'
+
+/** The browser challenge of a site, written out. */
+export interface Challenge {
+  mode?: ChallengeMode
+  /** "pow": proof of work; "js": the script only has to run. */
+  kind?: 'pow' | 'js'
+  /** Zero bits of the hash (pow): each one doubles the work. */
+  difficulty?: number
+  valid_secs?: number
+  /** Requests a minute from one client that make it suspect; 0: never. */
+  suspect_rate?: number
+  suspect_secs?: number
+  allow_crawlers?: boolean
+}
+
 /** A site as written in the configuration file. */
 export interface SiteConfig {
+  /** The browser challenge: its mode alone, or a table. */
+  challenge?: ChallengeMode | Challenge
   hosts: string[]
   upstreams?: string[]
   /** A directory to serve instead of forwarding. */
@@ -308,6 +327,8 @@ export interface Route {
   upstream_tls_verify?: boolean
   /** Inspection on this route; the site's mode when absent. */
   mode?: 'off' | 'detect' | 'block'
+  /** The browser challenge here; the site's when absent. */
+  challenge?: ChallengeMode
   inspect_body?: boolean
   connect_timeout_secs?: number
   read_timeout_secs?: number

@@ -43,6 +43,9 @@ or only logs them while you find out what your traffic looks like.
   DNS, DigitalOcean, Hetzner, GoDaddy, OVH, Gandi, Linode or Vultr (any
   other provider through a command or endpoint of yours). Or your own
   certificate files.
+- Certificates for other services too: a copy kept as `fullchain.pem`
+  and `privkey.pem` in a directory, with the owner and mode a mail server
+  or TURN relay needs, and a command or notification after each renewal.
 - On-demand TLS: certificates fetched for your users' own domains on their
   first visit, when your backend says the name is theirs.
 - Routes by path with their own upstreams, prefix stripping, rewrites,
@@ -69,7 +72,8 @@ or only logs them while you find out what your traffic looks like.
 
 **Admin interface** (optional; leave it out with the lite build)
 
-- Overview, events with the evidence for each finding, a live request log.
+- Overview, events with the evidence for each finding, a live request log,
+  and the clients banned now, with a button to lift a ban.
 - Edit sites in the browser; the configuration file stays the source of
   truth, comments included, with history and rollback.
 - Sign in with a local password or through an OpenID Connect provider.
@@ -179,10 +183,60 @@ https_redirect = true
 [server.acme]
 dir = "/var/lib/koru/acme"
 dns = "cloudflare"
-cloudflare_token_file = "/etc/koru/cloudflare-token"
+dns_token_file = "/etc/koru/dns-token"
 
 [[server.acme.certificate]]
 hosts = ["*.home.example.com"]
+```
+
+Providers with several secrets (Route 53, Google Cloud DNS, Azure DNS,
+OVH) take them from `dns_credentials_file`, a file of `NAME=value` lines.
+Before a certificate depends on it, try the provider out:
+`koru dns-test -c koru.toml home.example.com` publishes two challenge
+records, waits until public DNS shows them and removes them.
+
+**A certificate that a mail server or TURN relay also uses**
+
+```toml
+[server.acme]
+dir = "/var/lib/koru/acme"
+hook = ["/usr/local/bin/reload-services"]   # after each issue and renewal
+
+[[server.acme.certificate]]
+hosts = ["example.com", "turn.example.com", "mail.example.com"]
+export = { dir = "/certs", owner = "65532:65532", mode = "0640" }
+```
+
+`/certs/fullchain.pem` and `/certs/privkey.pem` follow every renewal;
+each is replaced in one step, the key first. Files already there (from
+certbot, say) are left alone until koru has its first certificate. Giving
+the files to another user needs koru to run as root or with `CAP_CHOWN`.
+
+**Several upstreams**
+
+```toml
+[[site]]
+hosts = ["example.com"]
+upstreams = ["http://10.0.0.11:3000", "http://10.0.0.12:3000"]
+balance = "least_connections"   # or round_robin (default), random, first, client_ip, cookie
+health_check = { path = "/healthz" }
+
+# Another upstream gets the request when one answers like this.
+# Only GET and other repeatable requests, unless you say otherwise.
+[site.retry]
+on = [502, 503, 504, "timeout"]
+```
+
+`balance = "cookie"` keeps a browser on the upstream it started with
+(sticky sessions).
+
+**Clients that keep being refused are banned for a while**
+
+```toml
+[site.ban]
+after = 20          # refusals (blocked, over the rate limit, wrong password)
+within_secs = 60
+for_secs = 600      # then 403 for everything, without looking at the request
 ```
 
 **An API on its own upstream, a webhook left uninspected, an old path redirected**
@@ -408,6 +462,7 @@ scripts/upgrade-test.sh          # a new koru takes over, no request fails
 scripts/grpc-test.sh             # gRPC, every shape of call (needs Docker)
 scripts/geo-test.sh              # countries, request log
 scripts/admin-test.sh            # admin API
+scripts/docker-test.sh           # the container images (needs Docker)
 scripts/oidc-test.sh             # OIDC sign-in
 scripts/mtls-test.sh scripts/ca-test.sh          # client certificates
 scripts/acme-test.sh scripts/acme-dns-test.sh    # certificates (need Docker, for Pebble)
@@ -419,8 +474,12 @@ The workspace:
 | Crate | Role |
 |---|---|
 | `koru-engine` | The detection engine: a pure library, no I/O. |
-| `koru-proxy` | The Pingora proxy, configuration, TLS, ACME. |
+| `koru-proxy` | The proxy, laid out by area: `config/`, `net/`, `certs/`, `web/`, `access/`, `upstreams/`, `observe/`, and built-in lists in `data/` (RON). |
 | `koru-admin` | The admin API and embedded web interface. |
 | `koru-ca` | The client-certificate authority. |
 | `koru-cli` | The `koru` binary. |
 | `ui/` | The admin interface (React, TypeScript). |
+
+[`docs/design.md`](docs/design.md) says what each directory holds and
+where a change goes: a site setting, a check on requests, a DNS provider,
+a balancing policy, a detector.

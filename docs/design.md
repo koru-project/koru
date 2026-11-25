@@ -23,8 +23,9 @@ rule-language interpreter.
 |---|---|
 | `koru-engine` | Parsing, decoding, detectors, rules, scoring. No I/O. |
 | `koru-proxy` | Pingora `ProxyHttp` implementation, config, TLS, logging. Laid out by area; see below. |
-| `koru-cli` | The `koru` binary: `run`, `check` (validate config), `admin user …` (admin accounts), `inspect` (run the engine on a raw HTTP request file), `bench` (replay a corpus in-process). |
-| `koru-admin` | Admin API (Axum, OpenAPI via utoipa) and the embedded web interface, in the koru process. SQLite for users, sessions, events, configuration history and the audit trail. |
+| `koru-cli` | The `koru` binary: `run`, `check` (validate config), `dns-test` (try out the DNS provider), `health`, `admin user …` (admin accounts), `hash-password`, `ca …` (client certificates), `inspect` (run the engine on a raw HTTP request file), `bench` (replay a corpus in-process). |
+| `koru-admin` | Admin API (Axum, OpenAPI via utoipa; `api/` has one file per section: `auth`, `config`, `events`, `status`, `users`) and the embedded web interface, in the koru process. SQLite for users, sessions, events, configuration history and the audit trail. |
+| `koru-ca` | The authority for client certificates: issue, revoke, CRL. |
 
 ### Inside `koru-proxy`
 
@@ -55,7 +56,9 @@ Where a change goes:
 - **A setting for sites**: its field and checks in `config/site.rs`
   (and `web/route.rs` if routes may override it); what it does in the
   module of its area; a line in `koru.example.toml`; the site editor
-  (`ui/src/pages/SiteEditor.tsx`) and `SITE_ORDER` in
+  (`ui/src/pages/SiteEditor.tsx` for the form, `siteModel.ts` beside it
+  for what the form does to a site, which is what the tests cover) and
+  `SITE_ORDER` in
   `koru-admin/src/configedit.rs` if it should be editable in the browser.
 - **A check on requests**: a module in `access/`, called from
   `web/proxy/admit.rs` at the place its cost and its trust belong (cheap
@@ -237,7 +240,8 @@ a body that was buffered: nothing in mode `off`, and nothing for bodies over
 Reload: `SIGHUP` re-reads the file, builds a new immutable `Arc<Runtime>`
 and swaps it with `arc-swap`; in-flight requests finish on the old one. A
 file that fails validation is rejected, logged, and the old configuration
-stays. Listener changes need a restart.
+stays. Listeners follow the reload too (ports are opened and closed);
+only `[admin]` and `threads` need a restart.
 
 TLS: `listen_https` plus `tls = { cert, key }` on a site. The certificate is
 picked by SNI with the same host matching as routing (exact, then longest
@@ -1328,8 +1332,8 @@ and for differential tests; the engine does not use it.
   install aws-lc-rs ourselves; revisit when Pingora changes its default or
   makes the provider a setting. Post-quantum certificates (ML-DSA) are not
   issued by public authorities yet in any case.
-- Listener addresses only change on restart; everything else reloads on
-  SIGHUP.
+- Everything reloads on SIGHUP, listeners included, except `[admin]` and
+  `threads`, which need a restart (or an upgrade).
 - Reverse proxy: upstreams have no weights; a retried request is never
   sent to the same upstream again, so a site with one upstream has no
   retries; health checks are per site, not per route; a route's response
@@ -1382,8 +1386,8 @@ and for differential tests; the engine does not use it.
 ## Milestones
 
 Done: 1 (proxy skeleton), 2 (extraction and decoding), 3 (SQLi and XSS),
-the detectors of 4, the proxy features of 5 (ACME included) except the bot
-challenge, and the admin API and interface. Not done from 4: CRS conversion.
+the detectors of 4, the proxy features of 5 (ACME and the browser
+challenge included), and the admin API and interface. Not done from 4: CRS conversion.
 
 ## Robustness
 

@@ -236,7 +236,7 @@ impl ProxyHttp for KoruProxy {
     fn early_request_body_buffer_limit(&self, session: &Session, _ctx: &Self::CTX) -> Option<usize> {
         let rt = self.runtime.load();
         let site = rt.sites.lookup(request_host(session)?)?;
-        let route = route(&site, session);
+        let route = route(site, session);
         // Nothing is held back where bodies are not inspected: uploads and
         // the like go straight through, at any size.
         if site.mode(route) == Mode::Off || !site.inspect_body(route) || is_grpc(session) || client_ip(session, &rt.trusted_proxies).is_some_and(|ip| site.ip_trust.contains(ip)) {

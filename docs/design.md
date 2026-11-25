@@ -1601,6 +1601,10 @@ and `NOTICE` in `/usr/share/doc/koru/`.
   detectors that understand SQL, HTML and shells) and keeps CRS for
   what it is good at here: word lists and regression tests.
 
+- Plain-text access log formats such as nginx's "combined" (decided
+  2026-11-25): the access log stays JSON lines, which log collectors and
+  SIEMs read as they are.
+
 Deferred (2026-11-25): a sign-in portal in front of applications
 (users sign in, with a password or OIDC, before reaching a site).
 Until then: `forward_auth` to a service such as Authelia.

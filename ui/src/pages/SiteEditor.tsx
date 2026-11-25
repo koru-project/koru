@@ -514,7 +514,7 @@ export default function SiteEditor() {
             <Field label={t('site.methods')} htmlFor={`${id}-m`} hint={t('site.methodsHint')}>
               <LinesInput id={`${id}-m`} value={draft.allowed_methods ?? []} onChange={(v) => set({ allowed_methods: v })} placeholder={'GET\nPOST'} />
             </Field>
-            <Field label={t('site.ipDeny')} htmlFor={`${id}-deny`} hint={t('site.ipHint')}>
+            <Field label={t('site.ipDeny')} htmlFor={`${id}-deny`} hint={t('site.ipDenyHint')}>
               <LinesInput id={`${id}-deny`} value={draft.ip_deny ?? []} onChange={(v) => set({ ip_deny: v })} placeholder="203.0.113.0/24" />
             </Field>
             <Field label={t('site.ipAllow')} htmlFor={`${id}-allow`} hint={t('site.ipAllowHint')}>

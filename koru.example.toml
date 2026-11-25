@@ -29,6 +29,18 @@ listen_http = ["0.0.0.0:8080"]
 # One JSON line per request (site, client, method, target, status, bytes,
 # duration_ms, upstream, user agent). Off unless set; reopened on SIGHUP.
 # access_log = "/var/log/koru/access.jsonl"
+#
+# Events (and the access log, if asked) to syslog as well, for a SIEM:
+# RFC 5424 with the same JSON as the event log as its message. Over UDP
+# and the Unix socket a line too large for one datagram (8 KiB) loses its
+# findings and says "truncated". Requests never wait for it: when the
+# receiver is slow or gone, lines are dropped and counted
+# (koru_syslog_dropped_total).
+# [server.syslog]
+# address = "udp://10.0.0.5:514"           # or tcp://host:port, or unix:/dev/log (the local short form)
+# facility = "local0"                      # default; or auth, authpriv, daemon, user, local1..local7
+# send = ["events"]                        # default; add "access" for every request
+# framing = "octet-counting"               # tcp only: RFC 6587 (default; rsyslog and syslog-ng's syslog() read it), or "newline"
 # A path that answers 200 {"status":"ok",…} on every listener and for every
 # host: for deploy scripts and load balancers. Not written to the access log.
 # `koru health -c koru.toml` asks it and exits 0 or 1: a container health
@@ -83,6 +95,28 @@ listen_http = ["0.0.0.0:8080"]
 # the request's event ID: an e-mail address, a web address or a few words.
 # A site's own block_contact overrides it.
 # block_contact = "security@example.com"
+
+# IP feeds: address lists koru fetches and keeps fresh by itself, named in
+# a site's ip_deny or a rule's ip / not_ip as "feed:<name>". One address or
+# CIDR block a line (comments after # or ;), or JSON lines with a "cidr"
+# (Spamhaus). A feed never matches a private, loopback or link-local
+# address (lists such as FireHOL's include 10.0.0.0/8), and blocks broader
+# than /8 (IPv6: /16) are passed over. When a fetch fails, the list before
+# stays in force. Read each list's terms: most ask not to be fetched more
+# than once an hour, the default (refresh_secs; at least 600).
+# ip_feed_dir = "/var/lib/koru/feeds"     # fetched lists kept here, served at the next start before fetching
+#
+# [[server.ip_feed]]
+# name = "spamhaus-drop"                 # networks run by criminals (spamhaus.org/drop)
+# url = "https://www.spamhaus.org/drop/drop_v4.json"
+#
+# [[server.ip_feed]]
+# name = "tor"                           # Tor exit nodes, for a rule rather than a blanket refusal
+# url = "https://check.torproject.org/torbulkexitlist"
+#
+# [[server.ip_feed]]
+# name = "mine"                          # a file of your own: read again when it changes
+# file = "/etc/koru/deny.txt"
 
 # Automatic certificates (ACME, HTTP-01 challenge) for sites with
 # `tls = "acme"`. Each host name must resolve to this machine and reach
@@ -325,7 +359,7 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 
 # Access policy. Addresses are single IPs or CIDR blocks.
 # allowed_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]   # others get 405
-# ip_deny  = ["203.0.113.0/24"]            # refused with 403
+# ip_deny  = ["203.0.113.0/24", "feed:spamhaus-drop"]   # refused with 403; feeds too
 # ip_allow = ["192.0.2.0/24"]              # when set, everyone else is refused
 # ip_trust = ["10.0.0.5"]                  # not inspected, not rate limited
 # By country (two-letter codes; needs server.geoip_db). ip_trust is exempt.

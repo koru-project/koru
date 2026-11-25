@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { api, type Certificate, type SiteStatus, type Top } from '../api'
+import { api, type Certificate, type IpFeed, type SiteStatus, type Top } from '../api'
 import { StackedBars } from '../components/StackedBars'
 import { Country, Empty, ModeBadge, Notice, errorText } from '../components/ui'
 import { dateTime, duration, number, time } from '../format'
@@ -94,6 +94,49 @@ function Bans() {
                   <button type="button" className="btn small" disabled={lift.isPending} onClick={() => lift.mutate(b)}>
                     {t('overview.banLift')}
                   </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+/** The IP feeds: how many ranges each holds, how fresh, and what went wrong. */
+function IpFeeds({ feeds, now }: { feeds: IpFeed[]; now: number }) {
+  const { t } = useTranslation()
+  if (!feeds.length) return null
+  return (
+    <section className="card" style={{ marginTop: 16 }}>
+      <div className="card-head">
+        <div>
+          <h2>{t('overview.feedsTitle')}</h2>
+          <p>{t('overview.feedsSub')}</p>
+        </div>
+      </div>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>{t('overview.feedName')}</th>
+              <th className="num">{t('overview.feedRanges')}</th>
+              <th>{t('overview.feedUpdated')}</th>
+              <th>{t('overview.feedState')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {feeds.map((f) => (
+              <tr key={f.name}>
+                <td>
+                  <strong>{f.name}</strong>
+                  <div className="muted small mono">{f.source}</div>
+                </td>
+                <td className="num">{number(f.entries)}</td>
+                <td>{f.updated ? t('overview.feedAgo', { time: duration(Math.max(0, now - f.updated)) }) : t('overview.feedNever')}</td>
+                <td>{f.error ? <span className="badge bad" title={f.error}>{t('overview.feedFailing')}</span> : <span className="badge good">{t('overview.feedOk')}</span>}
+                  {f.error && <div className="muted small">{f.error}</div>}
                 </td>
               </tr>
             ))}
@@ -247,6 +290,8 @@ export default function Overview() {
       </section>
 
       <Bans />
+
+      {s && <IpFeeds feeds={s.ip_feeds ?? []} now={s.now} />}
 
       {s && s.certificates.length > 0 && (
         <section className="card" style={{ marginTop: 16 }}>

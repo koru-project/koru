@@ -684,7 +684,7 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
     }
     let mut rules = Vec::new();
     for raw_rule in rs.rule {
-        rules.push(Rule::parse(raw_rule, |s| (400..600).contains(&s)).map_err(|e| ConfigError::Invalid(format!("site {label}: {e}")))?);
+        rules.push(Rule::parse(raw_rule, |s| (400..600).contains(&s), &world.server.feeds).map_err(|e| ConfigError::Invalid(format!("site {label}: {e}")))?);
     }
     let country_deny = crate::access::geo::parse_countries(&rs.country_deny).map_err(|e| at(format!("country_deny: {e}")))?;
     let country_allow = crate::access::geo::parse_countries(&rs.country_allow).map_err(|e| at(format!("country_allow: {e}")))?;
@@ -736,7 +736,7 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
         has_challenge,
         challenge,
         allowed_methods,
-        ip_deny: ips("ip_deny", &rs.ip_deny)?,
+        ip_deny: IpSet::parse_with(&rs.ip_deny, &world.server.feeds).map_err(|e| ConfigError::Invalid(format!("site {label}: ip_deny: {e}")))?,
         ip_allow: ips("ip_allow", &rs.ip_allow)?,
         ip_trust: ips("ip_trust", &rs.ip_trust)?,
         country_deny,

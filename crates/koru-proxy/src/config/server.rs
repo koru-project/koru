@@ -50,6 +50,14 @@ pub(super) struct RawServer {
     geoip_db: Option<String>,
     /// Shown on the page a blocked visitor gets, unless a site says otherwise.
     block_contact: Option<String>,
+    /// Address lists koru fetches and refreshes, for ip_deny and rules.
+    #[serde(default)]
+    ip_feed: Vec<crate::access::feeds::RawFeed>,
+    /// Where fetched feeds are kept, to serve at the next start before
+    /// they are fetched again.
+    ip_feed_dir: Option<String>,
+    /// Events, and the access log if asked, to syslog too.
+    syslog: Option<crate::observe::syslog::RawSyslog>,
     acme: Option<RawAcme>,
 }
 
@@ -87,6 +95,8 @@ pub(super) struct Server {
     pub challenge_key: Option<Arc<Vec<u8>>>,
     pub geoip: Option<Arc<crate::access::geo::GeoIp>>,
     pub block_contact: Option<String>,
+    pub feeds: crate::access::feeds::Feeds,
+    pub syslog: Option<crate::observe::syslog::Settings>,
 }
 
 /// Check `[server]`. `has_ports`: the file has `[[tcp]]` or `[[udp]]`
@@ -153,6 +163,20 @@ pub(super) fn parse(raw: RawServer, has_ports: bool) -> Result<(Server, Option<R
     };
     let metrics_allow = IpSet::parse(raw.metrics_allow.as_deref().unwrap_or(&["127.0.0.0/8".to_string(), "::1".to_string()])).map_err(|e| ConfigError::Invalid(format!("server.metrics_allow: {e}")))?;
     let geoip = raw.geoip_db.as_deref().map(crate::access::geo::GeoIp::open).transpose().map_err(|e| ConfigError::Invalid(format!("server.geoip_db: {e}")))?.map(Arc::new);
+    if let Some(dir) = &raw.ip_feed_dir
+        && !std::path::Path::new(dir).is_dir()
+    {
+        return invalid(format!("server.ip_feed_dir {dir}: not a directory"));
+    }
+    let mut feeds = crate::access::feeds::Feeds::new();
+    for raw_feed in &raw.ip_feed {
+        let (name, source, refresh) = raw_feed.parse().map_err(|e| ConfigError::Invalid(format!("server.{e}")))?;
+        if feeds.contains_key(&name) {
+            return invalid(format!("server.ip_feed {name}: declared twice"));
+        }
+        let feed = crate::access::feeds::Feed::declare(&name, source, refresh, raw.ip_feed_dir.as_deref().map(std::path::Path::new));
+        feeds.insert(name, feed);
+    }
     let trusted_proxies = IpSet::parse(&raw.trusted_proxies).map_err(|e| ConfigError::Invalid(format!("server.trusted_proxies: {e}")))?;
     let proxy_protocol_from = IpSet::parse(&raw.proxy_protocol_from).map_err(|e| ConfigError::Invalid(format!("server.proxy_protocol_from: {e}")))?;
     let server = Server {
@@ -174,6 +198,8 @@ pub(super) fn parse(raw: RawServer, has_ports: bool) -> Result<(Server, Option<R
         challenge_key,
         geoip,
         block_contact: raw.block_contact,
+        feeds,
+        syslog: raw.syslog.as_ref().map(crate::observe::syslog::RawSyslog::parse).transpose().map_err(|e| ConfigError::Invalid(format!("server.{e}")))?,
     };
     Ok((server, raw.acme))
 }

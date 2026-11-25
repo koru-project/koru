@@ -446,6 +446,7 @@ pub fn run_with(config: Config, config_path: Option<PathBuf>, extensions: Vec<Ex
     }
     server.add_service(background_service("udp", udp::UdpService { bound: udp_bound, runtime: runtime.clone(), resolver: resolver.clone() }));
     server.add_service(background_service("health checks", upstream::Checker { runtime: runtime.clone(), resolver: resolver.clone() }));
+    server.add_service(background_service("ip feeds", crate::access::feeds::Updater { runtime: runtime.clone(), http: http.clone() }));
     if !upstream_names.is_empty() {
         server.add_service(background_service("dns warm-up", WarmUp { resolver, names: upstream_names }));
     }

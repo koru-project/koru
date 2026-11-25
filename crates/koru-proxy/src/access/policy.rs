@@ -27,6 +27,11 @@ impl IpNet {
         Ok(Self { addr, prefix })
     }
 
+    /// The block's first address and its prefix length.
+    pub fn parts(&self) -> (IpAddr, u8) {
+        (self.addr, self.prefix)
+    }
+
     pub fn contains(&self, ip: IpAddr) -> bool {
         // An IPv4 client reaching an IPv6 listener shows up IPv4-mapped.
         let ip = match ip {
@@ -47,21 +52,53 @@ impl IpNet {
     }
 }
 
-/// A list of address blocks.
+/// A list of address blocks, and of IP feeds (`"feed:<name>"`) where the
+/// list takes them.
 #[derive(Debug, Clone, Default)]
-pub struct IpSet(Vec<IpNet>);
+pub struct IpSet {
+    nets: Vec<IpNet>,
+    feeds: Vec<std::sync::Arc<crate::access::feeds::Feed>>,
+}
 
 impl IpSet {
+    /// Addresses and blocks only.
     pub fn parse(entries: &[String]) -> Result<Self, String> {
-        entries.iter().map(|e| IpNet::parse(e)).collect::<Result<Vec<_>, _>>().map(Self)
+        if let Some(e) = entries.iter().find(|e| e.starts_with("feed:")) {
+            return Err(format!("{e:?}: feeds are for ip_deny and for rules, not for a list that lets clients in or trusts them"));
+        }
+        Self::parse_with(entries, &crate::access::feeds::Feeds::new())
+    }
+
+    /// Addresses, blocks and the feeds of `feeds` by name.
+    pub fn parse_with(entries: &[String], feeds: &crate::access::feeds::Feeds) -> Result<Self, String> {
+        let mut set = Self::default();
+        for e in entries {
+            match e.strip_prefix("feed:") {
+                Some(name) => {
+                    let feed = feeds.get(name).ok_or_else(|| format!("{e:?}: no [[server.ip_feed]] is named {name:?}"))?;
+                    set.feeds.push(feed.clone());
+                }
+                None => set.nets.push(IpNet::parse(e)?),
+            }
+        }
+        Ok(set)
     }
 
     pub fn contains(&self, ip: IpAddr) -> bool {
-        self.0.iter().any(|n| n.contains(ip))
+        self.nets.iter().any(|n| n.contains(ip)) || self.feeds.iter().any(|f| f.contains(ip))
+    }
+
+    /// Why `ip` is in the list: `None` when it is not, `Some(None)` for an
+    /// address or block written in it, `Some(Some(name))` for a feed.
+    pub fn matched(&self, ip: IpAddr) -> Option<Option<&str>> {
+        if self.nets.iter().any(|n| n.contains(ip)) {
+            return Some(None);
+        }
+        self.feeds.iter().find(|f| f.contains(ip)).map(|f| Some(f.name.as_str()))
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.nets.is_empty() && self.feeds.is_empty()
     }
 }
 

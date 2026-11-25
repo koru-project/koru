@@ -24,6 +24,8 @@ or only logs them while you find out what your traffic looks like.
   was decoded, which detector, what score.
 - Per site or per route: `off`, `detect` (log only) or `block`.
 - Your own rules, exclusions for false positives, IP allow/deny lists,
+  IP feeds fetched and refreshed by koru (Spamhaus DROP, Tor exit nodes,
+  FireHOL, a file of your own),
   rate limits (per address, or per API key, cookie or parameter),
   temporary bans for clients that keep being refused, and allow/deny by
   country with a GeoIP database.
@@ -67,7 +69,8 @@ or only logs them while you find out what your traffic looks like.
   X-Forwarded-For from proxies you trust, gives the real client address.
 - Bodies that stream through uninspected where you say so, and logs that
   leave out query strings and path ids where they carry secrets.
-- Prometheus metrics, for the addresses you allow.
+- Prometheus metrics, for the addresses you allow; events (and the
+  access log) to syslog for a SIEM, over UDP, TCP or the local socket.
 - Reload without dropping connections; listeners included: ports are
   opened and closed by a reload, with no restart.
 
@@ -444,7 +447,9 @@ cargo clippy --all-targets
 
 # End-to-end tests; each starts koru and throwaway upstreams.
 # They need a release build, python3, curl and openssl.
-scripts/smoke.sh                 # blocking, policy, reload
+scripts/smoke.sh                 # blocking, policy, rate limits by key, reload
+scripts/feeds-test.sh            # IP feeds: formats, rules, kept copies
+scripts/syslog-test.sh           # syslog over UDP, TCP and a Unix socket
 scripts/balance-test.sh          # balancing, weights, sticky sessions, retries, health checks per route, bans
 scripts/dns-providers-test.sh    # every DNS provider, against stand-ins
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket

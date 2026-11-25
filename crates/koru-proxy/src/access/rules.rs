@@ -259,7 +259,7 @@ impl When {
 }
 
 impl Rule {
-    pub fn parse(raw: RawRule, block_status_ok: impl Fn(u16) -> bool) -> Result<Self, String> {
+    pub fn parse(raw: RawRule, block_status_ok: impl Fn(u16) -> bool, feeds: &crate::access::feeds::Feeds) -> Result<Self, String> {
         let name = raw.name.trim().to_string();
         if name.is_empty() {
             return Err("a rule needs a name".into());
@@ -279,8 +279,8 @@ impl Rule {
             None => (p.to_ascii_lowercase().into_bytes(), false),
         });
         let methods: Vec<String> = raw.methods.iter().map(|m| m.to_ascii_uppercase()).collect();
-        let ip = IpSet::parse(&raw.ip).map_err(|e| err(format!("ip: {e}")))?;
-        let not_ip = IpSet::parse(&raw.not_ip).map_err(|e| err(format!("not_ip: {e}")))?;
+        let ip = IpSet::parse_with(&raw.ip, feeds).map_err(|e| err(format!("ip: {e}")))?;
+        let not_ip = IpSet::parse_with(&raw.not_ip, feeds).map_err(|e| err(format!("not_ip: {e}")))?;
         let country = crate::access::geo::parse_countries(&raw.country).map_err(|e| err(format!("country: {e}")))?;
         let not_country = crate::access::geo::parse_countries(&raw.not_country).map_err(|e| err(format!("not_country: {e}")))?;
         let mut when = Vec::new();
@@ -375,7 +375,7 @@ mod tests {
             rule: Vec<RawRule>,
         }
         let doc: Doc = toml::from_str(toml_text).unwrap();
-        doc.rule.into_iter().map(|r| Rule::parse(r, |s| (400..600).contains(&s)).unwrap()).collect()
+        doc.rule.into_iter().map(|r| Rule::parse(r, |s| (400..600).contains(&s), &Default::default()).unwrap()).collect()
     }
 
     fn view<'a>(method: &'a str, target: &'a str, headers: &'a http::HeaderMap, body: &'a [u8], client: &str) -> View<'a> {
@@ -515,7 +515,7 @@ contains = "EXPORT_ALL"
         assert_eq!(from("/", Some("US")), None);
         assert_eq!(from("/", None), None);
         let bad: RawRule = toml::from_str("name='x'\naction='block'\ncountry=['Russia']").unwrap();
-        assert!(Rule::parse(bad, |_| true).unwrap_err().contains("two-letter"));
+        assert!(Rule::parse(bad, |_| true, &Default::default()).unwrap_err().contains("two-letter"));
     }
 
     #[test]
@@ -526,7 +526,7 @@ contains = "EXPORT_ALL"
                 rule: Vec<RawRule>,
             }
             let doc: Doc = toml::from_str(text).unwrap();
-            Rule::parse(doc.rule.into_iter().next().unwrap(), |s| (400..600).contains(&s)).unwrap_err()
+            Rule::parse(doc.rule.into_iter().next().unwrap(), |s| (400..600).contains(&s), &Default::default()).unwrap_err()
         };
         assert!(parse("[[rule]]\nname=\"x\"\naction=\"block\"\n").contains("no conditions"));
         assert!(parse("[[rule]]\nname=\"x\"\naction=\"allow\"\nstatus=403\npath=\"/a\"\n").contains("status only applies"));

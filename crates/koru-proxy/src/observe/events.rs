@@ -5,10 +5,20 @@ use std::io::Write;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The destination for event lines.
-#[derive(Debug, Default)]
+/// The destination for event lines: a file or the process log, and
+/// syslog too when it is set up.
+#[derive(Default)]
 pub struct EventSink {
     file: Option<Mutex<File>>,
+    /// Without a file: to the process log, or (`false`) nowhere but syslog.
+    to_log: bool,
+    syslog: Option<(std::sync::Arc<crate::observe::syslog::Sender>, crate::observe::syslog::Kind)>,
+}
+
+impl std::fmt::Debug for EventSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventSink").field("file", &self.file.is_some()).field("syslog", &self.syslog.is_some()).finish()
+    }
 }
 
 impl EventSink {
@@ -16,18 +26,48 @@ impl EventSink {
     /// was renamed starts a new one, which is what log rotation needs.
     pub fn open(path: &str) -> Result<Self, String> {
         let file = OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("cannot open event log {path}: {e}"))?;
-        Ok(Self { file: Some(Mutex::new(file)) })
+        Ok(Self { file: Some(Mutex::new(file)), to_log: false, syslog: None })
     }
 
     /// Without a file, events go to the process log under `koru::event`.
     pub fn to_log() -> Self {
+        Self { to_log: true, ..Self::default() }
+    }
+
+    /// Nowhere but syslog (set with [`EventSink::with_syslog`]).
+    pub fn nowhere() -> Self {
         Self::default()
+    }
+
+    /// Send each line to syslog as well, as `kind`.
+    pub fn with_syslog(mut self, sender: Option<std::sync::Arc<crate::observe::syslog::Sender>>, kind: crate::observe::syslog::Kind) -> Self {
+        self.syslog = sender.filter(|s| s.settings.send.contains(&kind)).map(|s| (s, kind));
+        self
+    }
+
+    /// Whether lines go anywhere.
+    pub fn is_open(&self) -> bool {
+        self.file.is_some() || self.to_log || self.syslog.is_some()
     }
 
     pub fn write(&self, mut event: serde_json::Value) {
         stamp(&mut event);
+        if let Some((sender, kind)) = &self.syslog {
+            // Warning for what refused or failed, notice for the other
+            // events, informational for the access log.
+            let severity = match kind {
+                crate::observe::syslog::Kind::Access => 6,
+                crate::observe::syslog::Kind::Events => match event.get("action").and_then(|a| a.as_str()) {
+                    Some("block" | "ban" | "tls-failed") => 4,
+                    _ => 5,
+                },
+            };
+            sender.send(*kind, severity, event.to_string());
+        }
         let Some(file) = &self.file else {
-            log::warn!(target: "koru::event", "{event}");
+            if self.to_log {
+                log::warn!(target: "koru::event", "{event}");
+            }
             return;
         };
         let mut line = event.to_string();

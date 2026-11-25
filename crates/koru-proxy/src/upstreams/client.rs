@@ -45,6 +45,34 @@ impl Client {
     /// Send one request to an `http://` or `https://` URL. Certificates
     /// are checked against the system's roots.
     pub async fn send(&self, method: &str, url: &str, headers: &[(&str, String)], body: Option<Bytes>, timeout: Duration) -> Result<Answer, String> {
+        self.exchange(method, url, headers, body, timeout, MAX_BODY, false).await
+    }
+
+    /// GET a document of up to `max` bytes, following up to three
+    /// redirects. One that is larger is an error, never cut short.
+    pub async fn fetch(&self, url: &str, timeout: Duration, max: usize) -> Result<Answer, String> {
+        let mut url = url.to_string();
+        for _ in 0..4 {
+            let answer = self.exchange("GET", &url, &[], None, timeout, max, true).await?;
+            let location = answer.headers.get(http::header::LOCATION).and_then(|v| v.to_str().ok());
+            match (answer.status, location) {
+                (301 | 302 | 303 | 307 | 308, Some(to)) => {
+                    let next: http::Uri = to.parse().map_err(|_| format!("{url}: redirected to {to:?}"))?;
+                    url = if next.scheme().is_some() {
+                        to.to_string()
+                    } else {
+                        let base: http::Uri = url.parse().map_err(|e| format!("{url}: {e}"))?;
+                        format!("{}://{}{}", base.scheme_str().unwrap_or("https"), base.authority().map_or("", |a| a.as_str()), to)
+                    };
+                }
+                _ => return Ok(answer),
+            }
+        }
+        Err(format!("{url}: too many redirects"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exchange(&self, method: &str, url: &str, headers: &[(&str, String)], body: Option<Bytes>, timeout: Duration, max: usize, strict: bool) -> Result<Answer, String> {
         let uri: http::Uri = url.parse().map_err(|e| format!("{url}: {e}"))?;
         let (Some(scheme), Some(authority)) = (uri.scheme_str(), uri.authority()) else {
             return Err(format!("{url} is not a URL"));
@@ -80,16 +108,19 @@ impl Client {
                 None => (0, HeaderMap::new()),
             };
             let mut text = BytesMut::new();
+            let mut too_large = false;
             while let Some(chunk) = session.read_response_body().await? {
-                if text.len() + chunk.len() > MAX_BODY {
+                if text.len() + chunk.len() > max {
+                    too_large = true;
                     break;
                 }
                 text.extend_from_slice(&chunk);
             }
-            Ok::<_, Box<pingora::Error>>(Answer { status, headers, body: text.freeze() })
+            Ok::<_, Box<pingora::Error>>((Answer { status, headers, body: text.freeze() }, too_large))
         };
         match tokio::time::timeout(timeout, exchange).await {
-            Ok(Ok(answer)) => Ok(answer),
+            Ok(Ok((_, true))) if strict => Err(format!("{url}: larger than {} bytes", max)),
+            Ok(Ok((answer, _))) => Ok(answer),
             Ok(Err(e)) => Err(e.to_string()),
             Err(_) => Err(format!("no answer in {}s", timeout.as_secs())),
         }

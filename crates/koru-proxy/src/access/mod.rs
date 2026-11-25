@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod ban;
 pub mod challenge;
+pub mod feeds;
 pub mod forward;
 pub mod geo;
 pub mod mtls;

@@ -95,6 +95,20 @@ export interface Status {
   events_dropped: number
   /** A GeoIP database is configured: events and requests carry a country. */
   geoip: boolean
+  /** Address lists koru fetches and refreshes. */
+  ip_feeds: IpFeed[]
+}
+
+export interface IpFeed {
+  name: string
+  source: string
+  /** Address ranges in force. */
+  entries: number
+  skipped: number
+  /** When the list in force was read, in seconds since 1970. */
+  updated: number | null
+  /** Why the last attempt failed; the list before stays in force. */
+  error: string | null
 }
 
 export interface MinuteCounts {

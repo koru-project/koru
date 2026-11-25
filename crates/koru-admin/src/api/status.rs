@@ -71,6 +71,23 @@ pub struct Status {
     pub events_dropped: u64,
     /// A GeoIP database is configured: events and requests carry a country.
     pub geoip: bool,
+    /// The IP feeds, and how each is doing.
+    pub ip_feeds: Vec<IpFeed>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct IpFeed {
+    pub name: String,
+    /// Its URL or file.
+    pub source: String,
+    /// Address ranges in force.
+    pub entries: usize,
+    /// Lines of the last list that were not addresses, or too broad.
+    pub skipped: usize,
+    /// When the list in force was read (seconds since 1970).
+    pub updated: Option<u64>,
+    /// Why the last attempt failed; the list before it stays in force.
+    pub error: Option<String>,
 }
 
 pub(super) fn strings(v: Option<&Value>) -> Vec<String> {
@@ -156,6 +173,16 @@ pub(super) async fn status(State(s): State<S>, _: Authed) -> ApiResult<Status> {
         certificates,
         events_dropped: s.dropped.load(Ordering::Relaxed),
         geoip: runtime.has_geoip(),
+        ip_feeds: {
+            let mut feeds: Vec<IpFeed> = runtime
+                .feeds
+                .values()
+                .map(|f| f.status())
+                .map(|s| IpFeed { name: s.name, source: s.source, entries: s.entries, skipped: s.skipped, updated: s.updated, error: s.error })
+                .collect();
+            feeds.sort_by(|a, b| a.name.cmp(&b.name));
+            feeds
+        },
     }))
 }
 

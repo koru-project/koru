@@ -941,6 +941,76 @@ the same upstreams need the same secret to agree on the tags.
 
 Tested by `scripts/balance-test.sh`.
 
+### Syslog
+
+`observe/syslog.rs`: `[server.syslog]` sends the event log, and the
+access log if asked, to a collector as well. The message is the event
+log's JSON line, so a SIEM parses one format whichever way it arrives.
+
+- **Format**: RFC 5424 (`<PRI>1 TIME HOST koru PID event - {json}`, MSGID
+  `event` or `access`) over UDP and TCP; the local short form
+  (`<PRI>koru[PID]: {json}`) to a Unix socket such as `/dev/log`, which is
+  what journald and rsyslog read there. Severity: warning for what was
+  refused or failed (`block`, `ban`, `tls-failed`), notice for other
+  events, informational for the access log.
+- **TCP framing**: octet counting (RFC 6587) unless `framing =
+  "newline"`: rsyslog's `imtcp` tells the two apart by itself, syslog-ng's
+  `syslog()` source expects octet counting and its `network()` source
+  newlines.
+- **Never in the way**: `EventSink::write` hands the line to a bounded
+  queue (8192) and returns; one thread sends. A full queue drops the line
+  and counts it; a TCP connection that fails is opened again after 1, 2,
+  4 … 30 seconds, and lines that come meanwhile are dropped rather than
+  queued up. `koru_syslog_sent_total` and `koru_syslog_dropped_total` say
+  how it goes. A reload with the same settings keeps the sender and its
+  connection; other settings start a new one, and the old one's thread
+  ends with the last configuration that used it.
+- **Size**: a datagram is at most 8 KiB (rsyslog's default message
+  size). A larger event is sent without its findings, marked
+  `"truncated": true`; never cut into broken JSON.
+
+Tested by `scripts/syslog-test.sh` with UDP, TCP and Unix-socket
+receivers.
+
+### IP feeds
+
+`access/feeds.rs`: `[[server.ip_feed]]` names a list at a URL or in a
+file; `ip_deny` and rules (`ip`, `not_ip`) take it as `"feed:<name>"`.
+Lists that let clients in or trust them (`ip_allow`, `ip_trust`,
+`trusted_proxies`) do not: a remote list should not decide who is
+trusted, and an allow list from a feed that failed to load would refuse
+everyone.
+
+- **Formats**: one address or block a line, the first word of it, with
+  `#` or `;` comments (Tor's exit list, Spamhaus `drop.txt`, FireHOL), or
+  JSON lines with `cidr` (Spamhaus `drop_v4.json`, ending in a metadata
+  line). Checked against the real lists on 2026-11-25. Blocks broader
+  than /8 (IPv6 /16) are passed over and counted: no list means to refuse
+  an eighth of the internet, and FireHOL's level 1 carries 224.0.0.0/3.
+- **Private addresses never match**: FireHOL counts 10.0.0.0/8 and
+  192.168.0.0/16 as bogons, and used as a deny list it would refuse
+  koru's own network (load balancers, Docker networks, the office).
+- **Lookup**: ranges merged and sorted in IPv6 space (IPv4 mapped), a
+  binary search; the list in force is swapped whole (`ArcSwap`).
+- **State**: a process-wide registry by name keeps a feed's addresses
+  through a reload while its source is the same; `Config::parse` makes no
+  network call, and `koru check` only reads what is on disk. With
+  `ip_feed_dir` each fetched list is written there (beside its place and
+  renamed) and read at the next start, so a restart does not open a gap
+  until the first fetch.
+- **Fetching**: every `refresh_secs` (default an hour, at least ten
+  minutes, as the lists' terms ask), up to 32 MiB (a larger answer is an
+  error, never cut short), following three redirects. An answer with no
+  address in it (an error page) is a failure; a failure keeps the list
+  before it and tries again in five minutes, or in thirty seconds while
+  there is no list yet. A file is read again when it changes.
+- **Seen**: the refusal names the feed ("client address is on the tor
+  feed"); `koru_ip_feed_ranges` and `koru_ip_feed_age_seconds` in the
+  metrics; the admin's Overview lists each feed, its size, age and last
+  error.
+
+Tested by `scripts/feeds-test.sh`.
+
 ### Rate limits by key
 
 `rate_limit` counts by client address unless it has a `key`:
@@ -1382,7 +1452,6 @@ and for differential tests; the engine does not use it.
 - Several koru side by side share nothing but the certificate store:
   rate limits, bans, the challenge's suspects and requests-in-progress
   counts are each process's own.
-- CRS rule conversion is not started.
 - mTLS: certificates are checked per host, never per path (TLS cannot ask
   for one only under `/admin`); koru's authority does not renew
   certificates automatically (issue a new one).
@@ -1426,7 +1495,8 @@ and for differential tests; the engine does not use it.
 
 Done: 1 (proxy skeleton), 2 (extraction and decoding), 3 (SQLi and XSS),
 the detectors of 4, the proxy features of 5 (ACME and the browser
-challenge included), and the admin API and interface. Not done from 4: CRS conversion.
+challenge included), and the admin API and interface. CRS conversion,
+once part of 4, was decided against (below).
 
 ## Robustness
 
@@ -1476,3 +1546,12 @@ and `NOTICE` in `/usr/share/doc/koru/`.
 ## Decided against
 
 - A detector-only mode speaking SafeLine's T1K protocol.
+- Running the OWASP CRS rules (decided 2026-11-25). Coraza, which runs
+  them, does markedly worse than SafeLine's semantic engine on the
+  same tests; koru follows SafeLine's approach (decoding, then
+  detectors that understand SQL, HTML and shells) and keeps CRS for
+  what it is good at here: word lists and regression tests.
+
+Deferred (2026-11-25): a sign-in portal in front of applications
+(users sign in, with a password or OIDC, before reaching a site).
+Until then: `forward_auth` to a service such as Authelia.

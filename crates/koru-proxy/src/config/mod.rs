@@ -162,6 +162,10 @@ pub struct Config {
     pub tcp: Vec<crate::net::stream::PortRoute>,
     pub udp: Vec<crate::net::stream::PortRoute>,
     pub admin: Option<AdminSettings>,
+    /// The IP feeds declared, by name.
+    pub feeds: crate::access::feeds::Feeds,
+    /// Where events (and the access log, if asked) also go.
+    pub syslog: Option<crate::observe::syslog::Settings>,
 }
 
 
@@ -293,6 +297,8 @@ impl Config {
             client_cert_required: every_site_requires && !loaded_cas.is_empty(),
             client_cas: loaded_cas.into_iter().map(|(_, ca)| ca).collect(),
             admin,
+            feeds: server.feeds,
+            syslog: server.syslog,
         })
     }
 }

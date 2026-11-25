@@ -82,6 +82,8 @@ pub struct Runtime {
     pub tcp: Vec<crate::net::stream::PortRoute>,
     pub udp: Vec<crate::net::stream::PortRoute>,
     pub telemetry: Arc<Telemetry>,
+    /// The IP feeds the configuration declares, kept fresh by `feeds::Updater`.
+    pub feeds: crate::access::feeds::Feeds,
     /// Each site's counters, looked up by site name without a lock.
     counters: HashMap<String, Arc<SiteCounters>>,
 }
@@ -89,15 +91,23 @@ pub struct Runtime {
 impl Runtime {
     /// Build the runtime for a configuration; opens the event log.
     pub fn new(config: Config, telemetry: Arc<Telemetry>) -> Result<Self, String> {
+        // Kept across reloads while its settings stay the same.
+        let syslog = crate::observe::syslog::sender(config.syslog.as_ref());
         let events = match &config.event_log {
             Some(path) => EventSink::open(path)?,
             None => EventSink::to_log(),
-        };
-        let access = config.access_log.as_deref().map(EventSink::open).transpose()?;
+        }
+        .with_syslog(syslog.clone(), crate::observe::syslog::Kind::Events);
+        let access = match &config.access_log {
+            Some(path) => Some(EventSink::open(path)?),
+            None => Some(EventSink::nowhere()),
+        }
+        .map(|s| s.with_syslog(syslog, crate::observe::syslog::Kind::Access))
+        .filter(EventSink::is_open);
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
         let on_demand_sites = config.sites.iter().any(|s| s.on_demand_tls);
         let https = config.listen_https.iter().filter_map(|l| l.parse().ok()).collect();
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, https, engine: Engine::new(), events, health_path: config.health_path, metrics_path: config.metrics_path, metrics_allow: config.metrics_allow, challenge_key: config.challenge_key, handshake_timeout: config.handshake_timeout, header_timeout: config.header_timeout, access, geoip: config.geoip, streams: config.streams, tcp: config.tcp, udp: config.udp, telemetry, counters })
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, https, engine: Engine::new(), events, health_path: config.health_path, metrics_path: config.metrics_path, metrics_allow: config.metrics_allow, challenge_key: config.challenge_key, handshake_timeout: config.handshake_timeout, header_timeout: config.header_timeout, access, geoip: config.geoip, streams: config.streams, tcp: config.tcp, udp: config.udp, telemetry, counters, feeds: config.feeds })
     }
 
     /// The country of an address, when a GeoIP database is configured.

@@ -51,7 +51,7 @@ impl KoruProxy {
             }
             upstreams.sort();
             upstreams.dedup();
-            let body = rt.telemetry.prometheus(&upstreams) + &crate::net::listeners::GATE.prometheus() + &crate::access::ban::prometheus();
+            let body = rt.telemetry.prometheus(&upstreams) + &crate::net::listeners::GATE.prometheus() + &crate::access::ban::prometheus() + &crate::access::feeds::prometheus(&rt.feeds) + &crate::observe::syslog::prometheus();
             let mut resp = ResponseHeader::build(200, Some(3))?;
             resp.insert_header(http::header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")?;
             resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;
@@ -78,8 +78,10 @@ impl KoruProxy {
         if let Some(ip) = client
             && !trusted
         {
-            if site.ip_deny.contains(ip) {
-                return refuse(session, &rt, &site, client, 403, "client address is denied", None).await;
+            match site.ip_deny.matched(ip) {
+                Some(Some(feed)) => return refuse(session, &rt, &site, client, 403, &format!("client address is on the {feed} feed"), None).await,
+                Some(None) => return refuse(session, &rt, &site, client, 403, "client address is denied", None).await,
+                None => {}
             }
             if !site.ip_allow.is_empty() && !site.ip_allow.contains(ip) {
                 return refuse(session, &rt, &site, client, 403, "client address is not on the allow list", None).await;

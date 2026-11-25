@@ -368,6 +368,10 @@ export interface Route {
   path: string
   /** In place of path: a regular expression the path must match. */
   path_regex?: string
+  /** Only these methods; any when absent. */
+  methods?: string[]
+  /** Only requests that meet every one: header, query, cookie or host. */
+  when?: Condition[]
   compress?: boolean
   /** Serve file.br, file.zst or file.gz when it is there. */
   precompressed?: boolean

@@ -74,6 +74,12 @@ pub(super) fn tls_client(session: &Session) -> Option<&crate::access::mtls::TlsC
     session.digest()?.ssl_digest.as_ref()?.extension.get::<crate::access::mtls::TlsClient>()
 }
 
+/// The route a request takes on `site`: by its path, and its method,
+/// headers, query and cookies where routes ask.
+pub(super) fn route(site: &Site, session: &Session) -> Option<usize> {
+    site.route_of(session.req_header(), request_host(session).unwrap_or_default())
+}
+
 /// The JA4 fingerprint of this connection's TLS hello; none over plain HTTP.
 pub(super) fn ja4(session: &Session) -> Option<&str> {
     tls_client(session)?.ja4.as_deref()

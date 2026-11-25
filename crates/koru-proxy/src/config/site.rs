@@ -308,13 +308,29 @@ pub struct Site {
 }
 
 impl Site {
-    /// The first route for a request path, as its index.
+    /// The first route for a request path, as its index, looking at the
+    /// path alone (for what is logged of a path; requests are routed by
+    /// [`Self::route_of`]).
     pub fn route_for(&self, raw_path: &[u8]) -> Option<usize> {
         if self.routes.is_empty() {
             return None;
         }
         let path = canonical_path(raw_path);
-        self.routes.iter().position(|r| r.path.matches(&path))
+        self.routes.iter().position(|r| r.path.matches(&path) && r.methods.is_empty() && r.when.is_empty())
+    }
+
+    /// The first route for a request: its path, and its method, headers,
+    /// query and cookies where the route says.
+    pub fn route_of(&self, req: &pingora::http::RequestHeader, host: &str) -> Option<usize> {
+        if self.routes.is_empty() {
+            return None;
+        }
+        let raw = req.raw_path();
+        let raw_path = raw.split(|&b| b == b'?').next().unwrap_or(raw);
+        let path = canonical_path(raw_path);
+        let method = req.method.as_str();
+        let view = crate::access::rules::View { method, target: raw, host, headers: &req.headers, body: &[], client: None, country: None, ja4: None };
+        self.routes.iter().position(|r| r.path.matches(&path) && (r.methods.is_empty() || r.methods.iter().any(|m| m == method)) && r.when.iter().all(|w| w.holds(&view, &path)))
     }
 
     /// The upstreams of route `route`, or the site's own.

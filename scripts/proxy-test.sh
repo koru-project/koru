@@ -160,6 +160,26 @@ redirect = "https://app.test{uri}"
 redirect_status = 308
 
 [[site]]
+hosts = ["match.test"]
+upstreams = ["http://127.0.0.1:19201"]
+mode = "block"
+
+[[site.route]]
+path = "/v/*"
+upstreams = ["http://127.0.0.1:19202"]
+[[site.route.when]]
+field = "header:x-api-version"
+equals = "2"
+
+[[site.route]]
+methods = ["POST", "PUT"]
+upstreams = ["http://127.0.0.1:19202"]
+
+[[site.route]]
+upstreams = ["http://127.0.0.1:19202"]
+when = [{ field = "cookie:canary", equals = "yes" }, { field = "query:stable", exists = false }]
+
+[[site]]
 hosts = ["pool.test"]
 upstreams = ["http://127.0.0.1:19209", "http://127.0.0.1:19201"]   # the first is not running
 
@@ -229,6 +249,14 @@ check  "route: a regular expression"       "name=api path=/media/42/thumb.png" "
 check  "route: … that does not match"      "name=web" "$(get app.test "$url/media/42/original.png")"
 check  "route: … anchored"                 "name=web" "$(get app.test "$url/x/media/42/thumb.png")"
 expect "route: encoded prefix cannot be stripped" 400 -H 'Host: app.test' "$url/%61pi/users"
+check  "by header: the route's upstream"   "name=api path=/v/x" "$(get match.test -H 'X-Api-Version: 2' "$url/v/x")"
+check  "… another value: the site's"       "name=web path=/v/x" "$(get match.test -H 'X-Api-Version: 1' "$url/v/x")"
+check  "… none: the site's"                "name=web path=/v/x" "$(get match.test "$url/v/x")"
+check  "by method: POST"                   "name=api" "$(get match.test -d a=1 "$url/form")"
+check  "… GET: the site's"                 "name=web" "$(get match.test "$url/form")"
+check  "by cookie, any path"               "name=api path=/anything" "$(get match.test -H 'Cookie: canary=yes' "$url/anything")"
+check  "… unless the query says stable"    "name=web" "$(get match.test -H 'Cookie: canary=yes' "$url/anything?stable")"
+expect "… and inspected all the same"      403 -H 'Host: match.test' -H 'Cookie: canary=yes' "$url/x?id=1%27%20or%20%271%27=%271"
 expect "route: the WAF still inspects"     403 -H 'Host: app.test' "$url/api/users?id=1%27%20or%20%271%27=%271"
 
 # Inspection per route: the site blocks, one route is off, one only detects.

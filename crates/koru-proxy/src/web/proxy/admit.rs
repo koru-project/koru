@@ -157,7 +157,7 @@ impl KoruProxy {
         if !site.allowed_methods.iter().any(|m| m == method) {
             return refuse(session, &rt, &site, client, 405, "method not allowed", None).await;
         }
-        if let Some(max) = site.max_body_size(site.route_for(path_and_query(session.req_header()).0))
+        if let Some(max) = site.max_body_size(route(&site, session))
             && declared_length(session).is_some_and(|n| n as u64 > max)
         {
             return refuse(session, &rt, &site, client, 413, "request body too large", None).await;
@@ -165,7 +165,7 @@ impl KoruProxy {
         // Every limit must let the request through: by address, and by an
         // API key, say. What the key is never goes into the event.
         if !trusted {
-            let limits = site.rate_limits(site.route_for(path_and_query(session.req_header()).0));
+            let limits = site.rate_limits(route(&site, session));
             let refused = limits.iter().find_map(|limit| {
                 let key = limit_key(limit, session.req_header(), client)?;
                 limit.check_key(key).err().map(|wait| (limit, key, wait))
@@ -194,7 +194,7 @@ impl KoruProxy {
         let (redirect, rewritten) = {
             let header = session.req_header();
             let (path, query) = path_and_query(header);
-            ctx.route = site.route_for(path);
+            ctx.route = route(&site, session);
             let route = ctx.route.map(|i| &site.routes[i]);
             let host = crate::config::normalize_host(request_host(session).unwrap_or_default());
             let host = if host.contains(':') { format!("[{host}]") } else { host };

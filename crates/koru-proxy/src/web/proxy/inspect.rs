@@ -9,7 +9,7 @@ pub(super) fn mode_of(site: &Site, session: &Session) -> Mode {
     if site.routes.is_empty() {
         return site.mode;
     }
-    site.mode(site.route_for(path_and_query(session.req_header()).0))
+    site.mode(route(site, session))
 }
 
 pub(super) fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, body: &[u8]) -> Decision {

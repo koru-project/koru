@@ -1058,6 +1058,17 @@ match every client while its feed is empty.
 
 Tested by `scripts/feeds-test.sh`.
 
+### Routes by method, header, query and cookie
+
+A route is chosen by its path, and also by `methods` and `when`
+conditions where it has them: the same conditions rules use
+(`access::rules::When`), on a header, query parameter, cookie, host or
+the path; not on the body (not read yet when a route is chosen) nor on
+the JA4 fingerprint (the connection's, not the request's). A route with
+conditions and no path takes every path. `Site::route_of` decides for a
+request; `route_for`, by path alone, is left for what is logged of a
+path and passes over routes with conditions.
+
 ### Rate limits by key
 
 `rate_limit` counts by client address unless it has a `key`:

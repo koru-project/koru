@@ -509,6 +509,24 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # strip_prefix = "/api"                    # /api/users is forwarded as /users
 # health_check = { path = "/ping" }        # its own; or false for none (default: as the site's)
 #
+# Routes chosen by more than the path: `methods`, and conditions on a
+# header, query parameter, cookie or host (as in rules, below). All must
+# hold. Without a path, a route takes every path.
+# [[site.route]]
+# path = "/api/*"
+# upstreams = ["http://127.0.0.1:4002"]    # API version 2
+# [[site.route.when]]
+# field = "header:x-api-version"
+# equals = "2"
+#
+# [[site.route]]
+# methods = ["POST", "PUT", "DELETE"]      # writes go to the primary
+# upstreams = ["http://10.0.0.21:3000"]
+#
+# [[site.route]]
+# upstreams = ["http://10.0.0.30:3000"]    # a canary, for browsers with the cookie
+# when = [{ field = "cookie:canary", equals = "yes" }]
+#
 # [[site.route]]
 # path = "/webhook/*"
 # mode = "off"                             # inspection for this path only: off | detect | block (default: the site's)

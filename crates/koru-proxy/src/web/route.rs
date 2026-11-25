@@ -24,6 +24,13 @@ pub struct RawRoute {
     pub path: String,
     /// Instead of `path`: a regular expression the path must match.
     pub path_regex: Option<String>,
+    /// Only requests with one of these methods; any when empty.
+    #[serde(default)]
+    pub methods: Vec<String>,
+    /// Only requests that meet every one of these: a header, query
+    /// parameter, cookie or host.
+    #[serde(default)]
+    pub when: Vec<crate::access::rules::RawWhen>,
     #[serde(default)]
     pub upstreams: Vec<crate::upstreams::pool::RawUpstream>,
     /// How this route's own upstreams are checked, when not as the site's.
@@ -514,6 +521,10 @@ pub fn canonical_path(raw: &[u8]) -> Vec<u8> {
 #[derive(Debug)]
 pub struct Route {
     pub path: RoutePath,
+    /// Methods it takes; any when empty.
+    pub methods: Vec<String>,
+    /// Conditions on the request beyond its path, all of which must hold.
+    pub when: Vec<crate::access::rules::When>,
     /// Its own upstreams; the site's when absent.
     pub pool: Option<Pool>,
     /// A directory to serve instead of forwarding.
@@ -555,9 +566,16 @@ impl Route {
             (false, None) => (RoutePath::parse(&raw.path)?, raw.path.clone()),
             (true, Some(re)) => (RoutePath::parse_regex(re)?, format!("~{re}")),
             (false, Some(_)) => return Err(format!("route {}: give `path` or `path_regex`, not both", raw.path)),
-            (true, None) => return Err("a route needs a `path` (or a `path_regex`)".into()),
+            // Chosen by method or a header alone: every path.
+            (true, None) if !raw.methods.is_empty() || !raw.when.is_empty() => (RoutePath::parse("/*")?, "/*".to_string()),
+            (true, None) => return Err("a route needs a `path` (or a `path_regex`, `methods` or `when`)".into()),
         };
         let at = |e: String| format!("route {label}: {e}");
+        let methods: Vec<String> = raw.methods.iter().map(|m| m.trim().to_ascii_uppercase()).collect();
+        if methods.iter().any(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic())) {
+            return Err(at("methods must be method names such as GET or POST".into()));
+        }
+        let when = raw.when.iter().cloned().map(crate::access::rules::When::for_route).collect::<Result<Vec<_>, _>>().map_err(at)?;
         let redirect = raw.redirect.as_deref().map(|r| Redirect::parse(r, raw.redirect_status)).transpose().map_err(at)?;
         if redirect.is_none() && raw.redirect_status.is_some() {
             return Err(at("redirect_status needs redirect".into()));
@@ -623,6 +641,8 @@ impl Route {
             rate_limits: raw.rate_limit.as_ref().map(crate::config::RawRateLimits::build).transpose().map_err(at)?.unwrap_or_default().into_iter().map(Arc::new).collect(),
             rewrite,
             redirect,
+            methods,
+            when,
             request_headers: HeaderOps::parse(&raw.request_headers).map_err(|e| at(format!("request_headers: {e}")))?,
             response_headers: HeaderOps::parse_response(&raw.response_headers).map_err(|e| at(format!("response_headers: {e}")))?,
         })

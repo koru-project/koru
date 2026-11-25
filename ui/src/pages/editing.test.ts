@@ -328,3 +328,15 @@ describe('the challenge’s fingerprints', () => {
     expect(tidyChallenge({ mode: 'suspicious', suspect_ja4: ['', ' '] })).toBe('suspicious')
   })
 })
+
+describe('a route chosen by more than its path', () => {
+  it('keeps its methods and conditions, and needs no path for them', () => {
+    expect(tidyRoute({ path: '/api/*', methods: [' POST ', ''], when: [{ field: 'header:x-api-version', equals: '2' }], upstreams: ['http://v2:1'] })).toEqual({
+      path: '/api/*',
+      methods: ['POST'],
+      when: [{ field: 'header:x-api-version', equals: '2' }],
+      upstreams: ['http://v2:1'],
+    })
+    expect(tidyRoute({ path: '', when: [{ field: 'cookie:canary', equals: 'yes' }], upstreams: ['http://c:1'] })).toEqual({ when: [{ field: 'cookie:canary', equals: 'yes' }], upstreams: ['http://c:1'] })
+  })
+})

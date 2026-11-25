@@ -467,3 +467,69 @@ fn rejects_bad_configs() {
     let two = format!("{}[[site]]\nhosts=[\"A\"]\nupstreams=[\"http://b\"]\n", site("hosts=[\"a\"]\nupstreams=[\"http://a\"]\n"));
     assert!(err(&two).contains("more than one site"));
 }
+
+#[test]
+fn routes_by_method_header_query_and_cookie() {
+    let c = Config::parse(
+        r#"
+[server]
+listen_http = ["127.0.0.1:1"]
+
+[[site]]
+hosts = ["a"]
+upstreams = ["http://web:1"]
+
+[[site.route]]
+path = "/api/*"
+upstreams = ["http://api-v2:1"]
+[[site.route.when]]
+field = "header:x-api-version"
+equals = "2"
+
+[[site.route]]
+path = "/api/*"
+methods = ["post", "PUT"]
+upstreams = ["http://writer:1"]
+
+[[site.route]]
+path = "/api/*"
+upstreams = ["http://api:1"]
+
+[[site.route]]
+upstreams = ["http://canary:1"]
+[[site.route.when]]
+field = "cookie:canary"
+equals = "yes"
+
+[[site.route]]
+path = "/search"
+upstreams = ["http://beta:1"]
+when = [{ field = "query:beta", exists = true }]
+"#,
+    )
+    .unwrap();
+    let a = c.sites.lookup("a").unwrap();
+    let req = |method: &str, target: &str, headers: &[(&str, &str)]| {
+        let mut r = pingora::http::RequestHeader::build(method, target.as_bytes(), None).unwrap();
+        for (n, v) in headers {
+            r.insert_header(n.to_string(), *v).unwrap();
+        }
+        a.route_of(&r, "a")
+    };
+    assert_eq!(req("GET", "/api/x", &[("X-Api-Version", "2")]), Some(0));
+    assert_eq!(req("POST", "/api/x", &[("X-Api-Version", "2")]), Some(0), "the first that matches");
+    assert_eq!(req("POST", "/api/x", &[]), Some(1));
+    assert_eq!(req("GET", "/api/x", &[("X-Api-Version", "1")]), Some(2));
+    assert_eq!(req("GET", "/other", &[("Cookie", "a=1; canary=yes")]), Some(3), "a route without a path: every path");
+    assert_eq!(req("GET", "/other", &[]), None);
+    assert_eq!(req("GET", "/search?q=x&beta", &[]), Some(4));
+    assert_eq!(req("GET", "/search?q=x", &[]), None);
+    assert_eq!(req("GET", "/x/../api/x", &[]), Some(2), "the path as it resolves");
+    assert_eq!(a.route_for(b"/api/x"), Some(2), "by path alone: only routes without conditions");
+
+    let head = "[server]\nlisten_http=[\"127.0.0.1:1\"]\n[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\n[[site.route]]\n";
+    assert!(err(&format!("{head}upstreams=[\"http://b\"]\n")).contains("needs a `path`"));
+    assert!(err(&format!("{head}methods=[\"GE T\"]\n")).contains("method names"));
+    assert!(err(&format!("{head}when=[{{ field = \"body\", contains = \"x\" }}]\n")).contains("a route's condition"));
+    assert!(err(&format!("{head}when=[{{ field = \"ja4\", equals = \"x\" }}]\n")).contains("a route's condition"));
+}

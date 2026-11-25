@@ -110,7 +110,7 @@ const TABLE_KEYS: &[&str] = &["rate_limit", "health_check", "request_headers", "
 /// Lists of tables that are left out when empty.
 const LIST_KEYS: &[&str] = &["exclude", "rule", "route"];
 
-const ROUTE_ORDER: &[&str] = &["path", "path_regex", "upstreams", "balance", "retry", "health_check", "root", "index", "fallback", "browse", "strip_prefix", "rewrite", "redirect", "redirect_status", "request_headers", "response_headers", "basic_auth", "forward_auth", "upstream_tls_verify", "mode", "inspect_body", "compress", "connect_timeout_secs", "read_timeout_secs", "write_timeout_secs", "max_body_size", "log_query", "log_path", "rate_limit"];
+const ROUTE_ORDER: &[&str] = &["path", "path_regex", "methods", "upstreams", "balance", "retry", "health_check", "root", "index", "fallback", "browse", "strip_prefix", "rewrite", "redirect", "redirect_status", "request_headers", "response_headers", "basic_auth", "forward_auth", "upstream_tls_verify", "mode", "inspect_body", "compress", "connect_timeout_secs", "read_timeout_secs", "write_timeout_secs", "max_body_size", "log_query", "log_path", "rate_limit"];
 const FORWARD_ORDER: &[&str] = &["url", "copy_headers", "timeout_secs", "tls_verify"];
 const AUTH_ORDER: &[&str] = &["realm", "users"];
 const HEALTH_ORDER: &[&str] = &["path", "interval_secs", "timeout_secs", "unhealthy_after", "healthy_after"];
@@ -472,6 +472,22 @@ upstreams = ["http://127.0.0.1:4000"]
         let out = remove_site(&out, 0).unwrap();
         assert_eq!(validate(&out).unwrap().site_names, ["b.example", "c.example"]);
         assert!(out.contains("# where we listen"));
+    }
+
+    #[test]
+    fn routes_with_conditions() {
+        let json = to_json(FILE).unwrap();
+        let mut site = json["site"][1].clone();
+        site["route"] = json!([
+            {"when": [{"field": "header:x-api-version", "equals": "2"}], "path": "/api/*", "upstreams": ["http://127.0.0.1:4002"], "methods": ["GET"]},
+            {"when": [{"field": "cookie:canary", "equals": "yes"}], "upstreams": ["http://127.0.0.1:4003"]}
+        ]);
+        let out = replace_site(FILE, 1, &site).unwrap();
+        assert!(out.contains("[[site.route]]\npath = \"/api/*\"\nmethods = [\"GET\"]\nupstreams = [\"http://127.0.0.1:4002\"]"), "{out}");
+        assert!(out.contains("[[site.route.when]]\nfield = \"header:x-api-version\"\nequals = \"2\""), "{out}");
+        let c = validate(&out).unwrap();
+        let s = c.sites.lookup(&c.site_names[1]).unwrap();
+        assert_eq!((s.routes.len(), s.routes[0].when.len(), s.routes[1].when.len()), (2, 1, 1));
     }
 
     #[test]

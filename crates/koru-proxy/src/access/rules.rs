@@ -44,9 +44,9 @@ pub struct RawRule {
     when: Vec<RawWhen>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawWhen {
+pub struct RawWhen {
     field: String,
     contains: Option<String>,
     equals: Option<String>,
@@ -110,11 +110,49 @@ enum Test {
     Exists(bool),
 }
 
+/// One condition on a request: a field, a test, and whether it is turned
+/// round. Rules and routes both take them.
 #[derive(Debug)]
-struct When {
+pub struct When {
     field: Field,
     test: Test,
     negate: bool,
+}
+
+impl When {
+    pub fn parse(w: RawWhen) -> Result<Self, String> {
+        let field = Field::parse(&w.field)?;
+        let text = |s: String| s.to_ascii_lowercase().into_bytes();
+        let mut tests: Vec<Test> = Vec::new();
+        tests.extend(w.contains.map(|s| Test::Contains(text(s))));
+        tests.extend(w.equals.map(|s| Test::Equals(text(s))));
+        tests.extend(w.prefix.map(|s| Test::Prefix(text(s))));
+        tests.extend(w.suffix.map(|s| Test::Suffix(text(s))));
+        if let Some(re) = w.regex {
+            tests.push(Test::Regex(Regex::new(&re).map_err(|e| format!("regex {re:?}: {e}"))?));
+        }
+        tests.extend(w.exists.map(Test::Exists));
+        if tests.len() != 1 {
+            return Err(format!("condition on {:?} needs exactly one of contains, equals, prefix, suffix, regex, exists", w.field));
+        }
+        Ok(When { field, test: tests.remove(0), negate: w.not })
+    }
+
+    /// For a route: the fields known when a route is chosen. The body is
+    /// not there yet, and the connection's details are the client's, not
+    /// the request's.
+    pub fn for_route(w: RawWhen) -> Result<Self, String> {
+        let when = Self::parse(w)?;
+        if matches!(when.field, Field::Body | Field::Ja4) {
+            return Err("a route's condition is on path, query, query:<name>, header:<name>, cookie:<name> or host".into());
+        }
+        Ok(when)
+    }
+
+    /// Whether the request meets it; `path` is what the `path` field sees.
+    pub fn holds(&self, view: &View<'_>, path: &[u8]) -> bool {
+        self.test.matches(&self.values(view, path)) != self.negate
+    }
 }
 
 /// A validated rule.
@@ -299,24 +337,7 @@ impl Rule {
         let not_ip = IpSet::parse_with(&raw.not_ip, feeds).map_err(|e| err(format!("not_ip: {e}")))?;
         let country = crate::access::geo::parse_countries(&raw.country).map_err(|e| err(format!("country: {e}")))?;
         let not_country = crate::access::geo::parse_countries(&raw.not_country).map_err(|e| err(format!("not_country: {e}")))?;
-        let mut when = Vec::new();
-        for w in raw.when {
-            let field = Field::parse(&w.field).map_err(err)?;
-            let text = |s: String| s.to_ascii_lowercase().into_bytes();
-            let mut tests: Vec<Test> = Vec::new();
-            tests.extend(w.contains.map(|s| Test::Contains(text(s))));
-            tests.extend(w.equals.map(|s| Test::Equals(text(s))));
-            tests.extend(w.prefix.map(|s| Test::Prefix(text(s))));
-            tests.extend(w.suffix.map(|s| Test::Suffix(text(s))));
-            if let Some(re) = w.regex {
-                tests.push(Test::Regex(Regex::new(&re).map_err(|e| err(format!("regex {re:?}: {e}")))?));
-            }
-            tests.extend(w.exists.map(Test::Exists));
-            if tests.len() != 1 {
-                return Err(err(format!("condition on {:?} needs exactly one of contains, equals, prefix, suffix, regex, exists", w.field)));
-            }
-            when.push(When { field, test: tests.remove(0), negate: w.not });
-        }
+        let when = raw.when.into_iter().map(When::parse).collect::<Result<Vec<_>, _>>().map_err(err)?;
         if path.is_none() && methods.is_empty() && ip.is_empty() && not_ip.is_empty() && country.is_empty() && not_country.is_empty() && when.is_empty() {
             return Err(err("has no conditions and would match every request".into()));
         }
@@ -364,7 +385,7 @@ impl Rule {
             return false;
         }
         let path_for_fields: &[u8] = if self.action == Action::Allow { raw_path } else { &normal };
-        self.when.iter().all(|w| w.test.matches(&w.values(view, path_for_fields)) != w.negate)
+        self.when.iter().all(|w| w.holds(view, path_for_fields))
     }
 }
 

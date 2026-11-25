@@ -48,7 +48,7 @@ pub(super) async fn challenge(session: &mut Session, rt: &Runtime, site: &Site, 
             Err(why) => refuse(session, rt, site, client, 403, &format!("browser check failed: {why}"), None).await,
         };
     }
-    let mode = site.challenge_mode(site.route_for(&path));
+    let mode = site.challenge_mode(route(site, session));
     if mode == ch::Mode::Off || trusted {
         return Ok(false);
     }

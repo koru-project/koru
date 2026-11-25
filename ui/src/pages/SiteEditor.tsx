@@ -42,6 +42,61 @@ function testOf(c: Condition): Test {
   return TESTS.find((k) => c[k] !== undefined) ?? 'contains'
 }
 
+/** Conditions on a request (a rule's, or a route's): field, test, value. */
+function Conditions({ id, value, onChange, empty }: { id: string; value: Condition[]; onChange: (c: Condition[]) => void; empty?: string }) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {value.length === 0 && <p className="small muted">{empty ?? t('site.noConditions')}</p>}
+      {value.map((c, k) => {
+        const test = testOf(c)
+        const cid = `${id}-c${k}`
+        const updC = (next: Condition) => onChange(value.map((x, j) => (j === k ? next : x)))
+        return (
+          <div className="row" key={k} style={{ marginBottom: 8, alignItems: 'end' }}>
+            <Field label={t('site.condField')} htmlFor={`${cid}-f`} hint={k === 0 ? t('site.fieldHint') : undefined}>
+              <input id={`${cid}-f`} type="text" className="mono" value={c.field} onChange={(e) => updC({ ...c, field: e.target.value })} placeholder="header:user-agent" />
+            </Field>
+            <Field label={t('site.condTest')} htmlFor={`${cid}-t`}>
+              <select
+                id={`${cid}-t`}
+                value={test}
+                onChange={(e) => {
+                  const nt = e.target.value as Test
+                  const value = test === 'exists' ? '' : (c[test] as string | undefined) ?? ''
+                  updC({ field: c.field, not: c.not, [nt]: nt === 'exists' ? true : value })
+                }}
+              >
+                {TESTS.map((x) => (
+                  <option key={x} value={x}>
+                    {t(`site.test_${x}`)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {test !== 'exists' && (
+              <Field label={t('site.condValue')} htmlFor={`${cid}-v`}>
+                <input id={`${cid}-v`} type="text" className="mono" value={(c[test] as string) ?? ''} onChange={(e) => updC({ ...c, [test]: e.target.value })} />
+              </Field>
+            )}
+            <label className="check">
+              <input type="checkbox" checked={c.not ?? false} onChange={(e) => updC({ ...c, not: e.target.checked || undefined })} />
+              {t('site.condNot')}
+            </label>
+            <button type="button" className="btn ghost icon-btn" aria-label={t('common.remove')} onClick={() => onChange(value.filter((_, j) => j !== k))}>
+              <Trash2 size={16} aria-hidden />
+            </button>
+          </div>
+        )
+      })}
+      <button type="button" className="btn small" onClick={() => onChange([...value, { field: 'path', contains: '' }])}>
+        <Plus size={14} aria-hidden />
+        {t('site.addCondition')}
+      </button>
+    </>
+  )
+}
+
 const REDIRECT_STATUSES = [301, 302, 303, 307, 308]
 
 type Tab = 'general' | 'inspection' | 'access' | 'https' | 'forwarding' | 'routes'
@@ -412,52 +467,7 @@ export default function SiteEditor() {
                     )}
                   </div>
                   <h3 style={{ margin: '14px 0 6px' }}>{t('site.conditions')}</h3>
-                  {conds.length === 0 && <p className="small muted">{t('site.noConditions')}</p>}
-                  {conds.map((c, k) => {
-                    const test = testOf(c)
-                    const cid = `${rid}-c${k}`
-                    const updC = (next: Condition) => setConds(conds.map((x, j) => (j === k ? next : x)))
-                    return (
-                      <div className="row" key={k} style={{ marginBottom: 8, alignItems: 'end' }}>
-                        <Field label={t('site.condField')} htmlFor={`${cid}-f`} hint={k === 0 ? t('site.fieldHint') : undefined}>
-                          <input id={`${cid}-f`} type="text" className="mono" value={c.field} onChange={(e) => updC({ ...c, field: e.target.value })} placeholder="header:user-agent" />
-                        </Field>
-                        <Field label={t('site.condTest')} htmlFor={`${cid}-t`}>
-                          <select
-                            id={`${cid}-t`}
-                            value={test}
-                            onChange={(e) => {
-                              const nt = e.target.value as Test
-                              const value = test === 'exists' ? '' : (c[test] as string | undefined) ?? ''
-                              updC({ field: c.field, not: c.not, [nt]: nt === 'exists' ? true : value })
-                            }}
-                          >
-                            {TESTS.map((x) => (
-                              <option key={x} value={x}>
-                                {t(`site.test_${x}`)}
-                              </option>
-                            ))}
-                          </select>
-                        </Field>
-                        {test !== 'exists' && (
-                          <Field label={t('site.condValue')} htmlFor={`${cid}-v`}>
-                            <input id={`${cid}-v`} type="text" className="mono" value={(c[test] as string) ?? ''} onChange={(e) => updC({ ...c, [test]: e.target.value })} />
-                          </Field>
-                        )}
-                        <label className="check">
-                          <input type="checkbox" checked={c.not ?? false} onChange={(e) => updC({ ...c, not: e.target.checked || undefined })} />
-                          {t('site.condNot')}
-                        </label>
-                        <button type="button" className="btn ghost icon-btn" aria-label={t('common.remove')} onClick={() => setConds(conds.filter((_, j) => j !== k))}>
-                          <Trash2 size={16} aria-hidden />
-                        </button>
-                      </div>
-                    )
-                  })}
-                  <button type="button" className="btn small" onClick={() => setConds([...conds, { field: 'path', contains: '' }])}>
-                    <Plus size={14} aria-hidden />
-                    {t('site.addCondition')}
-                  </button>
+                  <Conditions id={rid} value={conds} onChange={setConds} />
                 </div>
               )
             })}
@@ -871,6 +881,17 @@ export default function SiteEditor() {
                         onChange={(e) => upd(e.target.value === '' ? { path_regex: undefined } : { path_regex: e.target.value, path: '' })}
                       />
                     </Field>
+                    <Field label={t('site.routeMethods')} htmlFor={`${rid}-me`} hint={t('site.routeMethodsHint')}>
+                      <input
+                        id={`${rid}-me`}
+                        type="text"
+                        className="mono"
+                        spellCheck={false}
+                        placeholder="POST PUT"
+                        value={(r.methods ?? []).join(' ')}
+                        onChange={(e) => upd({ methods: e.target.value.split(/[\s,]+/).filter(Boolean).map((m) => m.toUpperCase()) })}
+                      />
+                    </Field>
                     <Field label={t('site.routeMode')} htmlFor={`${rid}-mo`} hint={t('site.routeModeHint')}>
                       <select id={`${rid}-mo`} value={r.mode ?? ''} onChange={(e) => upd({ mode: (e.target.value || undefined) as Route['mode'] })}>
                         <option value="">{t('site.routeModeSite', { mode: t(`mode.${draft.mode ?? 'detect'}`) })}</option>
@@ -981,6 +1002,8 @@ export default function SiteEditor() {
                       {typeof r.forward_auth === 'object' ? t('site.gateOwn') : t('site.gateSkip')}
                     </label>
                   )}
+                  <h3 style={{ margin: '14px 0 6px' }}>{t('site.routeConditions')}</h3>
+                  <Conditions id={rid} value={r.when ?? []} onChange={(c) => upd({ when: c })} empty={t('site.routeNoConditions')} />
                 </div>
               )
             })}

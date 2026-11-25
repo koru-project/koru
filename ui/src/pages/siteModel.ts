@@ -99,6 +99,11 @@ export function tidyRoute(r: Route): Route {
   // One or the other: a path, or a regular expression in its place.
   const regex = r.path_regex?.trim()
   const route = (regex ? { path_regex: regex } : { path: (r.path ?? '').trim() }) as Route
+  // A route chosen by method or condition alone needs no path.
+  const methods = clean(r.methods)
+  if (methods.length) route.methods = methods
+  if (r.when?.length) route.when = r.when
+  if (!regex && !route.path && (methods.length || r.when?.length)) delete (route as Partial<Route>).path
   const upstreams = upstreamEntries(r.upstreams)
   if (upstreams.length) {
     route.upstreams = upstreams

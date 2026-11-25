@@ -53,8 +53,9 @@ or only logs them while you find out what your traffic looks like.
   or TURN relay needs, and a command or notification after each renewal.
 - On-demand TLS: certificates fetched for your users' own domains on their
   first visit, when your backend says the name is theirs.
-- Routes by path with their own upstreams, prefix stripping, rewrites,
-  redirects and header changes.
+- Routes by path, method, header, query parameter or cookie (API
+  versions, canaries), with their own upstreams, prefix stripping,
+  rewrites, redirects and header changes.
 - Several upstreams per site: shared in turn, by fewest requests in
   progress, at random, first-with-spares, by client address or by cookie
   (sticky sessions), with weights; failover when one refuses connections,

@@ -236,7 +236,7 @@ impl ProxyHttp for KoruProxy {
     fn early_request_body_buffer_limit(&self, session: &Session, _ctx: &Self::CTX) -> Option<usize> {
         let rt = self.runtime.load();
         let site = rt.sites.lookup(request_host(session)?)?;
-        let route = site.route_for(path_and_query(session.req_header()).0);
+        let route = route(&site, session);
         // Nothing is held back where bodies are not inspected: uploads and
         // the like go straight through, at any size.
         if site.mode(route) == Mode::Off || !site.inspect_body(route) || is_grpc(session) || client_ip(session, &rt.trusted_proxies).is_some_and(|ip| site.ip_trust.contains(ip)) {
@@ -265,7 +265,7 @@ impl ProxyHttp for KoruProxy {
         // The request's head has arrived: whoever was timing it can stop.
         crate::net::stream::head_arrived(session.client_addr().and_then(|a| a.as_inet()).copied());
         let rt = self.runtime.load();
-        let wanted = request_host(session).and_then(|h| rt.sites.lookup(h)).is_some_and(|s| s.compress(s.route_for(path_and_query(session.req_header()).0)));
+        let wanted = request_host(session).and_then(|h| rt.sites.lookup(h)).is_some_and(|s| s.compress(route(s, session)));
         if !wanted {
             return Ok(());
         }

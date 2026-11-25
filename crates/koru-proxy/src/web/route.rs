@@ -64,7 +64,7 @@ pub struct RawRoute {
     pub max_body_size: Option<RawSize>,
     pub log_query: Option<bool>,
     pub log_path: Option<LogPath>,
-    pub rate_limit: Option<crate::config::RawRateLimit>,
+    pub rate_limit: Option<crate::config::RawRateLimits>,
     #[serde(default)]
     pub request_headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -539,8 +539,8 @@ pub struct Route {
     pub max_body_size: Option<Option<u64>>,
     pub log_query: Option<bool>,
     pub log_path: Option<LogPath>,
-    /// Its own request limit per client address, instead of the site's.
-    pub rate_limit: Option<Arc<crate::access::policy::RateLimit>>,
+    /// Its own request limits, instead of the site's; none: the site's.
+    pub rate_limits: Vec<Arc<crate::access::policy::RateLimit>>,
     /// Its own terms for sending a failed request to another upstream.
     pub retry: Option<crate::upstreams::retry::Retry>,
     pub rewrite: Rewrite,
@@ -620,7 +620,7 @@ impl Route {
             max_body_size: raw.max_body_size.as_ref().map(RawSize::bytes).transpose().map_err(|e| at(format!("max_body_size: {e}")))?.map(|n| Some(n).filter(|&n| n > 0)),
             log_query: raw.log_query,
             log_path: raw.log_path,
-            rate_limit: raw.rate_limit.as_ref().map(crate::config::RawRateLimit::build).transpose().map_err(at)?.map(Arc::new),
+            rate_limits: raw.rate_limit.as_ref().map(crate::config::RawRateLimits::build).transpose().map_err(at)?.unwrap_or_default().into_iter().map(Arc::new).collect(),
             rewrite,
             redirect,
             request_headers: HeaderOps::parse(&raw.request_headers).map_err(|e| at(format!("request_headers: {e}")))?,

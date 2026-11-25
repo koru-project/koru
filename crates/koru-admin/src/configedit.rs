@@ -101,6 +101,7 @@ const SITE_ORDER: &[&str] = &[
     "window_secs",
     "burst",
     "zone",
+    "key",
 ];
 
 /// Objects written as `[section]` tables rather than inline `{ … }`.
@@ -471,6 +472,18 @@ upstreams = ["http://127.0.0.1:4000"]
         let out = remove_site(&out, 0).unwrap();
         assert_eq!(validate(&out).unwrap().site_names, ["b.example", "c.example"]);
         assert!(out.contains("# where we listen"));
+    }
+
+    #[test]
+    fn several_rate_limits() {
+        let json = to_json(FILE).unwrap();
+        let mut site = json["site"][1].clone();
+        site["rate_limit"] = json!([{"window_secs": 60, "requests": 100}, {"key": "header:X-Api-Key", "requests": 10, "window_secs": 60}]);
+        let out = replace_site(FILE, 1, &site).unwrap();
+        assert!(out.contains("[[site.rate_limit]]\nrequests = 100\nwindow_secs = 60\n"), "{out}");
+        assert!(out.contains("[[site.rate_limit]]\nrequests = 10\nwindow_secs = 60\nkey = \"header:X-Api-Key\""), "{out}");
+        let c = validate(&out).unwrap();
+        assert_eq!(c.sites.lookup(&c.site_names[1]).unwrap().rate_limits.len(), 2);
     }
 
     #[test]

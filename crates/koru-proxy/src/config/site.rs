@@ -28,6 +28,29 @@ pub struct RawRateLimit {
     burst: Option<u32>,
     /// Limits with the same zone share one counter.
     zone: Option<String>,
+    /// What is counted: "client" (default), "header:<name>",
+    /// "cookie:<name>" or "query:<name>".
+    key: Option<String>,
+}
+
+/// `rate_limit`: one limit, or a list of them that all apply (by address
+/// and by API key, say).
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum RawRateLimits {
+    One(RawRateLimit),
+    Many(Vec<RawRateLimit>),
+}
+
+impl RawRateLimits {
+    pub fn build(&self) -> Result<Vec<RateLimit>, String> {
+        let list = match self {
+            RawRateLimits::One(one) => std::slice::from_ref(one),
+            RawRateLimits::Many(many) if many.is_empty() => return Err("rate_limit: an empty list limits nothing; leave it out".into()),
+            RawRateLimits::Many(many) => many.as_slice(),
+        };
+        list.iter().map(RawRateLimit::build).collect()
+    }
 }
 
 impl RawRateLimit {
@@ -41,7 +64,8 @@ impl RawRateLimit {
         if self.zone.as_deref().is_some_and(|z| z.trim().is_empty()) {
             return Err("rate_limit: zone must not be empty".into());
         }
-        Ok(RateLimit::new(self.requests, self.window_secs).with_burst(self.burst).in_zone(self.zone.clone()))
+        let key = self.key.as_deref().map(crate::access::policy::LimitKey::parse).transpose()?.unwrap_or_default();
+        Ok(RateLimit::new(self.requests, self.window_secs).with_burst(self.burst).in_zone(self.zone.clone()).by(key))
     }
 }
 
@@ -56,7 +80,7 @@ impl Zones {
         let Some(zone) = limit.zone.clone() else { return Ok(limit) };
         match self.0.get(&zone) {
             Some(first) if first.same_terms(&limit) => Ok(first.clone()),
-            Some(_) => Err(format!("rate_limit zone {zone:?} is given different requests, window_secs or burst in different places; a zone is one limit")),
+            Some(_) => Err(format!("rate_limit zone {zone:?} is given different requests, window_secs, burst or key in different places; a zone is one limit")),
             None => {
                 self.0.insert(zone, limit.clone());
                 Ok(limit)
@@ -159,7 +183,7 @@ pub(super) struct RawSite {
     country_deny: Vec<String>,
     #[serde(default)]
     country_allow: Vec<String>,
-    rate_limit: Option<RawRateLimit>,
+    rate_limit: Option<RawRateLimits>,
     #[serde(default)]
     exclude: Vec<RawExclusion>,
     tls: Option<RawTls>,
@@ -270,7 +294,8 @@ pub struct Site {
     pub country_deny: Vec<String>,
     /// When not empty, the only countries let in.
     pub country_allow: Vec<String>,
-    pub rate_limit: Option<Arc<RateLimit>>,
+    /// Every one of them must let a request through.
+    pub rate_limits: Vec<Arc<RateLimit>>,
     pub exclusions: Vec<Exclusion>,
     /// Answer plain-HTTP requests with a redirect to HTTPS.
     pub https_redirect: bool,
@@ -314,8 +339,11 @@ impl Site {
     }
 
     /// The rate limit for route `route`: its own, or the site's.
-    pub fn rate_limit(&self, route: Option<usize>) -> Option<&RateLimit> {
-        self.route(route).and_then(|r| r.rate_limit.as_deref()).or(self.rate_limit.as_deref())
+    pub fn rate_limits(&self, route: Option<usize>) -> &[Arc<RateLimit>] {
+        match self.route(route) {
+            Some(r) if !r.rate_limits.is_empty() => &r.rate_limits,
+            _ => &self.rate_limits,
+        }
     }
 
     /// The forward authentication for route `route`: its own, none when
@@ -580,7 +608,7 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
         };
         let own = pool_of(&raw_route.upstreams, own_policy.as_ref(), check)?;
         let mut route = Route::parse(raw_route, own).map_err(at)?;
-        route.rate_limit = route.rate_limit.take().map(|l| gathered.zones.share(l)).transpose().map_err(at)?;
+        route.rate_limits = std::mem::take(&mut route.rate_limits).into_iter().map(|l| gathered.zones.share(l)).collect::<Result<_, _>>().map_err(at)?;
         routes.push(route);
     }
     let forward_auth = rs.forward_auth.map(crate::access::forward::ForwardAuth::parse).transpose().map_err(|e| at(format!("forward_auth: {e}")))?.map(Arc::new);
@@ -598,7 +626,7 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
     if allowed_methods.is_empty() || allowed_methods.iter().any(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic())) {
         return invalid(format!("site {label}: allowed_methods must be a non-empty list of method names"));
     }
-    let rate_limit = rs.rate_limit.as_ref().map(RawRateLimit::build).transpose().map_err(at)?.map(|l| gathered.zones.share(Arc::new(l))).transpose().map_err(at)?;
+    let rate_limits = rs.rate_limit.as_ref().map(RawRateLimits::build).transpose().map_err(at)?.unwrap_or_default().into_iter().map(|l| gathered.zones.share(Arc::new(l))).collect::<Result<Vec<_>, _>>().map_err(at)?;
     match &rs.tls {
         Some(RawTls::Files { cert, key }) => gathered.tls.push(TlsFiles { hosts: rs.hosts.clone(), cert: cert.clone(), key: key.clone(), acme: false }),
         Some(RawTls::Mode(mode)) if mode == "acme" => {
@@ -713,7 +741,7 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
         ip_trust: ips("ip_trust", &rs.ip_trust)?,
         country_deny,
         country_allow,
-        rate_limit,
+        rate_limits,
         exclusions,
         https_redirect: rs.https_redirect,
         on_demand_tls: matches!(&rs.tls, Some(RawTls::Mode(m)) if m == "on-demand"),

@@ -90,6 +90,16 @@ requests = 3
 window_secs = 60
 
 [[site]]
+hosts = ["keyed.test"]
+upstreams = ["http://127.0.0.1:19002"]
+mode = "block"
+rate_limit = [{ requests = 6, window_secs = 60 }, { requests = 2, window_secs = 60, key = "header:X-Api-Key" }]
+
+[[site.route]]
+path = "/feed"
+rate_limit = { requests = 1, window_secs = 60, key = "query:token" }
+
+[[site]]
 hosts = ["stream.test"]
 upstreams = ["http://127.0.0.1:19002"]
 mode = "block"
@@ -163,6 +173,22 @@ expect "exclusion: SQLi still blocked"   403 -H 'Host: block.test' "$url/paste/n
 expect "exclusion: no path tricks"       403 -H 'Host: block.test' -d 'c=<script>alert(1)</script>' --path-as-is "$url/paste/../comment"
 for i in 1 2 3; do expect "rate limit: request $i"  200 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/"; done
 expect "rate limit: request 4"           429 -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/"
+k() { expect "$1" "$2" -H 'Host: keyed.test' -H "X-Forwarded-For: $3" ${4:+-H "X-Api-Key: $4"} "$url${5:-/}"; }
+k "by key: first"                        200 198.51.100.60 secret-key-1
+k "by key: second"                       200 198.51.100.60 secret-key-1
+k "by key: third is refused"             429 198.51.100.60 secret-key-1
+k "by key: another key, same address"    200 198.51.100.60 secret-key-2
+k "by key: the key, from elsewhere"      429 198.51.100.61 secret-key-1
+k "by key: none sent, counted by address" 200 198.51.100.62
+k "… a second time"                      200 198.51.100.62
+k "… and refused the third"              429 198.51.100.62
+for i in 3 4 5 6 7 8; do k "both apply: key $i, one address" 200 198.51.100.63 "key-$i"; done
+k "… the address limit refuses the 7th"  429 198.51.100.63 key-9
+k "by query: token a"                    200 198.51.100.64 "" "/feed?token=a"
+k "… token a again"                      429 198.51.100.64 "" "/feed?token=%61"
+k "… token b"                            200 198.51.100.64 "" "/feed?token=b"
+check  "by key: said in the event"        "rate limit exceeded (by header x-api-key)" "$(cat "$work/events.jsonl")"
+check  "… without the key's value"        "0" "$(grep -c secret-key "$work/events.jsonl")"
 check  "rate limit: a code clients can act on" '"code":"rateLimited"' "$(curl -s -H 'Host: limited.test' -H 'X-Forwarded-For: 198.51.100.50' "$url/")"
 check  "block: its code"                  '"code":"blocked"' "$(curl -s -H 'Host: block.test' "$url/?id=1%27%20or%20%271%27=%271")"
 

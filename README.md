@@ -24,8 +24,9 @@ or only logs them while you find out what your traffic looks like.
   was decoded, which detector, what score.
 - Per site or per route: `off`, `detect` (log only) or `block`.
 - Your own rules, exclusions for false positives, IP allow/deny lists,
-  rate limits, temporary bans for clients that keep being refused, and
-  allow/deny by country with a GeoIP database.
+  rate limits (per address, or per API key, cookie or parameter),
+  temporary bans for clients that keep being refused, and allow/deny by
+  country with a GeoIP database.
 - Against floods: limits on connections, in all and per client, and
   slow connections cut off (TLS handshakes and request heads that do not
   finish). Not against attacks that fill the line itself: those are

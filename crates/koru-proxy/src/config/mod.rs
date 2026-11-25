@@ -27,7 +27,7 @@ use crate::certs::tls::TlsFiles;
 pub use crate::upstreams::pool::Upstream;
 
 pub use admin::{AdminSettings, AdminTls, OIDC_CALLBACK, OidcSettings};
-pub use site::{RawRateLimit, Site, SiteTable, normalize_host};
+pub use site::{RawRateLimit, RawRateLimits, Site, SiteTable, normalize_host};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {

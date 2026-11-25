@@ -941,6 +941,22 @@ the same upstreams need the same secret to agree on the tags.
 
 Tested by `scripts/balance-test.sh`.
 
+### Rate limits by key
+
+`rate_limit` counts by client address unless it has a `key`:
+`header:<name>`, `cookie:<name>` or `query:<name>` (decoded, so `k%65y`
+and `key` are one value). Each value gets its own counter, under a keyed
+hash (a random key per process), so values cannot be picked to collide,
+and with a bit no address uses, so a value never shares a counter with
+an address. A request without the key is counted by its address under
+the same limit: leaving the key out is no way around it. A client picks
+its own key, so on its own a limit by key only shares fairly among
+honest clients; `rate_limit` therefore takes a list, and every limit in
+it applies (a request refused by the second has used its turn in the
+first, as with nginx's `limit_req` lines). The key's value is never put
+in an event; the reason names the header, cookie or parameter. A zone
+is one limit, key included.
+
 ### Temporary bans
 
 `access/ban.rs`: `[site.ban]` counts a client's refusals (firewall and rule
@@ -1392,8 +1408,8 @@ and for differential tests; the engine does not use it.
   details their documentation leaves open (quoting of values, the status
   for a name that is no zone); `koru dns-test` settles them on a real
   account.
-- Rate limiting is per client address and per process, and its counters
-  start again on reload. Bans do not.
+- Rate limiting is per process, and its counters start again on reload.
+  Bans do not.
 - 8 BlazeHTTP attacks are missed: inert-looking HTML (`<a download>`,
   `<object><param>`, `background=` attributes), a Python expression
   injection, an encrypted body, and a doubly encoded bare query string.

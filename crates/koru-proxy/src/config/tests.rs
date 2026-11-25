@@ -80,11 +80,11 @@ upstreams = ["http://b"]
     assert_eq!(a.allowed_methods, ["GET", "POST"]);
     assert!(a.ip_deny.contains("203.0.113.5".parse().unwrap()));
     assert!(a.ip_trust.contains("192.0.2.1".parse().unwrap()));
-    assert_eq!(a.rate_limit.as_ref().unwrap().requests, 100);
+    assert_eq!(a.rate_limits[0].requests, 100);
     assert_eq!(a.exclusions.len(), 1);
     assert!(c.trusted_proxies.contains("10.9.9.9".parse().unwrap()));
     let b = c.sites.lookup("b").unwrap();
-    assert!(b.rate_limit.is_none() && b.exclusions.is_empty());
+    assert!(b.rate_limits.is_empty() && b.exclusions.is_empty());
     assert!(b.allowed_methods.contains(&"DELETE".to_string()));
 }
 
@@ -375,14 +375,35 @@ fn rate_limit_zones() {
     );
     let c = Config::parse(&text).unwrap();
     let a = c.sites.lookup("a").unwrap();
-    let of = |i: usize| a.routes[i].rate_limit.clone().unwrap();
+    let of = |i: usize| a.routes[i].rate_limits[0].clone();
     assert!(Arc::ptr_eq(&of(0), &of(1)), "one counter for both routes");
     assert!(!Arc::ptr_eq(&of(0), &of(2)), "no zone: its own");
-    assert!(Arc::ptr_eq(&of(0), c.sites.lookup("b").unwrap().rate_limit.as_ref().unwrap()), "and across sites");
+    assert!(Arc::ptr_eq(&of(0), &c.sites.lookup("b").unwrap().rate_limits[0]), "and across sites");
     assert_eq!(of(0).burst, Some(10));
     let differs = text.replacen("requests=5\nwindow_secs=60\nburst=10\nzone=\"auth\"", "requests=6\nwindow_secs=60\nburst=10\nzone=\"auth\"", 1);
     assert!(err(&differs).contains("a zone is one limit"));
     assert!(err(&text.replace("burst=10", "burst=0")).contains("at least 1"));
+
+    // Limits by key, several at once.
+    let keyed = Config::parse(&format!(
+        "{head}[[site]]\nhosts=[\"k\"]\nupstreams=[\"http://k\"]\nrate_limit=[{{ requests=100, window_secs=60 }}, {{ requests=10, window_secs=60, key=\"header:X-Api-Key\" }}]\n\
+         [[site.route]]\npath=\"/s\"\n[site.route.rate_limit]\nrequests=5\nwindow_secs=1\nkey=\"cookie:sid\"\n"
+    ))
+    .unwrap();
+    let k = keyed.sites.lookup("k").unwrap();
+    use crate::access::policy::LimitKey;
+    assert_eq!(k.rate_limits(None).iter().map(|l| l.key.clone()).collect::<Vec<_>>(), [LimitKey::Client, LimitKey::Header("x-api-key".into())]);
+    assert_eq!(k.rate_limits(Some(0)).len(), 1, "a route's own limits replace the site's");
+    assert_eq!(k.rate_limits(Some(0))[0].key, LimitKey::Cookie("sid".into()));
+    let one = |key: &str| err(&format!("{head}[[site]]\nhosts=[\"k\"]\nupstreams=[\"http://k\"]\n[site.rate_limit]\nrequests=1\nwindow_secs=1\nkey=\"{key}\"\n"));
+    assert!(one("user").contains("must be \"client\""));
+    assert!(one("header:").contains("must be"));
+    assert!(one("header:a b").contains("must be"));
+    assert!(err(&format!("{head}[[site]]\nhosts=[\"k\"]\nupstreams=[\"http://k\"]\nrate_limit=[]\n")).contains("empty list"));
+    // A zone is one limit: the same key too.
+    let zoned = |key: &str| format!("{head}[[site]]\nhosts=[\"a\"]\nupstreams=[\"http://a\"]\n[site.rate_limit]\nrequests=1\nwindow_secs=1\nzone=\"z\"\n[[site]]\nhosts=[\"b\"]\nupstreams=[\"http://b\"]\n[site.rate_limit]\nrequests=1\nwindow_secs=1\nzone=\"z\"\nkey=\"{key}\"\n");
+    assert!(Config::parse(&zoned("client")).is_ok());
+    assert!(err(&zoned("header:x")).contains("a zone is one limit"));
 }
 
 #[test]

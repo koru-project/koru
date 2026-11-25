@@ -344,6 +344,16 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # burst = 50
 # zone = "auth"
 #
+# Counted by something other than the address: `key = "header:X-Api-Key"`,
+# "cookie:session" or "query:token", one count for each value (a request
+# without it is counted by its address). A client chooses its own key, so
+# a limit by key belongs beside one by address: give a list, and every
+# limit in it applies. A route's limits replace the site's.
+# rate_limit = [
+#     { requests = 600, window_secs = 60 },                           # per address
+#     { requests = 100, window_secs = 60, key = "header:X-Api-Key" }, # per API key
+# ]
+#
 # Temporary bans: a client refused `after` times within `within_secs` gets
 # 403 for everything on this site for `for_secs`, without its requests
 # being looked at. Counted: requests blocked by the firewall or a rule

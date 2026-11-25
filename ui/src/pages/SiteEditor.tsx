@@ -535,25 +535,39 @@ export default function SiteEditor() {
             )}
           </div>
           {!geoip && <p className="small muted">{t('site.countryNeedsDb')}</p>}
+          {Array.isArray(draft.rate_limit) ? (
+            <p className="small muted" style={{ marginTop: 12 }}>
+              {t('site.rateLimitList', { count: draft.rate_limit.length })}
+            </p>
+          ) : (
+            <>
           <label className="check" style={{ marginTop: 12 }}>
             <input type="checkbox" checked={!!draft.rate_limit} onChange={(e) => set({ rate_limit: e.target.checked ? { requests: 300, window_secs: 60 } : undefined })} />
             {t('site.rateLimit')}
           </label>
-          {draft.rate_limit && (
+          {draft.rate_limit && (() => {
+            const limit = draft.rate_limit
+            return (
             <div className="grid-2">
               <Field label={t('site.rlRequests')} htmlFor={`${id}-rlr`}>
-                <NumberInput id={`${id}-rlr`} min={1} value={draft.rate_limit.requests} onChange={(v) => set({ rate_limit: { ...draft.rate_limit!, requests: v ?? 0 } })} />
+                <NumberInput id={`${id}-rlr`} min={1} value={limit.requests} onChange={(v) => set({ rate_limit: { ...limit, requests: v ?? 0 } })} />
               </Field>
               <Field label={t('site.rlWindow')} htmlFor={`${id}-rlw`}>
-                <NumberInput id={`${id}-rlw`} min={1} value={draft.rate_limit.window_secs} onChange={(v) => set({ rate_limit: { ...draft.rate_limit!, window_secs: v ?? 0 } })} />
+                <NumberInput id={`${id}-rlw`} min={1} value={limit.window_secs} onChange={(v) => set({ rate_limit: { ...limit, window_secs: v ?? 0 } })} />
               </Field>
               <Field label={t('site.rlBurst')} htmlFor={`${id}-rlb`} hint={t('site.rlBurstHint')}>
-                <NumberInput id={`${id}-rlb`} min={1} value={draft.rate_limit.burst} onChange={(v) => set({ rate_limit: { ...draft.rate_limit!, burst: v } })} />
+                <NumberInput id={`${id}-rlb`} min={1} value={limit.burst} onChange={(v) => set({ rate_limit: { ...limit, burst: v } })} />
               </Field>
               <Field label={t('site.rlZone')} htmlFor={`${id}-rlz`} hint={t('site.rlZoneHint')}>
-                <input id={`${id}-rlz`} type="text" autoComplete="off" spellCheck={false} value={draft.rate_limit.zone ?? ''} onChange={(e) => set({ rate_limit: { ...draft.rate_limit!, zone: e.target.value.trim() === '' ? undefined : e.target.value } })} />
+                <input id={`${id}-rlz`} type="text" autoComplete="off" spellCheck={false} value={limit.zone ?? ''} onChange={(e) => set({ rate_limit: { ...limit, zone: e.target.value.trim() === '' ? undefined : e.target.value } })} />
+              </Field>
+              <Field label={t('site.rlKey')} htmlFor={`${id}-rlk`} hint={t('site.rlKeyHint')}>
+                <input id={`${id}-rlk`} type="text" className="mono" autoComplete="off" spellCheck={false} placeholder="client" value={limit.key ?? ''} onChange={(e) => set({ rate_limit: { ...limit, key: e.target.value.trim() === '' || e.target.value.trim() === 'client' ? undefined : e.target.value.trim() } })} />
               </Field>
             </div>
+            )
+          })()}
+            </>
           )}
           <label className="check" style={{ marginTop: 12 }}>
             <input type="checkbox" checked={!!draft.ban} onChange={(e) => set({ ban: e.target.checked ? { after: 20, within_secs: 60, for_secs: 600 } : undefined })} />

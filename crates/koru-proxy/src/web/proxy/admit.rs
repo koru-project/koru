@@ -160,12 +160,21 @@ impl KoruProxy {
         {
             return refuse(session, &rt, &site, client, 413, "request body too large", None).await;
         }
-        let limit = site.rate_limit(site.route_for(path_and_query(session.req_header()).0));
-        if let (Some(limit), Some(ip), false) = (limit, client, trusted)
-            && let Err(retry) = limit.check(ip)
-        {
-            strike(&rt, &site, session, client, Offence::RateLimit);
-            return refuse(session, &rt, &site, client, 429, "rate limit exceeded", Some(retry)).await;
+        // Every limit must let the request through: by address, and by an
+        // API key, say. What the key is never goes into the event.
+        if !trusted {
+            let limits = site.rate_limits(site.route_for(path_and_query(session.req_header()).0));
+            let refused = limits.iter().find_map(|limit| limit.check_key(limit_key(limit, session.req_header(), client)?).err().map(|wait| (limit, wait)));
+            if let Some((limit, retry)) = refused {
+                strike(&rt, &site, session, client, Offence::RateLimit);
+                let reason = match &limit.key {
+                    crate::access::policy::LimitKey::Client => "rate limit exceeded".to_string(),
+                    crate::access::policy::LimitKey::Header(n) => format!("rate limit exceeded (by header {n})"),
+                    crate::access::policy::LimitKey::Cookie(n) => format!("rate limit exceeded (by cookie {n})"),
+                    crate::access::policy::LimitKey::Query(n) => format!("rate limit exceeded (by query parameter {n})"),
+                };
+                return refuse(session, &rt, &site, client, 429, &reason, Some(retry)).await;
+            }
         }
         // The browser challenge, for sites that have it somewhere.
         if site.has_challenge && challenge(session, &rt, &site, client, trusted, ctx, &self.resolver).await? {
@@ -293,5 +302,38 @@ impl KoruProxy {
                 Ok(true)
             }
         }
+    }
+}
+
+/// The counter `limit` puts a request under: its key's value when the
+/// request has one, otherwise the client's address (so a client cannot
+/// escape a limit by leaving the key out). None with neither.
+pub(super) fn limit_key(limit: &crate::access::policy::RateLimit, req: &pingora::http::RequestHeader, client: Option<IpAddr>) -> Option<u128> {
+    use crate::access::policy::{LimitKey, RateLimit, value_key};
+    let value: Option<Vec<u8>> = match &limit.key {
+        LimitKey::Client => None,
+        LimitKey::Header(name) => req.headers.get(name.as_str()).map(|v| v.as_bytes().to_vec()),
+        LimitKey::Cookie(name) => req
+            .headers
+            .get_all(http::header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|h| crate::upstreams::balance::cookie_value(Some(h), name))
+            .map(|v| v.as_bytes().to_vec()),
+        // Decoded, so that `k%65y` and `key` are one value.
+        LimitKey::Query(name) => path_and_query(req).1.and_then(|q| {
+            q.split(|&b| b == b'&').find_map(|pair| {
+                let (n, v) = match pair.iter().position(|&b| b == b'=') {
+                    Some(i) => (&pair[..i], &pair[i + 1..]),
+                    None => (pair, &b""[..]),
+                };
+                let decode = |x: &[u8]| koru_engine::decode::url_decode(x, true).unwrap_or_else(|| x.to_vec());
+                (decode(n) == name.as_bytes()).then(|| decode(v))
+            })
+        }),
+    };
+    match value.filter(|v| !v.is_empty()) {
+        Some(v) => Some(value_key(&v)),
+        None => client.map(RateLimit::key),
     }
 }

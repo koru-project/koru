@@ -148,7 +148,53 @@ const SHARDS: usize = 16;
 /// Per-shard entry count at which finished windows are swept out.
 const SWEEP_AT: usize = 20_000;
 
-/// A request limit per client address.
+/// What a rate limit counts by.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum LimitKey {
+    /// The client's address (a /64 for IPv6).
+    #[default]
+    Client,
+    /// The value of a request header: an API key, a token.
+    Header(String),
+    /// The value of a cookie: a session.
+    Cookie(String),
+    /// The value of a query parameter, decoded.
+    Query(String),
+}
+
+impl LimitKey {
+    /// `client`, `header:<name>`, `cookie:<name>` or `query:<name>`.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let named = |prefix: &str| s.strip_prefix(prefix).map(str::trim).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_graphic())).map(str::to_string);
+        if s == "client" {
+            return Ok(Self::Client);
+        }
+        if let Some(name) = named("header:") {
+            http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| format!("rate_limit: key {s:?}: not a header name"))?;
+            return Ok(Self::Header(name.to_ascii_lowercase()));
+        }
+        if let Some(name) = named("cookie:") {
+            return Ok(Self::Cookie(name));
+        }
+        if let Some(name) = named("query:") {
+            return Ok(Self::Query(name));
+        }
+        Err(format!("rate_limit: key {s:?} must be \"client\", \"header:<name>\", \"cookie:<name>\" or \"query:<name>\""))
+    }
+}
+
+/// The counter for a key's value: a keyed hash, so values cannot be chosen
+/// to collide, kept apart from client addresses (bit 126 set; addresses
+/// use the low 32 bits or bit 127).
+pub fn value_key(value: &[u8]) -> u128 {
+    use std::hash::BuildHasher;
+    static STATE: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+    let state = STATE.get_or_init(std::collections::hash_map::RandomState::new);
+    1 << 126 | u128::from(state.hash_one(value))
+}
+
+/// A request limit per client address, or per value of a header, cookie
+/// or query parameter (`key`).
 ///
 /// Without `burst`, a fixed window: `requests` in each `window_secs`.
 /// With `burst`, a token bucket (nginx's `limit_req … burst=N nodelay`):
@@ -164,6 +210,7 @@ pub struct RateLimit {
     pub window_secs: u64,
     pub burst: Option<u32>,
     pub zone: Option<String>,
+    pub key: LimitKey,
     started: Instant,
     /// Fixed window: (window number, requests in it). Bucket: (when last
     /// seen in milliseconds, tokens left in thousandths).
@@ -172,7 +219,13 @@ pub struct RateLimit {
 
 impl RateLimit {
     pub fn new(requests: u32, window_secs: u64) -> Self {
-        Self { requests, window_secs, burst: None, zone: None, started: Instant::now(), shards: std::array::from_fn(|_| Mutex::new(HashMap::new())) }
+        Self { requests, window_secs, burst: None, zone: None, key: LimitKey::Client, started: Instant::now(), shards: std::array::from_fn(|_| Mutex::new(HashMap::new())) }
+    }
+
+    /// Count by `key` rather than by client address.
+    pub fn by(mut self, key: LimitKey) -> Self {
+        self.key = key;
+        self
     }
 
     pub fn with_burst(mut self, burst: Option<u32>) -> Self {
@@ -187,19 +240,25 @@ impl RateLimit {
 
     /// Whether two limits say the same thing (for a shared zone).
     pub fn same_terms(&self, other: &RateLimit) -> bool {
-        (self.requests, self.window_secs, self.burst) == (other.requests, other.window_secs, other.burst)
+        (self.requests, self.window_secs, self.burst, &self.key) == (other.requests, other.window_secs, other.burst, &other.key)
     }
 
-    /// Count one request. Returns the seconds to wait when the client is
-    /// over its limit.
+    /// Count one request from a client. Returns the seconds to wait when
+    /// the client is over its limit.
     pub fn check(&self, ip: IpAddr) -> Result<(), u64> {
+        self.check_key(Self::key(ip))
+    }
+
+    /// Count one request under a counter: [`RateLimit::key`] for an
+    /// address, [`value_key`] for a value.
+    pub fn check_key(&self, key: u128) -> Result<(), u64> {
         match self.burst {
-            None => self.check_at(ip, self.started.elapsed().as_secs()),
-            Some(burst) => self.take_token(ip, burst, self.started.elapsed().as_millis() as u64),
+            None => self.check_at(key, self.started.elapsed().as_secs()),
+            Some(burst) => self.take_token(key, burst, self.started.elapsed().as_millis() as u64),
         }
     }
 
-    fn key(ip: IpAddr) -> u128 {
+    pub fn key(ip: IpAddr) -> u128 {
         // One IPv6 customer holds a whole /64.
         match ip {
             IpAddr::V4(v4) => u128::from(u32::from(v4)),
@@ -211,8 +270,7 @@ impl RateLimit {
         self.shards[(key as usize ^ (key >> 64) as usize) % SHARDS].lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn check_at(&self, ip: IpAddr, now: u64) -> Result<(), u64> {
-        let key = Self::key(ip);
+    fn check_at(&self, key: u128, now: u64) -> Result<(), u64> {
         let window = now / self.window_secs;
         let mut map = self.shard(key);
         if map.len() >= SWEEP_AT {
@@ -227,8 +285,7 @@ impl RateLimit {
     }
 
     /// The token bucket: tokens are kept in thousandths.
-    fn take_token(&self, ip: IpAddr, burst: u32, now_ms: u64) -> Result<(), u64> {
-        let key = Self::key(ip);
+    fn take_token(&self, key: u128, burst: u32, now_ms: u64) -> Result<(), u64> {
         let full = u64::from(burst) * 1000;
         // `requests` tokens a window is `requests / window_secs` thousandths
         // of a token a millisecond.
@@ -264,7 +321,7 @@ mod tests {
     fn bursts() {
         // 2 a second, 5 at once.
         let l = RateLimit::new(2, 1).with_burst(Some(5));
-        let (a, b) = (ip("198.51.100.1"), ip("198.51.100.2"));
+        let (a, b) = (RateLimit::key(ip("198.51.100.1")), RateLimit::key(ip("198.51.100.2")));
         for _ in 0..5 {
             assert_eq!(l.take_token(a, 5, 0), Ok(()));
         }
@@ -342,20 +399,38 @@ mod tests {
     }
 
     #[test]
+    fn keys_are_kept_apart() {
+        // A value's counter is never an address's, and the same value is
+        // the same counter.
+        let v = value_key(b"key-1");
+        assert_eq!(v, value_key(b"key-1"));
+        assert_ne!(v, value_key(b"key-2"));
+        assert!(v >> 126 == 1);
+        assert!(RateLimit::key(ip("198.51.100.1")) >> 126 == 0 && RateLimit::key(ip("2001:db8::1")) >> 126 == 2);
+        let r = RateLimit::new(1, 10).by(LimitKey::Header("x-api-key".into()));
+        assert!(r.check_key(value_key(b"a")).is_ok());
+        assert!(r.check_key(value_key(b"a")).is_err());
+        assert!(r.check_key(value_key(b"b")).is_ok(), "another key has its own");
+        assert_eq!(LimitKey::parse("header:X-Api-Key"), Ok(LimitKey::Header("x-api-key".into())));
+        assert_eq!(LimitKey::parse("query:token"), Ok(LimitKey::Query("token".into())));
+        assert!(LimitKey::parse("header:bad name").is_err() && LimitKey::parse("ip").is_err());
+    }
+
+    #[test]
     fn rate_limit_windows() {
         let r = RateLimit::new(3, 10);
-        let a = ip("198.51.100.1");
+        let a = RateLimit::key(ip("198.51.100.1"));
         for _ in 0..3 {
             assert!(r.check_at(a, 0).is_ok());
         }
         assert_eq!(r.check_at(a, 4), Err(6));
-        assert!(r.check_at(ip("198.51.100.2"), 4).is_ok());
+        assert!(r.check_at(RateLimit::key(ip("198.51.100.2")), 4).is_ok());
         // The next window starts clean.
         assert!(r.check_at(a, 10).is_ok());
         // One /64 is one client.
         let r = RateLimit::new(1, 10);
-        assert!(r.check_at(ip("2001:db8:0:1::1"), 0).is_ok());
-        assert!(r.check_at(ip("2001:db8:0:1::2"), 0).is_err());
-        assert!(r.check_at(ip("2001:db8:0:2::1"), 0).is_ok());
+        assert!(r.check_at(RateLimit::key(ip("2001:db8:0:1::1")), 0).is_ok());
+        assert!(r.check_at(RateLimit::key(ip("2001:db8:0:1::2")), 0).is_err());
+        assert!(r.check_at(RateLimit::key(ip("2001:db8:0:2::1")), 0).is_ok());
     }
 }

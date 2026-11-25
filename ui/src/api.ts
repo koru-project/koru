@@ -309,7 +309,8 @@ export interface SiteConfig {
   /** Two-letter country codes; need a GeoIP database. */
   country_deny?: string[]
   country_allow?: string[]
-  rate_limit?: RateLimitConfig
+  /** One limit, or several that all apply (edited in the file). */
+  rate_limit?: RateLimitConfig | RateLimitConfig[]
   exclude?: Exclusion[]
   rule?: Rule[]
   [key: string]: unknown
@@ -375,7 +376,8 @@ export interface Route {
   log_path?: 'full' | 'prefix'
   balance?: SiteConfig['balance']
   retry?: Retry
-  rate_limit?: RateLimitConfig
+  /** One limit, or several that all apply (edited in the file). */
+  rate_limit?: RateLimitConfig | RateLimitConfig[]
   strip_prefix?: string
   rewrite?: string
   redirect?: string
@@ -492,6 +494,8 @@ export interface RateLimitConfig {
   burst?: number
   /** Limits with the same zone share one counter. */
   zone?: string
+  /** What is counted: "client" (default), "header:<name>", "cookie:<name>" or "query:<name>". */
+  key?: string
 }
 
 export interface ConfigView {

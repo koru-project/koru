@@ -63,7 +63,7 @@ pub(super) fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option
     };
     let event_id = new_event_id();
     let reason = if attack { "attack detected" } else { "below threshold" };
-    log_event(rt, site, session, client, Outcome { event_id: &event_id, action, reason, verdict: Some(&verdict) });
+    log_event(rt, site, session, client, Outcome { event_id: &event_id, action, reason, verdict: Some(&verdict), body: Some(body) });
     if block {
         strike(rt, site, session, client, Offence::Block);
         Decision::Block { status: site.block_status, event_id, error: "blocked by koru" }
@@ -81,6 +81,6 @@ pub(super) fn strike(rt: &Runtime, site: &Site, session: &Session, client: Optio
     }
     if crate::access::ban::state().strike(&site.name, ip, ban) {
         let reason = format!("banned for {}s: refused {} times within {}s", ban.lasts.as_secs(), ban.after, ban.within.as_secs());
-        log_event(rt, site, session, client, Outcome { event_id: &new_event_id(), action: "ban", reason: &reason, verdict: None });
+        log_event(rt, site, session, client, Outcome { event_id: &new_event_id(), action: "ban", reason: &reason, verdict: None, body: None });
     }
 }

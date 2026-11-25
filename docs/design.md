@@ -1014,6 +1014,43 @@ read correctly, 2026-11-25). Not yet against rsyslog, syslog-ng or a
 SIEM: what is said above of their framing and message size is from their
 documentation.
 
+### Whole requests on events
+
+`observe/capture.rs`: with `capture = "detected"` on a site, an event
+about a request the engine found something in (blocked, detected, or
+below the threshold) carries the request itself as `request`: method,
+target, HTTP version, every header in order, and the body. Events koru
+writes for its own policies (rules, rate limits, bans, wrong passwords)
+carry none: their cause is in the event already.
+
+- **The body** is what was held for inspection, up to `body` (64 KB
+  unless set): a body longer than `body_inspect_limit` is streamed after
+  its first part, and only that part exists to keep. `body_length` is the
+  whole length, `body_truncated` says when less was kept. Text that is
+  not UTF-8 is kept as base64 (`body_encoding`).
+- **Masks**: `Authorization`, `Proxy-Authorization` and every cookie's
+  value become `[masked]` unless `mask` says otherwise (`mask = []` keeps
+  everything). A header or cookie a finding was in is kept as it was,
+  since that is what the event is about. Bodies are not masked: a login
+  form's password is kept as sent. That is why capture is off by
+  default, and asked for per site.
+- **Log privacy** holds: where `log_query` or `log_path` keep parts of an
+  address out of the logs, the captured target and `Referer` leave them
+  out the same way.
+- **Where it goes**: the event log and the admin database (column
+  `request`, schema 4; `GET /api/v1/events/{id}` gives it, lists only say
+  `captured`), and the event view shows it as HTTP text to read or copy.
+  Syslog gets the event without it, marked `"request_captured": true`:
+  it would not fit a datagram, and a SIEM rarely wants bodies.
+- **Size**: only the newest `admin.max_captured` events (10,000 unless
+  set) keep their request in the database; older ones keep everything
+  else. This is done as events are stored, not hourly with the rest of
+  pruning, so a flood of large attack bodies holds the database to about
+  `max_captured` × (`body` + headers), some 700 MB at the defaults. The
+  event log file is not trimmed: rotate it as any log.
+
+Tested by `scripts/capture-test.sh`.
+
 ### IP feeds
 
 `access/feeds.rs`: `[[server.ip_feed]]` names a list at a URL or in a

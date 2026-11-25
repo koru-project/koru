@@ -156,6 +156,8 @@ pub(super) struct RawSite {
     block_contact: Option<String>,
     /// The browser challenge: "off" (default), "suspicious", "always", or a table.
     challenge: Option<crate::access::challenge::RawChallenge>,
+    /// Keep whole requests on events: "off" (default), "detected", or a table.
+    capture: Option<crate::observe::capture::RawCapture>,
     basic_auth: Option<RawBasicAuth>,
     forward_auth: Option<crate::access::forward::RawForwardAuth>,
     #[serde(default = "default_true")]
@@ -295,6 +297,8 @@ pub struct Site {
     pub block_contact: Option<String>,
     /// The browser challenge; a route may have a mode of its own.
     pub challenge: crate::access::challenge::Settings,
+    /// Whole requests kept on events about what the engine found.
+    pub capture: Option<crate::observe::capture::Capture>,
     /// Some part of the site has it on.
     pub has_challenge: bool,
     /// Upper-case method names; anything else gets 405.
@@ -665,6 +669,7 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
     let request_headers = HeaderOps::parse(&rs.request_headers).map_err(|e| at(format!("request_headers: {e}")))?;
     let response_headers = HeaderOps::parse_response(&rs.response_headers).map_err(|e| at(format!("response_headers: {e}")))?;
     let challenge = crate::access::challenge::Settings::parse(rs.challenge.clone()).map_err(at)?;
+    let capture = rs.capture.as_ref().map(crate::observe::capture::RawCapture::settings).transpose().map_err(at)?.flatten();
     let has_challenge = challenge.mode != crate::access::challenge::Mode::Off || routes.iter().any(|r| r.challenge.is_some_and(|m| m != crate::access::challenge::Mode::Off));
     let ips = |field: &str, list: &[String]| IpSet::parse(list).map_err(|e| ConfigError::Invalid(format!("site {label}: {field}: {e}")));
     let allowed_methods: Vec<String> = rs.allowed_methods.iter().map(|m| m.to_ascii_uppercase()).collect();
@@ -783,6 +788,7 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
         block_contact: rs.block_contact.clone().or_else(|| world.server.block_contact.clone()).filter(|c| !c.trim().is_empty()),
         has_challenge,
         challenge,
+        capture,
         allowed_methods,
         ip_deny: IpSet::parse_with(&rs.ip_deny, &world.server.feeds).map_err(|e| ConfigError::Invalid(format!("site {label}: ip_deny: {e}")))?,
         ip_allow: ips("ip_allow", &rs.ip_allow)?,

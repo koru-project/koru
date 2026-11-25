@@ -82,7 +82,7 @@ pub(super) async fn answer(session: &mut Session, site: Option<&Site>, status: u
 /// Refuse a request for a policy reason (not an engine verdict).
 pub(super) async fn refuse(session: &mut Session, rt: &Runtime, site: &Site, client: Option<IpAddr>, status: u16, reason: &str, retry_after: Option<u64>) -> Result<bool> {
     let event_id = new_event_id();
-    log_event(rt, site, session, client, Outcome { event_id: &event_id, action: "block", reason, verdict: None });
+    log_event(rt, site, session, client, Outcome { event_id: &event_id, action: "block", reason, verdict: None, body: None });
     let extra: Vec<_> = retry_after.map(|secs| (http::header::RETRY_AFTER, secs.to_string())).into_iter().collect();
     answer(session, Some(site), status, reason, Some(&event_id), &extra).await?;
     Ok(true)

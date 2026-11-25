@@ -244,6 +244,7 @@ listen_http = ["0.0.0.0:8080"]
 # db = "/var/lib/koru/admin.db"      # users, sessions, events, config history; mode 0600
 # event_retention_days = 30
 # max_events = 1000000
+# max_captured = 10000                    # newest events that keep their whole request (capture); older ones keep the rest
 #
 # HTTPS for the admin listener; required for a non-loopback address.
 # tls = "self-signed"                 # generated next to db; fingerprint in the log
@@ -385,6 +386,14 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # what detectors found in the address) and error lines.
 # log_query = false                        # query strings are written as ?[redacted]
 # log_path = "prefix"                      # paths are written as the route they fell under (/share/*), not in full
+#
+# Whole requests on events about what the engine found something in: the
+# request line, every header and the body as inspected, in the event log
+# and the admin interface (not syslog). Off by default: bodies hold what
+# users send, passwords included. Authorization, Proxy-Authorization and
+# cookie values are masked, except where a finding is.
+# capture = "detected"                     # off | detected
+# capture = { when = "detected", body = "256KB", mask = ["authorization", "cookie", "x-api-key"] }   # body: default 64KB; mask = [] keeps every value
 
 # Access policy. Addresses are single IPs or CIDR blocks.
 # allowed_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]   # others get 405

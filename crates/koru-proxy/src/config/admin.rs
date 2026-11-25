@@ -25,6 +25,9 @@ pub(super) struct RawAdmin {
     event_retention_days: u32,
     #[serde(default = "default_max_events")]
     max_events: u64,
+    /// How many of the newest events keep their whole request (`capture`).
+    #[serde(default = "default_max_captured")]
+    max_captured: u64,
     oidc: Option<RawOidc>,
 }
 
@@ -128,6 +131,9 @@ fn default_retention_days() -> u32 {
 fn default_max_events() -> u64 {
     1_000_000
 }
+fn default_max_captured() -> u64 {
+    10_000
+}
 
 /// Where the admin interface's certificate comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +161,8 @@ pub struct AdminSettings {
     pub db: String,
     pub event_retention_days: u32,
     pub max_events: u64,
+    /// Older events lose their captured request (each up to 64 KB or so).
+    pub max_captured: u64,
     pub oidc: Option<OidcSettings>,
 }
 
@@ -213,5 +221,5 @@ pub(super) fn parse(admin: Option<RawAdmin>, acme: Option<&AcmeSettings>, server
     if a.insecure_plain_http && admin_tls.is_some() {
         return invalid("admin: insecure_plain_http and tls contradict each other");
     }
-    Ok(Some(AdminSettings { listen, tls: admin_tls, hosts: a.hosts, client_ca: a.client_ca, client_crl: a.client_crl, db: a.db, event_retention_days: a.event_retention_days, max_events: a.max_events, oidc: a.oidc.map(OidcSettings::parse).transpose().map_err(|e| ConfigError::Invalid(format!("admin.oidc: {e}")))? }))
+    Ok(Some(AdminSettings { listen, tls: admin_tls, hosts: a.hosts, client_ca: a.client_ca, client_crl: a.client_crl, db: a.db, event_retention_days: a.event_retention_days, max_events: a.max_events, max_captured: a.max_captured, oidc: a.oidc.map(OidcSettings::parse).transpose().map_err(|e| ConfigError::Invalid(format!("admin.oidc: {e}")))? }))
 }

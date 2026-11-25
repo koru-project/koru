@@ -62,7 +62,19 @@ impl EventSink {
                     _ => 5,
                 },
             };
-            sender.send(*kind, severity, event.to_string());
+            // A captured request is too large for syslog (and holds what
+            // the site's own log is for): it is sent without it.
+            match event.get("request") {
+                Some(_) => {
+                    let mut short = event.clone();
+                    if let Some(map) = short.as_object_mut() {
+                        map.remove("request");
+                        map.insert("request_captured".into(), true.into());
+                    }
+                    sender.send(*kind, severity, short.to_string());
+                }
+                None => sender.send(*kind, severity, event.to_string()),
+            }
         }
         let Some(file) = &self.file else {
             if self.to_log {

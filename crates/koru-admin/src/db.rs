@@ -86,6 +86,12 @@ fn create_schema(conn: &Connection) -> Result<()> {
     if !has_ja4 {
         conn.execute_batch("ALTER TABLE events ADD COLUMN ja4 TEXT").map_err(db_err)?;
     }
+    // Schema 4: the whole request, on sites that keep it (`capture`).
+    let has_request = conn.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'request'").and_then(|mut st| st.exists([])).map_err(db_err)?;
+    if !has_request {
+        conn.execute_batch("ALTER TABLE events ADD COLUMN request TEXT").map_err(db_err)?;
+    }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS events_captured ON events(time) WHERE request IS NOT NULL").map_err(db_err)?;
     Ok(())
 }
 
@@ -287,13 +293,17 @@ pub fn prune_sessions(conn: &Connection) -> Result<usize> {
 // ---------------------------------------------------------------- events
 
 /// Store a batch of events as the proxy wrote them.
-pub fn insert_events(conn: &mut Connection, batch: &[(i64, Value)]) -> Result<()> {
+/// Store events; with captured requests among them, only the newest
+/// `max_captured` events keep theirs, so a flood of large attack bodies
+/// cannot fill the disk.
+pub fn insert_events(conn: &mut Connection, batch: &[(i64, Value)], max_captured: u64) -> Result<()> {
+    let captures = batch.iter().any(|(_, e)| e.get("request").is_some_and(Value::is_object));
     let tx = conn.transaction().map_err(db_err)?;
     {
         let mut st = tx
             .prepare_cached(
-                "INSERT OR IGNORE INTO events (id, time, site, host, action, reason, score, client, method, path, target, detectors, findings, country, ja4)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                "INSERT OR IGNORE INTO events (id, time, site, host, action, reason, score, client, method, path, target, detectors, findings, country, ja4, request)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             )
             .map_err(db_err)?;
         for (time, e) in batch {
@@ -322,9 +332,17 @@ pub fn insert_events(conn: &mut Connection, batch: &[(i64, Value)]) -> Result<()
                 findings.to_string(),
                 s("country"),
                 s("ja4"),
+                e.get("request").filter(|r| r.is_object()).map(Value::to_string),
             ])
             .map_err(db_err)?;
         }
+    }
+    if captures {
+        tx.execute(
+            "UPDATE events SET request = NULL WHERE request IS NOT NULL AND time <= (SELECT time FROM events WHERE request IS NOT NULL ORDER BY time DESC LIMIT 1 OFFSET ?1)",
+            params![max_captured as i64],
+        )
+        .map_err(db_err)?;
     }
     tx.commit().map_err(db_err)
 }
@@ -382,6 +400,12 @@ pub struct Event {
     pub detectors: Vec<String>,
     #[schema(value_type = Vec<Object>)]
     pub findings: Value,
+    /// The whole request was kept (`capture` on the site).
+    pub captured: bool,
+    /// The request itself, on an event read on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub request: Option<Value>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -413,10 +437,13 @@ fn row_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
         findings: serde_json::from_str(&findings).unwrap_or(Value::Null),
         country: r.get(12)?,
         ja4: r.get(13)?,
+        captured: r.get(14)?,
+        // Only an event read on its own carries it.
+        request: r.get::<_, Option<String>>(15).ok().flatten().and_then(|t| serde_json::from_str(&t).ok()),
     })
 }
 
-const EVENT_COLUMNS: &str = "id, time, site, host, action, reason, score, client, method, target, detectors, findings, country, ja4";
+const EVENT_COLUMNS: &str = "id, time, site, host, action, reason, score, client, method, target, detectors, findings, country, ja4, request IS NOT NULL";
 
 pub fn query_events(conn: &Connection, q: &EventQuery) -> Result<EventPage> {
     let limit = q.limit.unwrap_or(50).clamp(1, 200) as usize;
@@ -473,7 +500,7 @@ pub fn query_events(conn: &Connection, q: &EventQuery) -> Result<EventPage> {
 }
 
 pub fn get_event(conn: &Connection, id: &str) -> Result<Option<Event>> {
-    conn.query_row(&format!("SELECT {EVENT_COLUMNS} FROM events WHERE id = ?1"), params![id], row_event).optional().map_err(db_err)
+    conn.query_row(&format!("SELECT {EVENT_COLUMNS}, request FROM events WHERE id = ?1"), params![id], row_event).optional().map_err(db_err)
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -654,9 +681,9 @@ mod tests {
         let batch: Vec<(i64, Value)> = (0..5)
             .map(|i| (now - i, event(&format!("e{i}"), if i % 2 == 0 { "block" } else { "detect" }, if i == 0 { &["sqli", "xss"] } else { &["sqli"] })))
             .collect();
-        insert_events(&mut conn, &batch).unwrap();
+        insert_events(&mut conn, &batch, 10).unwrap();
         // Inserting the same event again is harmless.
-        insert_events(&mut conn, &batch[..1]).unwrap();
+        insert_events(&mut conn, &batch[..1], 10).unwrap();
 
         let page = query_events(&conn, &EventQuery { limit: Some(2), ..Default::default() }).unwrap();
         assert_eq!(page.events.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e0", "e1"]);
@@ -682,17 +709,40 @@ mod tests {
         // With a TLS fingerprint: kept, and searched by.
         let mut printed = event("ja4e", "block", &["sqli"]);
         printed["ja4"] = json!("t13d1516h2_8daaf6152771_e5627efa2ab1");
-        insert_events(&mut conn, &[(now, printed)]).unwrap();
+        insert_events(&mut conn, &[(now, printed)], 10).unwrap();
         assert_eq!(get_event(&conn, "ja4e").unwrap().unwrap().ja4.as_deref(), Some("t13d1516h2_8daaf6152771_e5627efa2ab1"));
         let by_ja4 = query_events(&conn, &EventQuery { ja4: Some("t13d1516h2_8daaf6152771_e5627efa2ab1".into()), ..Default::default() }).unwrap();
         assert_eq!(by_ja4.events.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["ja4e"]);
         assert!(e.ja4.is_none());
         conn.execute("DELETE FROM events WHERE id = 'ja4e'", []).unwrap();
 
+        // With the whole request: flagged in lists, given on its own.
+        let mut kept = event("cap", "block", &["sqli"]);
+        kept["request"] = json!({"method": "POST", "target": "/x", "headers": [["host", "a"]], "body": "id=1'"});
+        insert_events(&mut conn, &[(now, kept)], 10).unwrap();
+        let listed = query_events(&conn, &EventQuery { q: Some("cap".into()), ..Default::default() }).unwrap();
+        assert!(listed.events[0].captured && listed.events[0].request.is_none());
+        assert_eq!(get_event(&conn, "cap").unwrap().unwrap().request.unwrap()["body"], "id=1'");
+        assert!(!e.captured && get_event(&conn, "e0").unwrap().unwrap().request.is_none());
+        conn.execute("DELETE FROM events WHERE id = 'cap'", []).unwrap();
+
+        // Only the newest keep their request; the events themselves stay.
+        let flood: Vec<(i64, Value)> = (0..5)
+            .map(|i| {
+                let mut e = event(&format!("f{i}"), "block", &["xss"]);
+                e["request"] = json!({"body": "x".repeat(100)});
+                (now - 100 + i, e)
+            })
+            .collect();
+        insert_events(&mut conn, &flood, 2).unwrap();
+        let kept: Vec<bool> = (0..5).map(|i| get_event(&conn, &format!("f{i}")).unwrap().unwrap().captured).collect();
+        assert_eq!(kept, [false, false, false, true, true]);
+        conn.execute("DELETE FROM events WHERE id LIKE 'f%'", []).unwrap();
+
         // With a country (and an older database brought up to date).
         let mut located = event("geo1", "block", &["sqli"]);
         located["country"] = json!("TR");
-        insert_events(&mut conn, &[(now, located)]).unwrap();
+        insert_events(&mut conn, &[(now, located)], 10).unwrap();
         assert_eq!(get_event(&conn, "geo1").unwrap().unwrap().country.as_deref(), Some("TR"));
         assert_eq!(query_events(&conn, &EventQuery { country: Some("tr".into()), ..Default::default() }).unwrap().events.len(), 1);
         let stats = event_stats(&conn, 24).unwrap();

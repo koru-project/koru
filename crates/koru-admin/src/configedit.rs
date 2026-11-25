@@ -62,6 +62,7 @@ const SITE_ORDER: &[&str] = &[
     "body_inspect_limit",
     "oversize_body",
     "body_timeout_secs",
+    "capture",
     "tls",
     "https_redirect",
     "allowed_methods",

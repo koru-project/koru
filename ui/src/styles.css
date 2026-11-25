@@ -718,6 +718,18 @@ tr.selected {
   margin-top: 10px;
 }
 
+pre.captured {
+  background: var(--surface-2);
+  padding: 8px;
+  border-radius: 4px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 4px 0 8px;
+  max-height: 420px;
+  overflow: auto;
+  font-size: 12px;
+}
+
 .finding pre {
   background: var(--surface-2);
   padding: 8px;

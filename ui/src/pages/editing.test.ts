@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { ambiguousPath, buildExclusion } from './ExcludeDialog'
 import { challengeOf, forKind, kindOf, tidy, tidyChallenge, policyOf, retryCauses, retryText, tidyRoute, upstreamEntries, upstreamLines } from './siteModel'
 import { formatHeaders, parseHeaders } from '../components/ui'
-import type { Finding } from '../api'
+import type { CapturedRequest, Finding } from '../api'
+import { requestText } from './Events'
 import { bytes, countryName, flag } from '../format'
 
 const finding: Finding = { category: 'xss', severity: 5, source: 'xss', location: 'json:/content', decoded_via: [], message: '', evidence: '' }
@@ -358,5 +359,18 @@ describe('the cache setting', () => {
     expect(tidy({ hosts: ['a'], upstreams: ['http://x'], cache: true }).cache).toBe(true)
     expect(forKind({ hosts: ['a'], root: '/srv', cache: true }, 'files').cache).toBeUndefined()
     expect(tidyRoute({ path: '/api/*', cache: false })).toMatchObject({ cache: false })
+  })
+})
+
+describe('whole requests', () => {
+  it('are kept through tidy, as a mode or a table', () => {
+    expect(tidy({ hosts: ['a.example'], upstreams: ['http://x'], capture: 'detected' }).capture).toBe('detected')
+    expect(tidy({ hosts: ['a.example'], upstreams: ['http://x'], capture: { when: 'detected', body: '1MB', mask: [] } }).capture).toEqual({ when: 'detected', body: '1MB', mask: [] })
+  })
+
+  it('read as HTTP text', () => {
+    const r: CapturedRequest = { method: 'POST', target: '/login', version: 'HTTP/2', headers: [['host', 'a.example'], ['cookie', 'sid=[masked]']], body_length: 9, body: "id=1' or", body_encoding: 'text', body_truncated: true }
+    expect(requestText(r)).toBe("POST /login HTTP/1.1\nhost: a.example\ncookie: sid=[masked]\n\nid=1' or")
+    expect(requestText({ ...r, body: '/wAB', body_encoding: 'base64' })).toBe('POST /login HTTP/1.1\nhost: a.example\ncookie: sid=[masked]\n')
   })
 })

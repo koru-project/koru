@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Filter, RefreshCw, X } from 'lucide-react'
-import { api, type EventFilter, type Finding, type KoruEvent } from '../api'
+import { Copy, Filter, RefreshCw, X } from 'lucide-react'
+import { api, type CapturedRequest, type EventFilter, type Finding, type KoruEvent } from '../api'
 import { ActionBadge, Country, Empty, Notice, errorText } from '../components/ui'
 import { dateTime } from '../format'
 import ExcludeDialog from './ExcludeDialog'
@@ -293,7 +293,54 @@ function EventDetail({ e }: { e: KoruEvent }) {
           {f.evidence && <pre>{f.evidence}</pre>}
         </div>
       ))}
+      {e.request && <Captured r={e.request} />}
       {exclude && <ExcludeDialog event={e} finding={exclude} onClose={() => setExclude(null)} />}
+    </>
+  )
+}
+
+/** The request as HTTP/1.1 text: what was sent, as it was kept. */
+export function requestText(r: CapturedRequest): string {
+  const head = [`${r.method} ${r.target} ${r.version === 'HTTP/2' || r.version === 'HTTP/3' ? 'HTTP/1.1' : r.version}`, ...r.headers.map(([n, v]) => `${n}: ${v}`)].join('\n')
+  return r.body !== undefined && r.body_encoding !== 'base64' ? `${head}\n\n${r.body}` : `${head}\n`
+}
+
+function Captured({ r }: { r: CapturedRequest }) {
+  const { t } = useTranslation()
+  const [copied, setCopied] = useState(false)
+  const text = requestText(r)
+  const kept = r.body === undefined ? 0 : r.body_encoding === 'base64' ? Math.floor((r.body.length * 3) / 4) - (r.body.match(/=*$/)?.[0].length ?? 0) : new TextEncoder().encode(r.body).length
+  return (
+    <>
+      <div className="row">
+        <h3>{t('events.captured')}</h3>
+        <span className="spacer" />
+        <span className="small muted">{r.version}</span>
+        <button
+          type="button"
+          className="btn ghost icon-btn"
+          aria-label={t('events.copy')}
+          title={copied ? t('events.copied') : t('events.copy')}
+          onClick={() => {
+            void navigator.clipboard?.writeText(text).then(() => setCopied(true))
+          }}
+        >
+          <Copy size={15} aria-hidden />
+        </button>
+      </div>
+      <pre className="captured">{text}</pre>
+      {r.body !== undefined && r.body_encoding === 'base64' && (
+        <>
+          <p className="small muted">{t('events.bodyBase64')}</p>
+          <pre className="captured">{r.body}</pre>
+        </>
+      )}
+      {r.body_truncated &&
+        (r.body === undefined ? (
+          <p className="small muted">{t('events.bodyNotKept', { total: r.body_length })}</p>
+        ) : (
+          <p className="small muted">{t('events.bodyTruncated', { kept, total: r.body_length })}</p>
+        ))}
     </>
   )
 }

@@ -9,6 +9,8 @@ pub(super) struct Outcome<'a> {
     pub(super) action: &'a str,
     pub(super) reason: &'a str,
     pub(super) verdict: Option<&'a Verdict>,
+    /// The body as inspected, for `capture`.
+    pub(super) body: Option<&'a [u8]>,
 }
 
 /// What may be written about a request: its target and referer without
@@ -65,7 +67,7 @@ pub(super) fn evidence_is_loggable(location: &str) -> bool {
 }
 
 pub(super) fn log_event(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, outcome: Outcome<'_>) {
-    let Outcome { event_id, action, reason, verdict } = outcome;
+    let Outcome { event_id, action, reason, verdict, body } = outcome;
     let req = session.req_header();
     let logged = logged(Some(site), req);
     let findings: Vec<_> = verdict
@@ -91,7 +93,7 @@ pub(super) fn log_event(rt: &Runtime, site: &Site, session: &Session, client: Op
             })
         })
         .collect();
-    let event = serde_json::json!({
+    let mut event = serde_json::json!({
         "event_id": event_id,
         "site": site.name,
         "host": request_host(session),
@@ -106,6 +108,20 @@ pub(super) fn log_event(rt: &Runtime, site: &Site, session: &Session, client: Op
         "ja4": ja4(session),
         "findings": findings,
     });
+    // The whole request, where the site keeps it and the engine found something.
+    if let (Some(capture), Some(v)) = (&site.capture, verdict.filter(|v| !v.findings.is_empty())) {
+        let found_in: Vec<&str> = v.findings.iter().map(|f| f.location.as_str()).collect();
+        event["request"] = capture.take(&crate::observe::capture::Request {
+            method: req.method.as_str(),
+            target: &logged.target,
+            version: req.version,
+            headers: &req.headers,
+            referer: logged.private.then_some(logged.referer.as_deref()).flatten(),
+            body: body.unwrap_or_default(),
+            body_length: declared_length(session).map(|n| n as u64),
+            found_in: &found_in,
+        });
+    }
     if let Some(c) = rt.counters(site) {
         rt.telemetry.action(c, action);
     }

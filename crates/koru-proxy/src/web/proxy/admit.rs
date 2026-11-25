@@ -214,7 +214,7 @@ impl KoruProxy {
                         crate::access::auth::Outcome::Refused(user) => {
                             let id = new_event_id();
                             let reason = format!("wrong user name or password (user {:?})", user.chars().take(64).collect::<String>());
-                            log_event(&rt, &site, session, client, Outcome { event_id: &id, action: "block", reason: &reason, verdict: None });
+                            log_event(&rt, &site, session, client, Outcome { event_id: &id, action: "block", reason: &reason, verdict: None, body: None });
                             if !trusted {
                                 strike(&rt, &site, session, client, Offence::Auth);
                             }
@@ -273,7 +273,7 @@ impl KoruProxy {
             };
             for rule in logged {
                 let reason = format!("rule: {}", rule.name);
-                log_event(&rt, &site, session, client, Outcome { event_id: &new_event_id(), action: "log", reason: &reason, verdict: None });
+                log_event(&rt, &site, session, client, Outcome { event_id: &new_event_id(), action: "log", reason: &reason, verdict: None, body: None });
             }
             if let Some(rule) = decision {
                 let reason = format!("rule: {}", rule.name);

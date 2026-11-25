@@ -76,6 +76,9 @@ or only logs them while you find out what your traffic looks like.
   X-Forwarded-For from proxies you trust, gives the real client address.
 - Bodies that stream through uninspected where you say so, and logs that
   leave out query strings and path ids where they carry secrets.
+- Whole requests kept with the events about detected ones, where you ask
+  (`capture = "detected"`): every header, with credentials masked, and
+  the body; shown, and copied as HTTP, in the admin interface.
 - Prometheus metrics, for the addresses you allow; events (and the
   access log) to syslog for a SIEM, over UDP, TCP or the local socket.
 - Reload without dropping connections; listeners included: ports are
@@ -460,6 +463,7 @@ scripts/syslog-test.sh           # syslog over UDP, TCP and a Unix socket
 scripts/ja4-test.sh              # JA4 fingerprints of real clients, rules, challenge
 scripts/rewrite-test.sh          # texts replaced in proxied answers
 scripts/cache-test.sh            # the response cache: what is kept, checks on hits
+scripts/capture-test.sh          # whole requests on events: masks, bodies, privacy
 scripts/balance-test.sh          # balancing, weights, sticky sessions, retries, health checks per route, bans
 scripts/dns-providers-test.sh    # every DNS provider, against stand-ins
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket

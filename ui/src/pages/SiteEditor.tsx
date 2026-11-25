@@ -390,6 +390,21 @@ export default function SiteEditor() {
                 <option value="block">{t('site.block')}</option>
               </select>
             </Field>
+            <Field label={t('site.capture')} htmlFor={`${id}-cap`} hint={t('site.captureHint')}>
+              <select
+                id={`${id}-cap`}
+                value={typeof draft.capture === 'object' ? (draft.capture.when ?? 'detected') : (draft.capture ?? 'off')}
+                onChange={(e) => {
+                  const when = e.target.value as 'off' | 'detected'
+                  // A table keeps its other settings.
+                  if (typeof draft.capture === 'object') set({ capture: { ...draft.capture, when } })
+                  else set({ capture: when === 'off' ? undefined : when })
+                }}
+              >
+                <option value="off">{t('site.captureOff')}</option>
+                <option value="detected">{t('site.captureDetected')}</option>
+              </select>
+            </Field>
           </div>
         </Section>
 

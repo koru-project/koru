@@ -683,7 +683,7 @@ impl Route {
 }
 
 /// A size in bytes: a number, or text such as `"10MB"`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum RawSize {
     Bytes(u64),

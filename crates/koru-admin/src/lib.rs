@@ -200,7 +200,7 @@ fn store_events(mut conn: Connection, rx: Receiver<(i64, Value)>, settings: &Adm
             Err(RecvTimeoutError::Disconnected) => return,
         }
         if !batch.is_empty() {
-            if let Err(e) = db::insert_events(&mut conn, &batch) {
+            if let Err(e) = db::insert_events(&mut conn, &batch, settings.max_captured) {
                 log::error!("admin: storing {} events: {e}", batch.len());
             }
             batch.clear();

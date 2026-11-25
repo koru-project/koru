@@ -131,6 +131,26 @@ export interface Finding {
 
 export type Action = 'block' | 'detect' | 'pass' | 'log'
 
+export interface Capture {
+  when?: 'off' | 'detected'
+  /** Bytes, or text such as "64KB". */
+  body?: number | string
+  /** Headers whose values are masked. */
+  mask?: string[]
+}
+
+/** A request as kept with an event. */
+export interface CapturedRequest {
+  method: string
+  target: string
+  version: string
+  headers: [string, string][]
+  body_length: number
+  body?: string
+  body_encoding?: 'text' | 'base64'
+  body_truncated?: boolean
+}
+
 export interface KoruEvent {
   id: string
   time: number
@@ -148,6 +168,10 @@ export interface KoruEvent {
   target: string
   detectors: string[]
   findings: Finding[]
+  /** The whole request was kept. */
+  captured: boolean
+  /** The request itself, on an event read on its own. */
+  request?: CapturedRequest
 }
 
 export interface EventPage {
@@ -325,6 +349,8 @@ export interface SiteConfig {
   body_inspect_limit?: number
   oversize_body?: 'pass' | 'reject'
   body_timeout_secs?: number
+  /** Keep whole requests on events the engine found something in. */
+  capture?: 'off' | 'detected' | Capture
   tls?: 'acme' | 'on-demand' | { cert: string; key: string }
   https_redirect?: boolean
   client_ca?: string

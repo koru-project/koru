@@ -2,8 +2,40 @@
 // site it is, what belongs to each kind, and what is left out because it
 // says nothing. No interface here; SiteEditor.tsx is the page.
 
-import type { BalancePolicy, BasicAuth, Challenge, Exclusion, Headers, HealthCheck, Route, Rule, SiteConfig } from '../api'
+import type { BalancePolicy, BasicAuth, Challenge, Exclusion, Headers, HealthCheck, Route, Rule, SiteConfig, UpstreamEntry } from '../api'
 import { clean } from '../components/ui'
+
+/** Upstreams as the editor shows them, one per line: `http://b:3000 weight=3`. */
+export function upstreamLines(list: UpstreamEntry[] | undefined): string[] {
+  return (list ?? []).map((u) => (typeof u === 'string' ? u : u.weight && u.weight !== 1 ? `${u.url} weight=${u.weight}` : u.url))
+}
+
+/** Lines back into upstreams: a weight other than 1 makes a table. A line
+ *  that is not `address weight=N` stays as it is, for the server to judge. */
+export function upstreamEntries(lines: UpstreamEntry[] | undefined): UpstreamEntry[] {
+  return upstreamLines(lines)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const m = /^(\S+)\s+weight\s*=\s*(\d+)$/.exec(l)
+      if (!m) return l
+      const weight = Number(m[2])
+      return weight === 1 ? m[1] : { url: m[1], weight }
+    })
+}
+
+/** How many upstreams are filled in. */
+export function upstreamCount(list: UpstreamEntry[] | undefined): number {
+  return upstreamLines(list).filter((u) => u.trim()).length
+}
+
+/** A health check with its path, and only the settings given; none without a path. */
+export function tidyHealth(from: HealthCheck | undefined): HealthCheck | undefined {
+  if (!from) return undefined
+  const check: HealthCheck = { path: from.path.trim() }
+  for (const k of ['interval_secs', 'timeout_secs', 'unhealthy_after', 'healthy_after'] as const) if (from[k] !== undefined) check[k] = from[k]
+  return check.path ? check : undefined
+}
 
 /** What a site does with a request: the three are alternatives. */
 export type Kind = 'proxy' | 'files' | 'redirect'
@@ -65,7 +97,15 @@ export function tidyRoute(r: Route): Route {
   // One or the other: a path, or a regular expression in its place.
   const regex = r.path_regex?.trim()
   const route = (regex ? { path_regex: regex } : { path: (r.path ?? '').trim() }) as Route
-  if (clean(r.upstreams).length) route.upstreams = clean(r.upstreams)
+  const upstreams = upstreamEntries(r.upstreams)
+  if (upstreams.length) {
+    route.upstreams = upstreams
+    if (r.health_check === false) route.health_check = false
+    else if (r.health_check) {
+      const check = tidyHealth(r.health_check)
+      if (check) route.health_check = check
+    }
+  }
   if (r.root?.trim()) {
     route.root = r.root.trim()
     if (clean(r.index).length) route.index = clean(r.index)
@@ -116,7 +156,7 @@ export function retryCauses(text: string): (number | string)[] {
 
 /** Remove empty values so the file only gets the keys that mean something. */
 export function tidy(site: SiteConfig): SiteConfig {
-  const out: SiteConfig = { ...site, hosts: clean(site.hosts), upstreams: clean(site.upstreams) }
+  const out: SiteConfig = { ...site, hosts: clean(site.hosts), upstreams: upstreamEntries(site.upstreams) }
   if (!out.upstreams?.length) delete out.upstreams
   if (typeof out.root === 'string') out.root = out.root.trim()
   if (typeof out.fallback === 'string') out.fallback = out.fallback.trim()
@@ -162,13 +202,9 @@ export function tidy(site: SiteConfig): SiteConfig {
     if (headers) out[k] = headers
     else delete out[k]
   }
-  if (out.health_check) {
-    const from = out.health_check
-    const check: HealthCheck = { path: from.path.trim() }
-    for (const k of ['interval_secs', 'timeout_secs', 'unhealthy_after', 'healthy_after'] as const) if (from[k] !== undefined) check[k] = from[k]
-    if (check.path) out.health_check = check
-    else delete out.health_check
-  }
+  const check = tidyHealth(out.health_check)
+  if (check) out.health_check = check
+  else delete out.health_check
   if (site.route?.length) out.route = site.route.map(tidyRoute)
   else delete out.route
   for (const k of ['allowed_methods', 'ip_deny', 'ip_allow', 'ip_trust', 'country_deny', 'country_allow', 'client_crl'] as const) {

@@ -8,7 +8,7 @@ import { Empty, ModeBadge, Notice, errorText } from '../components/ui'
 import Streams from './Streams'
 import Ports from './Ports'
 import OnDemand from './OnDemand'
-import { challengeOf, tidyChallenge } from './siteModel'
+import { challengeOf, tidyChallenge, upstreamLines } from './siteModel'
 
 export default function Sites() {
   const { t } = useTranslation()
@@ -30,7 +30,7 @@ export default function Sites() {
   })
   const [filter, setFilter] = useState('')
   const needle = filter.trim().toLowerCase()
-  const shown = sites.map((s, i) => ({ s, i })).filter(({ s }) => !needle || [...(s.hosts ?? []), ...(s.upstreams ?? []), s.root ?? '', s.redirect ?? ''].some((v) => v.toLowerCase().includes(needle)))
+  const shown = sites.map((s, i) => ({ s, i })).filter(({ s }) => !needle || [...(s.hosts ?? []), ...upstreamLines(s.upstreams), s.root ?? '', s.redirect ?? ''].some((v) => v.toLowerCase().includes(needle)))
 
   return (
     <>
@@ -96,7 +96,7 @@ export default function Sites() {
                           <Folder size={13} aria-hidden /> {s.root}
                         </>
                       ) : (
-                        (s.upstreams ?? []).join(', ')
+                        upstreamLines(s.upstreams).join(', ')
                       )}
                     </td>
                     <td>

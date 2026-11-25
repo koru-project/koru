@@ -109,7 +109,7 @@ const TABLE_KEYS: &[&str] = &["rate_limit", "health_check", "request_headers", "
 /// Lists of tables that are left out when empty.
 const LIST_KEYS: &[&str] = &["exclude", "rule", "route"];
 
-const ROUTE_ORDER: &[&str] = &["path", "path_regex", "upstreams", "root", "index", "fallback", "browse", "strip_prefix", "rewrite", "redirect", "redirect_status", "request_headers", "response_headers", "basic_auth", "forward_auth", "upstream_tls_verify", "mode", "inspect_body", "compress", "connect_timeout_secs", "read_timeout_secs", "write_timeout_secs", "max_body_size", "log_query", "log_path", "rate_limit"];
+const ROUTE_ORDER: &[&str] = &["path", "path_regex", "upstreams", "balance", "retry", "health_check", "root", "index", "fallback", "browse", "strip_prefix", "rewrite", "redirect", "redirect_status", "request_headers", "response_headers", "basic_auth", "forward_auth", "upstream_tls_verify", "mode", "inspect_body", "compress", "connect_timeout_secs", "read_timeout_secs", "write_timeout_secs", "max_body_size", "log_query", "log_path", "rate_limit"];
 const FORWARD_ORDER: &[&str] = &["url", "copy_headers", "timeout_secs", "tls_verify"];
 const AUTH_ORDER: &[&str] = &["realm", "users"];
 const HEALTH_ORDER: &[&str] = &["path", "interval_secs", "timeout_secs", "unhealthy_after", "healthy_after"];
@@ -168,10 +168,14 @@ fn is_table_list(v: &Value) -> bool {
     matches!(v, Value::Array(a) if !a.is_empty() && a.iter().all(Value::is_object))
 }
 
+/// Lists whose entries may be tables but stay on one line:
+/// `upstreams = ["http://a", { url = "http://b", weight = 3 }]`.
+const INLINE_LISTS: &[&str] = &["upstreams"];
+
 /// The item a JSON value becomes as the value of `key` inside a table.
 fn item(key: &str, v: &Value) -> Result<Item> {
     match v {
-        Value::Array(a) if is_table_list(v) => {
+        Value::Array(a) if is_table_list(v) && !INLINE_LISTS.contains(&key) => {
             let mut aot = ArrayOfTables::new();
             for x in a {
                 aot.push(table(x.as_object().into_iter().flatten(), order_in(key))?);
@@ -467,6 +471,21 @@ upstreams = ["http://127.0.0.1:4000"]
         let out = remove_site(&out, 0).unwrap();
         assert_eq!(validate(&out).unwrap().site_names, ["b.example", "c.example"]);
         assert!(out.contains("# where we listen"));
+    }
+
+    #[test]
+    fn weighted_upstreams_stay_on_one_line() {
+        let json = to_json(FILE).unwrap();
+        let mut site = json["site"][1].clone();
+        site["upstreams"] = json!([{"url": "http://127.0.0.1:4000", "weight": 3}, {"url": "http://127.0.0.1:4002", "weight": 2}]);
+        site["route"] = json!([{"path": "/api/*", "upstreams": ["http://127.0.0.1:4001"], "health_check": false},
+                               {"path": "/ws/*", "upstreams": [{"url": "http://127.0.0.1:4003", "weight": 2}, "http://127.0.0.1:4004"], "health_check": {"path": "/ping"}}]);
+        let out = replace_site(FILE, 1, &site).unwrap();
+        assert!(out.contains("upstreams = [{ url = \"http://127.0.0.1:4000\", weight = 3 }, { url = \"http://127.0.0.1:4002\", weight = 2 }]"), "{out}");
+        assert!(!out.contains("[[site.upstreams]]"), "{out}");
+        assert!(out.contains("upstreams = [\"http://127.0.0.1:4001\"]\nhealth_check = false"), "{out}");
+        assert!(out.contains("[site.route.health_check]\npath = \"/ping\""), "{out}");
+        validate(&out).unwrap();
     }
 
     #[test]

@@ -894,7 +894,15 @@ Three small modules in `upstreams/`, each with one job, so that the
 request handler only asks them questions:
 
 - `balance.rs` chooses among the upstreams it is offered and knows
-  nothing of health: `round_robin` (default), `least_connections` (a
+  nothing of health. Weights (`{ url, weight }`, 1 to 100) are honoured
+  by every policy but `first`: in turn by nginx's smooth weighted round
+  robin (weights 3, 1 give `a a b a`, not `a a a b`), computed once per
+  pool, and computed again for the upstreams on offer when some are down
+  or tried, so their turns are shared by weight and not handed to a
+  neighbour; at random in proportion; by client address with weighted
+  rendezvous hashing (weight / -ln(hash)), which keeps the property that
+  only a departed upstream's clients move; and by fewest requests in
+  progress for the weight. Policies: `round_robin` (default), `least_connections` (a
   counter per upstream, held by a guard in the request's context and
   released when the request ends or moves on; equals take turns, or an
   idle pool would send everything to its first upstream), `random`,
@@ -903,7 +911,11 @@ request handler only asks them questions:
   hash(client, upstream) wins, so when one goes only its own clients
   move, and they come back when it does. A /64 is one IPv6 client.
 - `pool.rs` (`Pool`) knows which upstreams are up and which were
-  tried for this request, and offers the rest. When none of the rest is
+  tried for this request, and offers the rest. Each pool carries its own
+  health check: the site's, or for a route with upstreams of its own the
+  route's (`health_check = { … }`, or `false` for none), since a route's
+  servers may not answer on the site's path. An upstream listed twice is
+  refused; a weight says what listing it twice would have meant. When none of the rest is
   up it offers them anyway: a slow answer beats none.
 - `retry.rs` says when a request an upstream failed goes to another.
   A connection that could not be made is always retried (nothing was
@@ -1346,9 +1358,8 @@ and for differential tests; the engine does not use it.
   issued by public authorities yet in any case.
 - Everything reloads on SIGHUP, listeners included, except `[admin]` and
   `threads`, which need a restart (or an upgrade).
-- Reverse proxy: upstreams have no weights; a retried request is never
-  sent to the same upstream again, so a site with one upstream has no
-  retries; health checks are per site, not per route; a route's response
+- Reverse proxy: a retried request is never sent to the same upstream
+  again, so a site with one upstream has no retries; a route's response
   headers (unlike the site's) are not put on answers koru writes itself;
   files that are not pre-compressed are compressed again on every
   request. Throughput and latency under load have not been measured.

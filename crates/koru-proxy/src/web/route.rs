@@ -25,7 +25,9 @@ pub struct RawRoute {
     /// Instead of `path`: a regular expression the path must match.
     pub path_regex: Option<String>,
     #[serde(default)]
-    pub upstreams: Vec<String>,
+    pub upstreams: Vec<crate::upstreams::pool::RawUpstream>,
+    /// How this route's own upstreams are checked, when not as the site's.
+    pub health_check: Option<crate::upstreams::pool::RawRouteHealthCheck>,
     /// How requests are shared among this route's own upstreams.
     pub balance: Option<crate::upstreams::balance::RawBalance>,
     /// When a request an upstream failed is sent to another, here.

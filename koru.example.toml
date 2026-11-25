@@ -237,6 +237,11 @@ upstreams = ["http://127.0.0.1:3000"]      # several entries share the requests 
 # balance = "least_connections"
 # balance = { policy = "cookie", cookie = "srv" }   # the cookie under another name
 #
+# Weights: an upstream given as a table with `weight` (1 to 100, default 1)
+# gets that many shares of the requests. Every policy but "first" honours
+# them; turns are spread out (weights 3, 1: a a b a, not a a a b).
+# upstreams = [{ url = "http://10.0.0.11:3000", weight = 3 }, "http://10.0.0.12:3000"]
+#
 # A connection that cannot be made is always tried on the next upstream.
 # With `retry`, so is a request an upstream answered badly: with one of
 # these statuses, or ("timeout") not in time or not at all. Requests that
@@ -432,6 +437,8 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 #
 # Ask every upstream for this path now and then. One that answers with a
 # status of 400 or more, or not in time, gets no requests until it passes.
+# Routes with upstreams of their own are checked the same way, unless the
+# route has a health_check of its own (or `health_check = false`).
 # [site.health_check]
 # path = "/healthz"
 # interval_secs = 10
@@ -455,6 +462,7 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # path = "/api/*"
 # upstreams = ["http://127.0.0.1:4000"]    # default: the site's
 # strip_prefix = "/api"                    # /api/users is forwarded as /users
+# health_check = { path = "/ping" }        # its own; or false for none (default: as the site's)
 #
 # [[site.route]]
 # path = "/webhook/*"

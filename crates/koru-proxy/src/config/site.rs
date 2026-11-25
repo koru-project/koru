@@ -15,7 +15,7 @@ use crate::access::policy::{Exclusion, IpSet, PathPattern, RateLimit};
 use crate::access::rules::{RawRule, Rule};
 use crate::certs::acme::AcmeSettings;
 use crate::certs::tls::TlsFiles;
-use crate::upstreams::pool::{HealthCheck, Pool, RawHealthCheck, Upstream};
+use crate::upstreams::pool::{HealthCheck, Pool, RawHealthCheck, RawRouteHealthCheck, RawUpstream};
 use crate::web::files::{ErrorPages, Files};
 use crate::web::route::{HeaderOps, RawRoute, RawSize, Redirect, Route, canonical_path};
 
@@ -81,7 +81,7 @@ struct RawExclusion {
 pub(super) struct RawSite {
     hosts: Vec<String>,
     #[serde(default)]
-    upstreams: Vec<String>,
+    upstreams: Vec<RawUpstream>,
     /// How requests are shared among the upstreams.
     balance: Option<crate::upstreams::balance::RawBalance>,
     /// When a request an upstream failed is sent to another.
@@ -546,16 +546,19 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
     // Upstreams are named to clients (the balancing cookie) with
     // the server's secret; without one, with this process's own.
     let tag_key: &[u8] = world.server.challenge_key.as_ref().map_or_else(|| crate::access::challenge::state().key(), |k| k.as_slice());
-    let mut pool_of = |list: &[String], policy: Option<&crate::upstreams::balance::Policy>| -> Result<Option<Pool>, ConfigError> {
-        let upstreams = list.iter().map(|u| Upstream::parse(u)).collect::<Result<Vec<_>, _>>().map_err(ConfigError::Invalid)?;
-        for u in upstreams.iter().filter(|u| u.ip.is_none()) {
+    let mut pool_of = |list: &[RawUpstream], policy: Option<&crate::upstreams::balance::Policy>, check: Option<HealthCheck>| -> Result<Option<Pool>, ConfigError> {
+        let upstreams = list.iter().map(RawUpstream::parse).collect::<Result<Vec<_>, _>>().map_err(at)?;
+        for (u, _) in upstreams.iter().filter(|(u, _)| u.ip.is_none()) {
             if !gathered.upstream_names.contains(&u.host) {
                 gathered.upstream_names.push(u.host.clone());
             }
         }
-        Ok(if upstreams.is_empty() { None } else { Some(Pool::new(upstreams).balanced(policy.or(balance.as_ref()).cloned().unwrap_or_default(), tag_key)) })
+        if let Some((u, _)) = upstreams.iter().enumerate().find_map(|(i, a)| upstreams[..i].iter().any(|b| b.0 == a.0).then_some(a)) {
+            return invalid(format!("site {label}: upstream {u} is listed twice; give it a weight instead"));
+        }
+        Ok(if upstreams.is_empty() { None } else { Some(Pool::weighted(upstreams).balanced(policy.or(balance.as_ref()).cloned().unwrap_or_default(), tag_key).checked_by(check)) })
     };
-    let pool = pool_of(&rs.upstreams, None)?;
+    let pool = pool_of(&rs.upstreams, None, health_check.clone())?;
     let retry = rs.retry.as_ref().map(crate::upstreams::retry::RawRetry::parse).transpose().map_err(at)?;
     let ban = rs.ban.as_ref().map(crate::access::ban::RawBan::parse).transpose().map_err(at)?;
     let mut routes = Vec::new();
@@ -564,7 +567,18 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
         if own_policy.is_some() && raw_route.upstreams.is_empty() {
             return invalid(format!("site {label}: a route's balance is for its own `upstreams`; this route uses the site's, so set balance on the site"));
         }
-        let own = pool_of(&raw_route.upstreams, own_policy.as_ref())?;
+        // A route's own upstreams are checked as the site's are, unless the
+        // route says otherwise.
+        let check = match &raw_route.health_check {
+            None => health_check.clone(),
+            Some(_) if raw_route.upstreams.is_empty() => {
+                return invalid(format!("site {label}: a route's health_check is for its own `upstreams`; this route uses the site's, which the site's health_check covers"));
+            }
+            Some(RawRouteHealthCheck::Switch(false)) => None,
+            Some(RawRouteHealthCheck::Switch(true)) => return invalid(format!("site {label}: a route's health_check = true says nothing; give it a table with `path`, or leave it out to use the site's")),
+            Some(RawRouteHealthCheck::Settings(raw)) => Some(HealthCheck::parse(raw.clone()).map_err(|e| at(format!("route health_check: {e}")))?),
+        };
+        let own = pool_of(&raw_route.upstreams, own_policy.as_ref(), check)?;
         let mut route = Route::parse(raw_route, own).map_err(at)?;
         route.rate_limit = route.rate_limit.take().map(|l| gathered.zones.share(l)).transpose().map_err(at)?;
         routes.push(route);

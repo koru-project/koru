@@ -79,7 +79,7 @@ check  "route and header added"          '"changed":true' "$(post PUT /config/si
 check  "route written as a section"      '[[site.route]]' "$(cat "$work/koru.toml")"
 expect "route in force"                  301 -H 'Host: app.test' "http://127.0.0.1:18181/old/page"
 check  "header in force"                 'x-frame-options: DENY' "$(curl -s -D - -o /dev/null -H 'Host: app.test' "http://127.0.0.1:18181/" | tr 'XFO' 'xfo')"
-check  "status: upstream health"         '"upstream_health":[{"upstream":"http://127.0.0.1:19102","state":"up"}]' "$(curl -s -b "$jar" "$api/status")"
+check  "status: upstream health"         '"upstream_health":[{"upstream":"http://127.0.0.1:19102","state":"up","weight":1}]' "$(curl -s -b "$jar" "$api/status")"
 # The browser challenge, switched on and off as the sites list does it.
 version=$(curl -s -b "$jar" "$api/config" | json '["version"]')
 check  "challenge: switched on"          '"changed":true' "$(post PUT /config/sites/0 "{\"version\":\"$version\",\"site\":${routed%\}},\"challenge\":\"always\"}}")"

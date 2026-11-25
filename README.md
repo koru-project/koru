@@ -51,8 +51,9 @@ or only logs them while you find out what your traffic looks like.
   redirects and header changes.
 - Several upstreams per site: shared in turn, by fewest requests in
   progress, at random, first-with-spares, by client address or by cookie
-  (sticky sessions); failover when one refuses connections, retries on
-  another when one answers 5xx or not at all, and health checks.
+  (sticky sessions), with weights; failover when one refuses connections,
+  retries on another when one answers 5xx or not at all, and health
+  checks, per site or per route.
 - Static files with optional directory listings, response compression
   (zstd, brotli, gzip), custom error pages.
 - Access control: basic authentication, forward authentication (ask
@@ -216,7 +217,7 @@ the files to another user needs koru to run as root or with `CAP_CHOWN`.
 ```toml
 [[site]]
 hosts = ["example.com"]
-upstreams = ["http://10.0.0.11:3000", "http://10.0.0.12:3000"]
+upstreams = [{ url = "http://10.0.0.11:3000", weight = 3 }, "http://10.0.0.12:3000"]
 balance = "least_connections"   # or round_robin (default), random, first, client_ip, cookie
 health_check = { path = "/healthz" }
 
@@ -423,7 +424,6 @@ tuning the engine, so expect lower numbers on traffic it has not seen.
 
 - HTTP/3, inspection of TCP and UDP traffic (it is forwarded as it is),
   response caching, FastCGI.
-- Weights for upstreams, and health checks per route.
 - State shared between several koru: rate limits, bans and the browser
   challenge's suspects are each process's own.
 - Roles in the admin interface: every admin can change everything.
@@ -444,7 +444,7 @@ cargo clippy --all-targets
 # End-to-end tests; each starts koru and throwaway upstreams.
 # They need a release build, python3, curl and openssl.
 scripts/smoke.sh                 # blocking, policy, reload
-scripts/balance-test.sh          # balancing, sticky sessions, retries, bans
+scripts/balance-test.sh          # balancing, weights, sticky sessions, retries, health checks per route, bans
 scripts/dns-providers-test.sh    # every DNS provider, against stand-ins
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket
 scripts/static-test.sh           # files, compression, error pages, basic auth

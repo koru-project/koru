@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end test of what a site with several upstreams needs: the
 # balancing policies, the cookie that keeps a browser on its upstream,
-# sending a failed request to another upstream, and temporary bans.
+# sending a failed request to another upstream, weights, health checks
+# per route, and temporary bans.
 #
 # Needs: python3, curl, a release build.
 set -uo pipefail
@@ -14,6 +15,7 @@ koru="$root/target/release/koru"
 
 # An upstream that says who it is. One started as `bad` fails what is
 # under /flaky (503), /hang (no answer for 4s) and /drop (hangs up).
+# /down fails on all of them, /<name>-down on that one only.
 cat > "$work/up.py" <<'PY'
 import sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,7 +28,7 @@ class H(BaseHTTPRequestHandler):
         if bad and '/hang' in self.path: time.sleep(4)
         if bad and '/drop' in self.path:
             self.connection.close(); return
-        status = 503 if (bad and '/flaky' in self.path) or '/down' in self.path else 200
+        status = 503 if (bad and '/flaky' in self.path) or '/down' in self.path or f'/{name}-down' in self.path else 200
         out = f"{name} {self.command} body={body.decode()}\n".encode()
         self.send_response(status); self.send_header('Content-Length', str(len(out))); self.end_headers(); self.wfile.write(out)
     do_GET = do_POST = do_PUT = serve
@@ -73,6 +75,22 @@ retry = { on = [503], attempts = 1 }
 [[site.route]]
 path = \"/any/*\"
 retry = { on = [\"5xx\"], non_idempotent = true }"
+site weight.test  "upstreams = [{ url = \"http://127.0.0.1:19981\", weight = 4 }, \"http://127.0.0.1:19982\", \"http://127.0.0.1:19983\"]"
+site rweight.test "upstreams = [{ url = \"http://127.0.0.1:19981\", weight = 4 }, \"http://127.0.0.1:19982\", \"http://127.0.0.1:19983\"]
+balance = \"random\""
+site health.test  "upstreams = [\"http://127.0.0.1:19981\", \"http://127.0.0.1:19982\"]
+health_check = { path = \"/a-down\", interval_secs = 1, unhealthy_after = 1 }
+[[site.route]]
+path = \"/api/*\"
+upstreams = [\"http://127.0.0.1:19982\", \"http://127.0.0.1:19983\"]
+health_check = { path = \"/c-down\", interval_secs = 1, unhealthy_after = 1 }
+[[site.route]]
+path = \"/ws/*\"
+upstreams = [\"http://127.0.0.1:19981\", \"http://127.0.0.1:19983\"]
+health_check = false
+[[site.route]]
+path = \"/inherit/*\"
+upstreams = [\"http://127.0.0.1:19981\", \"http://127.0.0.1:19983\"]"
 site plain.test   "$three
 read_timeout_secs = 1"
 site ban.test     "upstreams = [\"http://127.0.0.1:19982\"]
@@ -124,6 +142,20 @@ check "client address: always the same upstream"  "$home=8" "$(many 8 ip.test / 
 spread=$(for i in $(seq 1 30); do get ip.test / $(as "198.51.100.$i"); printf ' '; done | tr ' ' '\n' | grep . | sort -u | wc -l)
 check "… other clients land elsewhere"            "3" "$spread"
 check "… and each of them stays too"              "1" "$(many 6 ip.test / $(as 198.51.100.77) | tr ' ' '\n' | sort -u | wc -l)"
+
+# --- weights
+check "weights: four turns to one"                "a=8 b=2 c=2" "$(many 12 weight.test / | tally)"
+check "… spread out, not four in a row"           "a a b a c a" "$(many 6 weight.test /)"
+ra=$(many 60 rweight.test / | tr ' ' '\n' | grep -c -x a)
+[ "$ra" -ge 28 ] && [ "$ra" -le 52 ] && echo "ok    … at random too ($ra of 60, 40 expected)" || { echo "FAIL  weighted random gave a $ra of 60 times"; fail=1; }
+
+# --- health checks, per route
+sleep 2.5   # every check has run at least twice
+check "the site's check: a is down for the site"  "b=6" "$(many 6 health.test / | tally)"
+check "a route's own check: c is down there"      "b=6" "$(many 6 health.test /api/x | tally)"
+check "a route without checks: both serve"        "a=3 c=3" "$(many 6 health.test /ws/x | tally)"
+check "a route that says nothing: the site's"     "c=6" "$(many 6 health.test /inherit/x | tally)"
+check "… said in the log"                         "upstream http://127.0.0.1:19983 failed its health check (answered 503)" "$(cat "$work/koru.log")"
 
 # --- the cookie
 curl -s -D "$work/h1" -o "$work/b1" -H 'Host: cookie.test' http://127.0.0.1:18981/
@@ -201,6 +233,12 @@ check "retry on a status that is no failure"      "not a server error" "$(bad 'u
 retry = { on = [404] }')"
 check "a ban without a count"                     "after" "$(bad 'upstreams = ["http://a"]
 ban = { for_secs = 5 }')"
+check "a weight out of range"                     "weight must be 1 to 100" "$(bad 'upstreams = [{ url = "http://a", weight = 0 }]')"
+check "an upstream listed twice"                  "give it a weight instead" "$(bad 'upstreams = ["http://a", "http://a"]')"
+check "a route's check without its upstreams"     "for its own" "$(bad 'upstreams = ["http://a"]
+[[site.route]]
+path = "/x"
+health_check = { path = "/ping" }')"
 
 [ $fail = 0 ] && echo "all passed" || { echo "--- koru log"; grep -v pingora_core "$work/koru.log" | tail -15 | cut -c1-240; }
 exit $fail

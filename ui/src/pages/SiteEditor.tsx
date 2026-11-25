@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ArrowDown, ArrowUp, Plus, Trash2, UserRound } from 'lucide-react'
 import { ApiError, api, type BalancePolicy, type BasicAuth, type Challenge, type ChallengeMode, type Condition, type Exclusion, type Route, type Rule, type SiteConfig, type Test } from '../api'
-import { KINDS, type Kind, challengeOf, forKind, kindOf, policyOf, retryCauses, retryText, tidy } from './siteModel'
+import { KINDS, type Kind, challengeOf, forKind, kindOf, policyOf, retryCauses, retryText, tidy, upstreamCount, upstreamLines } from './siteModel'
 import { Dialog, Field, HeadersInput, LinesInput, Notice, clean, errorText } from '../components/ui'
 
 const TESTS: Test[] = ['contains', 'equals', 'prefix', 'suffix', 'regex', 'exists']
@@ -263,10 +263,10 @@ export default function SiteEditor() {
           <div className="grid-2">
             {kind === 'proxy' && (
             <Field label={t('sites.upstreams')} htmlFor={`${id}-up`} hint={t('site.upstreamsHint')}>
-              <LinesInput id={`${id}-up`} value={draft.upstreams ?? []} onChange={(v) => set({ upstreams: v })} placeholder="http://127.0.0.1:3000" />
+              <LinesInput id={`${id}-up`} value={upstreamLines(draft.upstreams)} onChange={(v) => set({ upstreams: v })} placeholder="http://127.0.0.1:3000" />
             </Field>
             )}
-            {kind === 'proxy' && (draft.upstreams ?? []).filter((u) => u.trim()).length > 1 && (
+            {kind === 'proxy' && upstreamCount(draft.upstreams) > 1 && (
             <Field label={t('site.balance')} htmlFor={`${id}-bal`} hint={t(`site.balanceHint_${policyOf(draft)}`)}>
               <select id={`${id}-bal`} value={policyOf(draft)} onChange={(e) => set({ balance: e.target.value as BalancePolicy })}>
                 {(['round_robin', 'least_connections', 'random', 'first', 'client_ip', 'cookie'] as const).map((p) => (
@@ -761,7 +761,7 @@ export default function SiteEditor() {
             <input type="checkbox" checked={draft.upstream_tls_verify === false} onChange={(e) => set({ upstream_tls_verify: e.target.checked ? false : undefined })} />
             {t('site.upstreamNoVerify')}
           </label>
-          {(draft.upstreams ?? []).filter((u) => u.trim()).length > 1 && (
+          {upstreamCount(draft.upstreams) > 1 && (
             <>
               <label className="check" style={{ marginTop: 12 }}>
                 <input type="checkbox" checked={!!draft.retry} onChange={(e) => set({ retry: e.target.checked ? { on: [502, 503, 504] } : undefined })} />
@@ -880,8 +880,26 @@ export default function SiteEditor() {
                     ) : (
                       <>
                         <Field label={t('sites.upstreams')} htmlFor={`${rid}-u`} hint={t('site.routeUpstreamsHint')}>
-                          <LinesInput id={`${rid}-u`} rows={2} value={r.upstreams ?? []} onChange={(v) => upd({ upstreams: v })} placeholder="http://127.0.0.1:4000" />
+                          <LinesInput id={`${rid}-u`} rows={2} value={upstreamLines(r.upstreams)} onChange={(v) => upd({ upstreams: v })} placeholder="http://127.0.0.1:4000" />
                         </Field>
+                        {upstreamCount(r.upstreams) > 0 && (
+                          <Field label={t('site.routeHealth')} htmlFor={`${rid}-hc`} hint={t('site.routeHealthHint')}>
+                            <select
+                              id={`${rid}-hc`}
+                              value={r.health_check === false ? 'none' : r.health_check ? 'own' : 'site'}
+                              onChange={(e) => upd({ health_check: e.target.value === 'none' ? false : e.target.value === 'own' ? { path: '/' } : undefined })}
+                            >
+                              <option value="site">{t('site.asSite')}</option>
+                              <option value="own">{t('site.routeHealthOwn')}</option>
+                              <option value="none">{t('site.routeHealthNone')}</option>
+                            </select>
+                          </Field>
+                        )}
+                        {upstreamCount(r.upstreams) > 0 && r.health_check && (
+                          <Field label={t('site.hcPath')} htmlFor={`${rid}-hp`} hint={t('site.hcPathHint')}>
+                            <input id={`${rid}-hp`} type="text" className="mono" placeholder="/healthz" value={r.health_check.path} onChange={(e) => upd({ health_check: { ...(r.health_check || { path: '' }), path: e.target.value } })} />
+                          </Field>
+                        )}
                         <Field label={t('site.root')} htmlFor={`${rid}-root`} hint={t('site.routeRootHint')}>
                           <input id={`${rid}-root`} type="text" className="mono" placeholder="/var/www/assets" value={r.root ?? ''} onChange={(e) => upd({ root: e.target.value })} />
                         </Field>

@@ -177,6 +177,28 @@ redirect = "https://a{uri}"
     assert!(err(&site(&format!("{up}max_body_size=\"lots\"\n"))).contains("max_body_size"));
     assert!(err(&site(&format!("{up}[site.health_check]\npath=\"x\"\n"))).contains("health_check"));
     assert!(err(&site(&format!("{up}[site.request_headers]\nConnection=\"close\"\n"))).contains("request_headers"));
+
+    // Weights, and each pool with its own health check.
+    let w = Config::parse(&site(
+        "upstreams=[\"http://a:1\", { url = \"http://b:1\", weight = 3 }]\n[site.health_check]\npath=\"/healthz\"\n\
+         [[site.route]]\npath=\"/api/*\"\nupstreams=[\"http://api:1\"]\n[site.route.health_check]\npath=\"/ping\"\ninterval_secs=5\n\
+         [[site.route]]\npath=\"/ws/*\"\nupstreams=[\"http://ws:1\"]\nhealth_check=false\n\
+         [[site.route]]\npath=\"/admin/*\"\nupstreams=[\"http://adm:1\"]\n",
+    ))
+    .unwrap();
+    let a = w.sites.lookup("a").unwrap();
+    assert_eq!(a.pool(None).unwrap().status().iter().map(|m| m.weight).collect::<Vec<_>>(), [1, 3]);
+    let path = |route| a.pool(route).unwrap().health_check().map(|c| c.path.clone());
+    assert_eq!(path(None).as_deref(), Some("/healthz"));
+    assert_eq!(path(Some(0)).as_deref(), Some("/ping"), "a route's own");
+    assert_eq!(a.pool(Some(0)).unwrap().health_check().unwrap().interval.as_secs(), 5);
+    assert_eq!(path(Some(1)), None, "none for this route");
+    assert_eq!(path(Some(2)).as_deref(), Some("/healthz"), "the site's, unless the route says otherwise");
+    assert!(err(&site("upstreams=[{ url = \"http://a\", weight = 0 }]\n")).contains("weight must be 1 to 100"));
+    assert!(err(&site("upstreams=[{ url = \"http://a\", weight = 101 }]\n")).contains("weight must be 1 to 100"));
+    assert!(err(&site("upstreams=[\"http://a\", \"http://a:80\"]\n")).contains("listed twice"));
+    assert!(err(&site(&format!("{up}[[site.route]]\npath=\"/x\"\nhealth_check=false\n"))).contains("for its own `upstreams`"));
+    assert!(err(&site(&format!("{up}[[site.route]]\npath=\"/x\"\nupstreams=[\"http://b\"]\nhealth_check=true\n"))).contains("says nothing"));
     assert!(err(&site(&format!("{up}[[site.route]]\npath=\"api\"\n"))).contains("must start with /"));
     assert!(err(&site(&format!("{up}[[site.route]]\npath=\"/a\"\nupstreams=[\"ftp://x\"]\n"))).contains("http://"));
     assert!(Config::parse(&site(&format!("{up}max_body_size=0\n"))).unwrap().sites.lookup("a").unwrap().max_body_size.is_none());

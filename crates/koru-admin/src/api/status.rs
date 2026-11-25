@@ -7,6 +7,8 @@ pub struct UpstreamHealth {
     pub upstream: String,
     /// up, resting (a connection just failed) or down (failed its health check).
     pub state: String,
+    /// Its share of requests; 1 unless set.
+    pub weight: u32,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -75,6 +77,11 @@ pub(super) fn strings(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
+/// `upstreams` as addresses: a weighted one (`{ url, weight }`) by its url.
+fn upstream_urls(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().or_else(|| x.get("url")?.as_str()).map(str::to_string)).collect()).unwrap_or_default()
+}
+
 pub(super) fn epoch(t: std::time::SystemTime) -> u64 {
     t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
 }
@@ -87,7 +94,7 @@ pub(super) async fn status(State(s): State<S>, _: Authed) -> ApiResult<Status> {
     let runtime = s.handles.runtime.load();
     let health = |name: &str| -> Vec<UpstreamHealth> {
         let Some(site) = runtime.sites.iter().find(|site| site.name == name) else { return Vec::new() };
-        site.pool_ids().into_iter().filter_map(|id| site.pool(id)).flat_map(|p| p.status()).map(|m| UpstreamHealth { upstream: m.upstream, state: m.state.to_string() }).collect()
+        site.pool_ids().into_iter().filter_map(|id| site.pool(id)).flat_map(|p| p.status()).map(|m| UpstreamHealth { upstream: m.upstream, state: m.state.to_string(), weight: m.weight }).collect()
     };
     let sites = json
         .get("site")
@@ -99,7 +106,7 @@ pub(super) async fn status(State(s): State<S>, _: Authed) -> ApiResult<Status> {
                     let name = hosts.first().cloned().unwrap_or_default();
                     let c = counts.get(&name).copied().unwrap_or_default();
                     SiteStatus {
-                        upstreams: strings(site.get("upstreams")),
+                        upstreams: upstream_urls(site.get("upstreams")),
                         upstream_health: health(&name),
                         mode: site.get("mode").and_then(Value::as_str).unwrap_or("detect").to_string(),
                         tls: match site.get("tls") {

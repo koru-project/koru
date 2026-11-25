@@ -75,6 +75,40 @@ impl std::fmt::Display for Upstream {
     }
 }
 
+/// One entry of `upstreams`: an address, or a table with its weight.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum RawUpstream {
+    Url(String),
+    Weighted(RawWeighted),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawWeighted {
+    url: String,
+    #[serde(default = "one")]
+    weight: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl RawUpstream {
+    pub fn parse(&self) -> Result<(Upstream, u32), String> {
+        match self {
+            RawUpstream::Url(url) => Ok((Upstream::parse(url)?, 1)),
+            RawUpstream::Weighted(RawWeighted { url, weight }) => {
+                if !(1..=balance::MAX_WEIGHT).contains(weight) {
+                    return Err(format!("upstream {url:?}: weight must be 1 to {}", balance::MAX_WEIGHT));
+                }
+                Ok((Upstream::parse(url)?, *weight))
+            }
+        }
+    }
+}
+
 /// Milliseconds on a clock that only moves forward; never 0.
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -95,6 +129,8 @@ struct Member {
     in_flight: Arc<AtomicUsize>,
     /// Its name in the balancing cookie and in hashes.
     tag: String,
+    /// Its share of requests; 1 unless set.
+    weight: u32,
 }
 
 /// The state of one upstream, for the admin interface.
@@ -105,6 +141,7 @@ pub struct MemberStatus {
     pub state: &'static str,
     /// Requests in progress on it.
     pub in_flight: usize,
+    pub weight: u32,
 }
 
 /// A group of interchangeable upstreams.
@@ -113,13 +150,24 @@ pub struct Pool {
     members: Vec<Member>,
     next: AtomicUsize,
     policy: Policy,
+    /// The order of turns when weights differ (see `balance::schedule`).
+    schedule: Vec<usize>,
+    /// Asked of every upstream now and then; the site's, or a route's own.
+    check: Option<HealthCheck>,
 }
 
 impl Pool {
     pub fn new(upstreams: Vec<Upstream>) -> Self {
+        Self::weighted(upstreams.into_iter().map(|u| (u, 1)).collect())
+    }
+
+    /// Upstreams with their weights.
+    pub fn weighted(upstreams: Vec<(Upstream, u32)>) -> Self {
+        let schedule = balance::schedule(&upstreams.iter().map(|(_, w)| *w).collect::<Vec<_>>());
         let members = upstreams
             .into_iter()
-            .map(|upstream| Member {
+            .map(|(upstream, weight)| Member {
+                weight,
                 tag: balance::tag(&[], &upstream.to_string()),
                 upstream,
                 resting_until: AtomicU64::new(0),
@@ -129,7 +177,17 @@ impl Pool {
                 in_flight: Arc::default(),
             })
             .collect();
-        Self { members, next: AtomicUsize::new(0), policy: Policy::default() }
+        Self { members, next: AtomicUsize::new(0), policy: Policy::default(), schedule, check: None }
+    }
+
+    /// Check the upstreams with `check`.
+    pub fn checked_by(mut self, check: Option<HealthCheck>) -> Self {
+        self.check = check;
+        self
+    }
+
+    pub fn health_check(&self) -> Option<&HealthCheck> {
+        self.check.as_ref()
     }
 
     /// Share requests by `policy`; `key` is the server's secret, which the
@@ -184,13 +242,13 @@ impl Pool {
     pub fn pick(&self, tried: &[usize], hint: &Hint<'_>) -> Option<usize> {
         let turn = self.next.fetch_add(1, Ordering::Relaxed);
         let now = now_ms();
-        let candidate = |i: usize| Candidate { index: i, tag: &self.members[i].tag, in_flight: self.members[i].in_flight.load(Ordering::Relaxed) };
+        let candidate = |i: usize| Candidate { index: i, tag: &self.members[i].tag, in_flight: self.members[i].in_flight.load(Ordering::Relaxed), weight: self.members[i].weight };
         let untried = (0..self.members.len()).filter(|i| !tried.contains(i));
         let up: Vec<_> = untried.clone().filter(|&i| self.usable(i, now)).map(candidate).collect();
         if !up.is_empty() {
-            return balance::choose(&self.policy, &up, hint, turn);
+            return balance::choose(&self.policy, &up, hint, turn, &self.schedule);
         }
-        balance::choose(&self.policy, &untried.map(candidate).collect::<Vec<_>>(), hint, turn)
+        balance::choose(&self.policy, &untried.map(candidate).collect::<Vec<_>>(), hint, turn, &self.schedule)
     }
 
     /// A connection to upstream `i` failed. True when this is news.
@@ -239,6 +297,7 @@ impl Pool {
             .map(|m| MemberStatus {
                 upstream: m.upstream.to_string(),
                 in_flight: m.in_flight.load(Ordering::Relaxed),
+                weight: m.weight,
                 state: if m.unhealthy.load(Ordering::Relaxed) {
                     "down"
                 } else if m.resting_until.load(Ordering::Relaxed) > now {
@@ -251,8 +310,17 @@ impl Pool {
     }
 }
 
-/// `[site.health_check]` as written in the file.
+/// A route's `health_check`: its own, or `false` for none where the site
+/// has one.
 #[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum RawRouteHealthCheck {
+    Switch(bool),
+    Settings(RawHealthCheck),
+}
+
+/// `[site.health_check]` (or a route's) as written in the file.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawHealthCheck {
     path: String,
@@ -349,12 +417,13 @@ impl BackgroundService for Checker {
                 _ = tick.tick() => {}
             }
             // A reload brings new sites with new pools; they start as
-            // healthy and are checked at once.
+            // healthy and are checked at once. Each pool by its own check:
+            // a route's upstreams may answer on another path, or not at all.
             let rt = self.runtime.load_full();
             for site in rt.sites.iter() {
-                let Some(check) = &site.health_check else { continue };
                 for which in site.pool_ids() {
                     let Some(pool) = site.pool(which) else { continue };
+                    let Some(check) = pool.health_check() else { continue };
                     for i in 0..pool.len() {
                         if !pool.claim_check(i, check.interval) {
                             continue;
@@ -369,7 +438,8 @@ impl BackgroundService for Checker {
 }
 
 async fn check_one(site: &Site, which: Option<usize>, i: usize, connector: &Connector, resolver: &Arc<Resolver>) {
-    let (Some(pool), Some(check)) = (site.pool(which), &site.health_check) else { return };
+    let Some(pool) = site.pool(which) else { return };
+    let Some(check) = pool.health_check() else { return };
     let upstream = pool.upstream(i);
     let result = probe(connector, resolver, upstream, check).await;
     match (pool.checked(i, result.is_ok(), check), result) {

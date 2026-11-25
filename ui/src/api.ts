@@ -56,7 +56,7 @@ export interface SiteStatus {
   name: string
   hosts: string[]
   upstreams: string[]
-  upstream_health: { upstream: string; state: 'up' | 'resting' | 'down' }[]
+  upstream_health: { upstream: string; state: 'up' | 'resting' | 'down'; weight: number }[]
   mode: 'off' | 'detect' | 'block'
   tls: 'none' | 'files' | 'acme' | 'on-demand'
   requests: number
@@ -245,11 +245,14 @@ export interface Challenge {
 }
 
 /** A site as written in the configuration file. */
+/** One upstream: its address, or a table with its share of requests. */
+export type UpstreamEntry = string | { url: string; weight?: number }
+
 export interface SiteConfig {
   /** The browser challenge: its mode alone, or a table. */
   challenge?: ChallengeMode | Challenge
   hosts: string[]
-  upstreams?: string[]
+  upstreams?: UpstreamEntry[]
   /** The policy alone, or a table (a cookie's name). */
   balance?: BalancePolicy | { policy: BalancePolicy; cookie?: string }
   retry?: Retry
@@ -349,7 +352,9 @@ export interface Route {
   /** Texts replaced in the HTML pages of root; a value may carry {nonce}. */
   substitute?: Record<string, string>
   browse?: boolean
-  upstreams?: string[]
+  upstreams?: UpstreamEntry[]
+  /** For the route's own upstreams: its own check, false for none, or the site's when absent. */
+  health_check?: HealthCheck | false
   root?: string
   index?: string[]
   fallback?: string

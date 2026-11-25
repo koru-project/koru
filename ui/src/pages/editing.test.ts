@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ambiguousPath, buildExclusion } from './ExcludeDialog'
-import { challengeOf, forKind, kindOf, tidy, tidyChallenge, policyOf, retryCauses, retryText } from './siteModel'
+import { challengeOf, forKind, kindOf, tidy, tidyChallenge, policyOf, retryCauses, retryText, tidyRoute, upstreamEntries, upstreamLines } from './siteModel'
 import { formatHeaders, parseHeaders } from '../components/ui'
 import type { Finding } from '../api'
 import { bytes, countryName, flag } from '../format'
@@ -292,5 +292,32 @@ describe('several upstreams', () => {
   it('a site that serves files has neither', () => {
     const site = forKind({ hosts: ['a.example'], root: '/srv', balance: 'random', retry: { on: [503] } }, 'files')
     expect('balance' in site || 'retry' in site).toBe(false)
+  })
+})
+
+describe('upstream weights', () => {
+  it('shows a weight as `weight=N` after the address', () => {
+    expect(upstreamLines(['http://a:1', { url: 'http://b:1', weight: 3 }, { url: 'http://c:1', weight: 1 }])).toEqual(['http://a:1', 'http://b:1 weight=3', 'http://c:1'])
+  })
+  it('writes a weight other than 1 as a table, and keeps lines it cannot read', () => {
+    expect(upstreamEntries(['http://a:1', ' http://b:1  weight = 3 ', 'http://c:1 weight=1', '', 'http://d:1 weight=x'])).toEqual([
+      'http://a:1',
+      { url: 'http://b:1', weight: 3 },
+      'http://c:1',
+      'http://d:1 weight=x',
+    ])
+    expect(tidy({ hosts: ['a'], upstreams: ['http://a:1 weight=2', 'http://b:1'] }).upstreams).toEqual([{ url: 'http://a:1', weight: 2 }, 'http://b:1'])
+  })
+})
+
+describe('a route with its own upstreams', () => {
+  it('has the site’s health check, its own, or none', () => {
+    const route = (health_check?: { path: string } | false) => tidyRoute({ path: '/api/*', upstreams: ['http://api:1'], health_check })
+    expect(route().health_check).toBeUndefined()
+    expect(route(false).health_check).toBe(false)
+    expect(route({ path: ' /ping ' }).health_check).toEqual({ path: '/ping' })
+    expect(route({ path: ' ' }).health_check).toBeUndefined()
+    // Without upstreams of its own there is nothing to check.
+    expect(tidyRoute({ path: '/x', root: '/srv', health_check: false }).health_check).toBeUndefined()
   })
 })

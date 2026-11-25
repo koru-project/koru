@@ -99,6 +99,8 @@ pub struct RawTable {
     suspect_rate: Option<u32>,
     suspect_secs: Option<u64>,
     allow_crawlers: Option<bool>,
+    #[serde(default)]
+    suspect_ja4: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,11 +118,14 @@ pub struct Settings {
     /// Let the crawlers of search engines through, once their address has
     /// been checked to be theirs.
     pub allow_crawlers: bool,
+    /// TLS fingerprints (JA4, whole or a start ending in `*`) whose
+    /// clients are suspect from their first request.
+    pub suspect_ja4: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { mode: Mode::Off, kind: Kind::Pow, difficulty: 16, valid: Duration::from_secs(12 * 3600), suspect_rate: 120, suspect_for: Duration::from_secs(900), allow_crawlers: true }
+        Self { mode: Mode::Off, kind: Kind::Pow, difficulty: 16, valid: Duration::from_secs(12 * 3600), suspect_rate: 120, suspect_for: Duration::from_secs(900), allow_crawlers: true, suspect_ja4: Vec::new() }
     }
 }
 
@@ -142,6 +147,7 @@ impl Settings {
         if t.suspect_secs == Some(0) {
             return Err("challenge.suspect_secs must be at least 1".into());
         }
+        crate::net::ja4::check_patterns(&t.suspect_ja4).map_err(|e| format!("challenge.suspect_ja4: {e}"))?;
         Ok(Self {
             mode: t.mode,
             kind: t.kind,
@@ -150,6 +156,7 @@ impl Settings {
             suspect_rate: t.suspect_rate.unwrap_or(default.suspect_rate),
             suspect_for: t.suspect_secs.map_or(default.suspect_for, Duration::from_secs),
             allow_crawlers: t.allow_crawlers.unwrap_or(default.allow_crawlers),
+            suspect_ja4: t.suspect_ja4,
         })
     }
 

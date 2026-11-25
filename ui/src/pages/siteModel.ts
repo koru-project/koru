@@ -71,7 +71,9 @@ export function challengeOf(site: Pick<SiteConfig, 'challenge'>): Challenge {
 /** As the file should have it: nothing when off with nothing else set, the
  *  mode alone when that is all there is, else the table. */
 export function tidyChallenge(c: Challenge): SiteConfig['challenge'] {
-  const out = Object.fromEntries(Object.entries(c).filter(([, v]) => v !== undefined && v !== '' && !(typeof v === 'number' && Number.isNaN(v)))) as Challenge
+  const ja4 = clean(c.suspect_ja4)
+  const entries: [string, unknown][] = Object.entries({ ...c, suspect_ja4: ja4.length ? ja4 : undefined })
+  const out = Object.fromEntries(entries.filter(([, v]) => v !== undefined && v !== '' && !(typeof v === 'number' && Number.isNaN(v)))) as Challenge
   if ((out.mode ?? 'off') === 'off') delete out.mode
   if (out.kind === 'pow') delete out.kind
   const keys = Object.keys(out)

@@ -70,6 +70,8 @@ enum Field {
     Cookie(String),
     Host,
     Body,
+    /// The JA4 fingerprint of the client's TLS hello; none over plain HTTP.
+    Ja4,
 }
 
 impl Field {
@@ -81,6 +83,7 @@ impl Field {
             "query" => Self::Query,
             "host" => Self::Host,
             "body" => Self::Body,
+            "ja4" => Self::Ja4,
             _ => {
                 if let Some(n) = named("header:") {
                     Self::Header(n)
@@ -147,6 +150,8 @@ pub struct View<'a> {
     pub client: Option<IpAddr>,
     /// The client's country, when it is known.
     pub country: Option<&'a str>,
+    /// The JA4 fingerprint of the connection's TLS hello.
+    pub ja4: Option<&'a str>,
 }
 
 /// The path as the server behind us is likely to resolve it: decoded,
@@ -251,6 +256,7 @@ impl When {
                 })
                 .collect(),
             Field::Host => vec![view.host.as_bytes().to_vec()],
+            Field::Ja4 => view.ja4.map(|f| vec![f.as_bytes().to_vec()]).unwrap_or_default(),
             Field::Body => {
                 if view.body.is_empty() { vec![] } else { vec![view.body.to_vec()] }
             }
@@ -379,7 +385,7 @@ mod tests {
     }
 
     fn view<'a>(method: &'a str, target: &'a str, headers: &'a http::HeaderMap, body: &'a [u8], client: &str) -> View<'a> {
-        View { method, target: target.as_bytes(), host: "example.com", headers, body, client: client.parse().ok(), country: None }
+        View { method, target: target.as_bytes(), host: "example.com", headers, body, client: client.parse().ok(), country: None, ja4: None }
     }
 
     fn decide(rules: &[Rule], v: &View<'_>) -> Option<(Action, String)> {

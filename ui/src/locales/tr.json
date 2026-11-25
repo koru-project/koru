@@ -139,6 +139,8 @@
     "banLift": "Yasağı kaldır"
   },
   "events": {
+    "ja4": "TLS parmak izi (JA4)",
+    "ja4Hint": "Bu TLS parmak izine sahip istemcilerin tüm olayları",
     "title": "Olaylar",
     "sub": "Saldırılar, reddedilen ve kaydedilen istekler; en yenisi en üstte.",
     "filters": "Olayları süz",
@@ -434,6 +436,8 @@
     "challengeKindHint_js": "Betiğin yalnızca çalışması yeter: ziyaretçi beklemez, betiği çalıştıran saldırgana da maliyeti olmaz.",
     "challengeDifficulty": "Zorluk",
     "challengeDifficultyHint": "Özetin başında olması gereken sıfır bit sayısı, 1-24; belirtilmezse 16. Her bir fazlası işi ikiye katlar.",
+    "challengeJa4": "Şüpheli TLS parmak izleri",
+    "challengeJa4Hint": "Her satıra bir JA4 parmak izi, tamamı ya da * ile biten başı: bunlara sahip istemciler ilk isteklerinden itibaren şüphelidir. İstemcilerinizin parmak izleri olay ve istek kayıtlarında görünür.",
     "challengeRate": "Bir istemciyi şüpheli yapan dakikadaki istek sayısı",
     "challengeRateHint": "Belirtilmezse 120; 0 hiçbir zaman. Bu sitede istemci adresi başına sayılır.",
     "challengeCrawlers": "Arama motoru tarayıcılarına izin ver (adları değil adresleri denetlenir)",

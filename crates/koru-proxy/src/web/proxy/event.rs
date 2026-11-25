@@ -103,6 +103,7 @@ pub(super) fn log_event(rt: &Runtime, site: &Site, session: &Session, client: Op
         "method": req.method.as_str(),
         "target": logged.target,
         "client_cert": peer_cert(session).map(|p| serde_json::json!({"subject": p.subject, "fingerprint": p.fingerprint})),
+        "ja4": ja4(session),
         "findings": findings,
     });
     if let Some(c) = rt.counters(site) {
@@ -159,6 +160,7 @@ impl KoruProxy {
             "duration_ms": ctx.started.map_or(0, |t| t.elapsed().as_millis() as u64),
             "upstream": ctx.upstream,
             "user_agent": header(http::header::USER_AGENT),
+            "ja4": ja4(session),
             "referer": logged.referer,
             "error": error.map(|e| e.to_string()),
         });

@@ -57,7 +57,8 @@ pub(super) async fn challenge(session: &mut Session, rt: &Runtime, site: &Site, 
     if settings.suspect_rate > 0 && state.over_rate(&site.name, ip, settings.suspect_rate) {
         state.suspect(&site.name, ip, settings.suspect_for);
     }
-    let suspect = state.is_suspect(&site.name, ip);
+    // A client whose TLS library is on the site's list is suspect at once.
+    let suspect = state.is_suspect(&site.name, ip) || ja4(session).is_some_and(|f| crate::net::ja4::listed(f, &settings.suspect_ja4));
     if mode == ch::Mode::Suspicious && !suspect {
         return Ok(false);
     }

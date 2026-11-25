@@ -321,3 +321,10 @@ describe('a route with its own upstreams', () => {
     expect(tidyRoute({ path: '/x', root: '/srv', health_check: false }).health_check).toBeUndefined()
   })
 })
+
+describe('the challenge’s fingerprints', () => {
+  it('keeps the lines filled in, and drops the list when none is', () => {
+    expect(tidyChallenge({ mode: 'suspicious', suspect_ja4: [' t13d1715h2_* ', '', 't12i*'] })).toEqual({ mode: 'suspicious', suspect_ja4: ['t13d1715h2_*', 't12i*'] })
+    expect(tidyChallenge({ mode: 'suspicious', suspect_ja4: ['', ' '] })).toBe('suspicious')
+  })
+})

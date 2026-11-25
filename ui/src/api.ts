@@ -142,6 +142,8 @@ export interface KoruEvent {
   client: string | null
   /** Two-letter country code, when a GeoIP database is configured. */
   country: string | null
+  /** The JA4 fingerprint of the client's TLS hello; none over plain HTTP. */
+  ja4: string | null
   method: string
   target: string
   detectors: string[]
@@ -170,6 +172,8 @@ export interface RequestRecord {
   duration_ms: number
   upstream: string | null
   user_agent: string | null
+  /** The JA4 fingerprint of the client's TLS hello. */
+  ja4?: string | null
   referer: string | null
   error: string | null
 }
@@ -183,6 +187,7 @@ export interface RequestFilter {
 
 export interface EventFilter {
   country?: string
+  ja4?: string
   site?: string
   action?: string
   client?: string
@@ -256,6 +261,8 @@ export interface Challenge {
   suspect_rate?: number
   suspect_secs?: number
   allow_crawlers?: boolean
+  /** TLS fingerprints (JA4, whole or a start ending in *) suspect from the first request. */
+  suspect_ja4?: string[]
 }
 
 /** A site as written in the configuration file. */

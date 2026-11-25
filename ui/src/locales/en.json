@@ -139,6 +139,8 @@
     "banLift": "Lift the ban"
   },
   "events": {
+    "ja4": "TLS fingerprint (JA4)",
+    "ja4Hint": "Every event from a client with this TLS fingerprint",
     "title": "Events",
     "sub": "Attacks, refusals and logged requests, newest first.",
     "filters": "Filter events",
@@ -434,6 +436,8 @@
     "challengeKindHint_js": "The script only has to run: no waiting for the visitor, no cost for an attacker who runs it.",
     "challengeDifficulty": "Difficulty",
     "challengeDifficultyHint": "Zero bits the hash must start with, 1 to 24; 16 unless set. Each one more doubles the work.",
+    "challengeJa4": "Suspect TLS fingerprints",
+    "challengeJa4Hint": "JA4 fingerprints, one per line, whole or a start ending in *: clients with them are suspect from their first request. The event and request logs show your clients' fingerprints.",
     "challengeRate": "Requests a minute that make a client suspicious",
     "challengeRateHint": "120 unless set; 0 never. Counted per client address on this site.",
     "challengeCrawlers": "Let search-engine crawlers through (their address is checked, not their name)",

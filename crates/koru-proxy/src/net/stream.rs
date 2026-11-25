@@ -753,44 +753,61 @@ impl ServerApp for Router {
         let Some(acceptor) = &self.acceptor else { return None };
 
         let on_demand = self.on_demand.as_ref().filter(|_| rt.on_demand_sites);
-        if !rt.streams.is_empty() || on_demand.is_some() {
-            match tokio::time::timeout(HELLO_WITHIN, Self::peek_hello(&mut l4)).await {
-                // Said nothing in time: not worth a handshake either.
-                Err(_) => return None,
-                Ok(record) => {
-                    let hello = record.as_deref().and_then(parse_hello).unwrap_or_default();
-                    // A certificate authority checking a TLS-ALPN-01 challenge.
-                    if on_demand.is_some() && hello.alpn.iter().any(|p| p == crate::certs::acme::ACME_TLS_ALPN) {
-                        if let Some(cert) = hello.name.as_deref().and_then(|n| self.alpn.get(n)) {
-                            Self::answer_challenge(*l4, cert).await;
-                        }
-                        return None;
+        // Every hello is looked at before the handshake: for its JA4
+        // fingerprint, and for pass-through and on-demand names. The
+        // handshake's time limit covers the wait for it, so a client that
+        // sends nothing is cut off at the same moment as before; with no
+        // limit set, a site with pass-through or on-demand names still
+        // gives it HELLO_WITHIN, as it always has.
+        let deadline = rt.handshake_timeout.or_else(|| (!rt.streams.is_empty() || on_demand.is_some()).then_some(HELLO_WITHIN)).map(|d| tokio::time::Instant::now() + d);
+        let record = match deadline {
+            Some(at) => match tokio::time::timeout_at(at, Self::peek_hello(&mut l4)).await {
+                Ok(record) => record,
+                Err(_) => {
+                    if rt.handshake_timeout.is_some() {
+                        crate::net::listeners::GATE.slow_handshake.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
-                    if let Some(name) = &hello.name
-                        && let Some(route) = rt.streams.iter().find(|r| r.matches(name))
-                    {
-                        self.pass_through(*l4, route, name, client, local).await;
-                        return None;
-                    }
-                    // A name for an on-demand site that no configured
-                    // certificate covers: make sure it has one before the
-                    // handshake, or end it.
-                    if let (Some(od), Some(name)) = (on_demand, &hello.name)
-                        && rt.sites.lookup(name).is_some_and(|s| s.on_demand_tls)
-                        && !self.certs.as_ref().is_some_and(|c| c.covers(name))
-                        && let Err(refusal) = od.prepare(name, client.map(|c| c.ip())).await
-                    {
-                        log::info!("on-demand: {name}: {refusal}");
-                        let _ = tokio::io::AsyncWriteExt::write_all(&mut *l4, &UNRECOGNIZED_NAME).await;
-                        return None;
-                    }
+                    log::debug!("no TLS hello from {client:?} in time");
+                    return None;
                 }
+            },
+            None => Self::peek_hello(&mut l4).await,
+        };
+        let ja4 = record.as_deref().and_then(crate::net::ja4::of_record);
+        if !rt.streams.is_empty() || on_demand.is_some() {
+            let hello = record.as_deref().and_then(parse_hello).unwrap_or_default();
+            // A certificate authority checking a TLS-ALPN-01 challenge.
+            if on_demand.is_some() && hello.alpn.iter().any(|p| p == crate::certs::acme::ACME_TLS_ALPN) {
+                if let Some(cert) = hello.name.as_deref().and_then(|n| self.alpn.get(n)) {
+                    Self::answer_challenge(*l4, cert).await;
+                }
+                return None;
+            }
+            if let Some(name) = &hello.name
+                && let Some(route) = rt.streams.iter().find(|r| r.matches(name))
+            {
+                self.pass_through(*l4, route, name, client, local).await;
+                return None;
+            }
+            // A name for an on-demand site that no configured
+            // certificate covers: make sure it has one before the
+            // handshake, or end it.
+            if let (Some(od), Some(name)) = (on_demand, &hello.name)
+                && rt.sites.lookup(name).is_some_and(|s| s.on_demand_tls)
+                && !self.certs.as_ref().is_some_and(|c| c.covers(name))
+                && let Err(refusal) = od.prepare(name, client.map(|c| c.ip())).await
+            {
+                log::info!("on-demand: {name}: {refusal}");
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut *l4, &UNRECOGNIZED_NAME).await;
+                return None;
             }
         }
         // A handshake that is opened and left costs a task and a descriptor
-        // for as long as it is let.
+        // for as long as it is let. The fingerprint goes with it to the
+        // callback that keeps it with the connection (`mtls::KeepPeerCert`).
+        let handshake = crate::net::ja4::HELLO.scope(ja4, acceptor.tls_handshake(*l4));
         let handshake = match rt.handshake_timeout {
-            Some(limit) => match tokio::time::timeout(limit, acceptor.tls_handshake(*l4)).await {
+            Some(limit) => match tokio::time::timeout_at(deadline.unwrap_or_else(|| tokio::time::Instant::now() + limit), handshake).await {
                 Ok(done) => done,
                 Err(_) => {
                     crate::net::listeners::GATE.slow_handshake.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -798,7 +815,7 @@ impl ServerApp for Router {
                     return None;
                 }
             },
-            None => acceptor.tls_handshake(*l4).await,
+            None => handshake.await,
         };
         match handshake {
             Ok(tls) => self.serve(Box::new(tls), shutdown).await,

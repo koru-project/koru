@@ -74,6 +74,11 @@ pub(super) fn tls_client(session: &Session) -> Option<&crate::access::mtls::TlsC
     session.digest()?.ssl_digest.as_ref()?.extension.get::<crate::access::mtls::TlsClient>()
 }
 
+/// The JA4 fingerprint of this connection's TLS hello; none over plain HTTP.
+pub(super) fn ja4(session: &Session) -> Option<&str> {
+    tls_client(session)?.ja4.as_deref()
+}
+
 /// The certificate the client presented on this connection, if any.
 pub(super) fn peer_cert(session: &Session) -> Option<&crate::access::mtls::PeerCert> {
     tls_client(session)?.cert.as_ref()

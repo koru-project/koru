@@ -622,6 +622,9 @@ export default function SiteEditor() {
                   <Field label={t('site.challengeRate')} htmlFor={`${id}-ch-rate`} hint={t('site.challengeRateHint')}>
                     <input id={`${id}-ch-rate`} type="number" min={0} placeholder="120" value={c.suspect_rate ?? ''} onChange={(e) => setC({ suspect_rate: e.target.value === '' ? undefined : Number(e.target.value) })} />
                   </Field>
+                  <Field label={t('site.challengeJa4')} htmlFor={`${id}-ch-ja4`} hint={t('site.challengeJa4Hint')}>
+                    <LinesInput id={`${id}-ch-ja4`} rows={2} value={c.suspect_ja4 ?? []} onChange={(v) => setC({ suspect_ja4: v })} placeholder="t13d1715h2_5b57614c22b0_3d5424432f57" />
+                  </Field>
                 </div>
                 <label className="check" style={{ marginTop: 12 }}>
                   <input type="checkbox" checked={c.allow_crawlers !== false} onChange={(e) => setC({ allow_crawlers: e.target.checked ? undefined : false })} />

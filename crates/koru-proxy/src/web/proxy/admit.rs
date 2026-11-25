@@ -257,6 +257,7 @@ impl KoruProxy {
                     body: session.get_buffered_body().map_or(&[][..], |b| b.as_ref()),
                     client,
                     country: country.as_deref(),
+                    ja4: ja4(session),
                 };
                 let mut logged = Vec::new();
                 let decision = rules::evaluate(&site.rules, &view, |r| logged.push(r));

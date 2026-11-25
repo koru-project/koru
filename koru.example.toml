@@ -421,6 +421,7 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # suspect_rate = 120          # requests a minute that make a client suspect; 0: never
 # suspect_secs = 900          # how long it stays suspect
 # allow_crawlers = true
+# suspect_ja4 = ["t13d1715h2_5b57614c22b0_3d5424432f57", "t12i*"]   # TLS fingerprints suspect from the first request (whole, or a start and *)
 # Passes are signed with a key made at each start, so a restart asks every
 # browser again; to keep them, and to share them between koru instances:
 # [server] challenge_secret_file = "/etc/koru/challenge-secret"   # openssl rand -hex 32
@@ -574,7 +575,7 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 #   methods, ip, not_ip
 #   country, not_country   two-letter codes (needs server.geoip_db); an
 #            address of unknown country is in none of them
-#   when     field = path | query | query:<name> | header:<name> | cookie:<name> | host | body
+#   when     field = path | query | query:<name> | header:<name> | cookie:<name> | host | body | ja4
 #            with one of: contains, equals, prefix, suffix (ignore case), regex, exists
 #            and optionally `not = true`
 # Block rules match the path after decoding and resolving `..`, ignoring case,
@@ -600,6 +601,17 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # name = "health check"
 # action = "allow"
 # path = "/health"
+#
+# `ja4` is the client's TLS fingerprint: what its TLS library offers, the
+# same whatever User-Agent it claims (see the event and access logs for
+# the fingerprints your clients have). None over plain HTTP; behind a CDN
+# or proxy that ends TLS, it is the proxy's.
+# [[site.rule]]
+# name = "a scraper's TLS library"
+# action = "block"
+# [[site.rule.when]]
+# field = "ja4"
+# equals = "t13d1715h2_5b57614c22b0_3d5424432f57"
 
 # Findings to ignore. `path` is exact, or a prefix when it ends in `*`;
 # `detectors` are names from the event log's "source" field; `locations` are

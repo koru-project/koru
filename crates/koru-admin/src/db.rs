@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 /// Bumped when the schema changes; older databases are upgraded in `open`.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS users (
@@ -80,6 +80,11 @@ fn create_schema(conn: &Connection) -> Result<()> {
     let has_country = conn.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'country'").and_then(|mut st| st.exists([])).map_err(db_err)?;
     if !has_country {
         conn.execute_batch("ALTER TABLE events ADD COLUMN country TEXT").map_err(db_err)?;
+    }
+    // Schema 3: the client's TLS fingerprint (JA4).
+    let has_ja4 = conn.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'ja4'").and_then(|mut st| st.exists([])).map_err(db_err)?;
+    if !has_ja4 {
+        conn.execute_batch("ALTER TABLE events ADD COLUMN ja4 TEXT").map_err(db_err)?;
     }
     Ok(())
 }
@@ -287,8 +292,8 @@ pub fn insert_events(conn: &mut Connection, batch: &[(i64, Value)]) -> Result<()
     {
         let mut st = tx
             .prepare_cached(
-                "INSERT OR IGNORE INTO events (id, time, site, host, action, reason, score, client, method, path, target, detectors, findings, country)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT OR IGNORE INTO events (id, time, site, host, action, reason, score, client, method, path, target, detectors, findings, country, ja4)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             )
             .map_err(db_err)?;
         for (time, e) in batch {
@@ -316,6 +321,7 @@ pub fn insert_events(conn: &mut Connection, batch: &[(i64, Value)]) -> Result<()
                 detectors,
                 findings.to_string(),
                 s("country"),
+                s("ja4"),
             ])
             .map_err(db_err)?;
         }
@@ -342,6 +348,8 @@ pub struct EventQuery {
     pub client: Option<String>,
     /// Two-letter country code of the client, such as `TR`.
     pub country: Option<String>,
+    /// The client's TLS fingerprint (JA4), exactly.
+    pub ja4: Option<String>,
     /// A detector name such as `sqli`.
     pub detector: Option<String>,
     /// Text found in the target, reason or event id.
@@ -367,6 +375,8 @@ pub struct Event {
     pub client: Option<String>,
     /// Two-letter country code, when a GeoIP database is configured.
     pub country: Option<String>,
+    /// The JA4 fingerprint of the client's TLS hello; none over plain HTTP.
+    pub ja4: Option<String>,
     pub method: String,
     pub target: String,
     pub detectors: Vec<String>,
@@ -402,10 +412,11 @@ fn row_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
         detectors: detectors.split(',').filter(|d| !d.is_empty()).map(str::to_string).collect(),
         findings: serde_json::from_str(&findings).unwrap_or(Value::Null),
         country: r.get(12)?,
+        ja4: r.get(13)?,
     })
 }
 
-const EVENT_COLUMNS: &str = "id, time, site, host, action, reason, score, client, method, target, detectors, findings, country";
+const EVENT_COLUMNS: &str = "id, time, site, host, action, reason, score, client, method, target, detectors, findings, country, ja4";
 
 pub fn query_events(conn: &Connection, q: &EventQuery) -> Result<EventPage> {
     let limit = q.limit.unwrap_or(50).clamp(1, 200) as usize;
@@ -423,6 +434,9 @@ pub fn query_events(conn: &Connection, q: &EventQuery) -> Result<EventPage> {
     }
     if let Some(v) = q.client.as_deref().filter(|v| !v.is_empty()) {
         add(" AND client = ?", v.to_string().into());
+    }
+    if let Some(v) = q.ja4.as_deref().filter(|v| !v.is_empty()) {
+        add(" AND ja4 = ?", v.to_string().into());
     }
     if let Some(v) = q.country.as_deref().filter(|v| !v.is_empty()) {
         add(" AND country = ?", v.to_ascii_uppercase().into());
@@ -664,6 +678,16 @@ mod tests {
         assert_eq!((stats.detectors[0].key.as_str(), stats.detectors[0].count), ("sqli", 5));
         assert_eq!(stats.paths[0].key, "/x");
         assert!(stats.countries.is_empty() && e.country.is_none(), "no GeoIP database: no countries");
+
+        // With a TLS fingerprint: kept, and searched by.
+        let mut printed = event("ja4e", "block", &["sqli"]);
+        printed["ja4"] = json!("t13d1516h2_8daaf6152771_e5627efa2ab1");
+        insert_events(&mut conn, &[(now, printed)]).unwrap();
+        assert_eq!(get_event(&conn, "ja4e").unwrap().unwrap().ja4.as_deref(), Some("t13d1516h2_8daaf6152771_e5627efa2ab1"));
+        let by_ja4 = query_events(&conn, &EventQuery { ja4: Some("t13d1516h2_8daaf6152771_e5627efa2ab1".into()), ..Default::default() }).unwrap();
+        assert_eq!(by_ja4.events.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["ja4e"]);
+        assert!(e.ja4.is_none());
+        conn.execute("DELETE FROM events WHERE id = 'ja4e'", []).unwrap();
 
         // With a country (and an older database brought up to date).
         let mut located = event("geo1", "block", &["sqli"]);

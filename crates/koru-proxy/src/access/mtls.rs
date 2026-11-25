@@ -233,6 +233,8 @@ pub struct TlsClient {
     /// The host name the connection was opened for (SNI).
     pub server_name: Option<String>,
     pub cert: Option<PeerCert>,
+    /// The JA4 fingerprint of the client's hello.
+    pub ja4: Option<String>,
 }
 
 /// Keeps each connection's client certificate and server name for the
@@ -243,7 +245,7 @@ pub struct KeepPeerCert;
 impl TlsAccept for KeepPeerCert {
     async fn handshake_complete_callback(&self, tls: &TlsRef) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         let cert = tls.peer_cert_chain_der().and_then(|c| PeerCert::new(c.to_vec()));
-        Some(Arc::new(TlsClient { server_name: tls.server_name().map(str::to_string), cert }))
+        Some(Arc::new(TlsClient { server_name: tls.server_name().map(str::to_string), cert, ja4: crate::net::ja4::current() }))
     }
 }
 

@@ -941,6 +941,44 @@ the same upstreams need the same secret to agree on the tags.
 
 Tested by `scripts/balance-test.sh`.
 
+### TLS fingerprints (JA4)
+
+`net/ja4.rs`: the fingerprint of the client's ClientHello, written from
+FoxIO's specification. JA4 itself is BSD 3-Clause (checked at FoxIO's
+repository on 2026-11-25; `NOTICE`); the rest of JA4+ (JA4H, JA4T, JA4S
+…) is patent-pending under a non-commercial licence and is not
+implemented.
+
+- **Where it comes from**: every HTTPS connection's first record is
+  peeked at before the handshake (`try_peek` is `read_exact` and rewind,
+  so a hello split across TCP segments is waited for). The peek counts
+  against `handshake_timeout`: a client that sends nothing is cut off at
+  the same moment as before. A hello larger than one record has no
+  fingerprint.
+- **How it reaches the request**: Pingora fills a connection's TLS data
+  only from the handshake-complete callback (`SslDigestExtension::set` is
+  private), so the fingerprint is put in a task-local around the
+  handshake and `mtls::KeepPeerCert` reads it there into `TlsClient`.
+  The callback runs inside the handshake's future as long as Pingora's
+  TLS offload is not used (koru does not use it); with it the
+  fingerprint would be missing, not wrong. Nothing is kept by socket
+  address, so the PROXY protocol, port reuse and keep-alive are no
+  concern.
+- **Used**: in the event and access logs (`ja4`), in the admin
+  interface (an event's fingerprint links to every event with it), in
+  rules (`field = "ja4"`), and by the browser challenge
+  (`suspect_ja4`: clients with these fingerprints are suspect from their
+  first request).
+- **Tested**: the specification's worked example in unit tests, GREASE
+  included; and `scripts/ja4-test.sh` captures the hellos of curl (with
+  OpenSSL 3.5's post-quantum key share, over 1,000 bytes) and Python's
+  ssl module, works out their JA4 with a separate Python reading of the
+  specification, and checks that koru reports the same.
+- **Limits**: behind a CDN or proxy that ends TLS, the fingerprint is
+  the proxy's. Fingerprints change when a TLS library is updated (about
+  yearly for browsers), so lists of them need looking after; the `*`
+  form (`t13d1516h2_*`) matches a family.
+
 ### Syslog
 
 `observe/syslog.rs`: `[server.syslog]` sends the event log, and the

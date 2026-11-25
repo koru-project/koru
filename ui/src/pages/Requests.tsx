@@ -228,6 +228,12 @@ function Row({ r, open, onToggle }: { r: RequestRecord; open: boolean; onToggle:
               </dd>
               <dt>{t('requests.userAgent')}</dt>
               <dd className="target">{r.user_agent ?? '—'}</dd>
+              {r.ja4 && (
+                <>
+                  <dt>{t('events.ja4')}</dt>
+                  <dd className="mono">{r.ja4}</dd>
+                </>
+              )}
               <dt>{t('requests.referer')}</dt>
               <dd className="target">{r.referer ?? '—'}</dd>
               {r.error && (

@@ -36,6 +36,9 @@ or only logs them while you find out what your traffic looks like.
 - A browser challenge (proof of work, or a plain script check) for
   everyone or only for suspicious clients, per site or per route: for a
   site under attack, or a sign-in page. No third-party CAPTCHA.
+- TLS fingerprints (JA4) of every HTTPS client, in the logs, in rules,
+  and for the challenge: a script is known by its TLS library, whatever
+  browser it claims to be.
 
 **Reverse proxy**
 
@@ -450,6 +453,7 @@ cargo clippy --all-targets
 scripts/smoke.sh                 # blocking, policy, rate limits by key, reload
 scripts/feeds-test.sh            # IP feeds: formats, rules, kept copies
 scripts/syslog-test.sh           # syslog over UDP, TCP and a Unix socket
+scripts/ja4-test.sh              # JA4 fingerprints of real clients, rules, challenge
 scripts/balance-test.sh          # balancing, weights, sticky sessions, retries, health checks per route, bans
 scripts/dns-providers-test.sh    # every DNS provider, against stand-ins
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket
@@ -493,5 +497,6 @@ a balancing policy, a detector.
 
 koru is licensed under the [Apache License 2.0](LICENSE). Its SQL
 injection and cross-site scripting detectors are ports of libinjection
-(BSD 3-Clause), and some word lists come from the OWASP Core Rule Set
-(Apache 2.0); [`NOTICE`](NOTICE) has their notices.
+(BSD 3-Clause), some word lists come from the OWASP Core Rule Set
+(Apache 2.0), and its TLS fingerprints follow FoxIO's JA4 (BSD 3-Clause);
+[`NOTICE`](NOTICE) has their notices.

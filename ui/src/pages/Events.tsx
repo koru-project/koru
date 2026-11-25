@@ -8,7 +8,7 @@ import { ActionBadge, Country, Empty, Notice, errorText } from '../components/ui
 import { dateTime } from '../format'
 import ExcludeDialog from './ExcludeDialog'
 
-const FILTER_KEYS = ['site', 'action', 'detector', 'client', 'country', 'q'] as const
+const FILTER_KEYS = ['site', 'action', 'detector', 'client', 'country', 'ja4', 'q'] as const
 // Requests first, then bans and certificates.
 const EVENT_ACTIONS = ['block', 'detect', 'pass', 'log', 'ban', 'tls-issued', 'tls-renewed', 'tls-failed', 'tls-refused', 'tls-rate-limited', 'tls-dropped']
 
@@ -251,6 +251,16 @@ function EventDetail({ e }: { e: KoruEvent }) {
             <dd>
               <Link to={`/events?${new URLSearchParams({ country: e.country })}`}>
                 <Country code={e.country} name />
+              </Link>
+            </dd>
+          </>
+        )}
+        {e.ja4 && (
+          <>
+            <dt>{t('events.ja4')}</dt>
+            <dd className="mono">
+              <Link to={`/events?${new URLSearchParams({ ja4: e.ja4 })}`} title={t('events.ja4Hint')}>
+                {e.ja4}
               </Link>
             </dd>
           </>

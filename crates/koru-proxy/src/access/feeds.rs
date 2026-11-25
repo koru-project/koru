@@ -199,7 +199,6 @@ pub struct Status {
 pub struct Feed {
     pub name: String,
     pub source: Source,
-    refresh: Mutex<Duration>,
     ranges: ArcSwap<Ranges>,
     status: Mutex<Status>,
     next: Mutex<Instant>,
@@ -225,8 +224,10 @@ fn now_secs() -> u64 {
 
 impl Feed {
     /// The feed `name` from `source`: the one already running when it has
-    /// the same source (a reload keeps its addresses), otherwise a new one,
-    /// with what the cache or the file holds.
+    /// the same source and cache (a reload keeps its addresses), otherwise
+    /// a new one, with what the cache or the file holds. Nothing running
+    /// is changed: a configuration that is only checked (`koru check`, the
+    /// admin's validation) and never applied leaves the live feeds alone.
     pub fn declare(name: &str, source: Source, refresh: Duration, cache_dir: Option<&Path>) -> Arc<Feed> {
         let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         reg.retain(|_, w| w.strong_count() > 0);
@@ -234,11 +235,8 @@ impl Feed {
             Source::Url(_) => cache_dir.map(|d| d.join(format!("{name}.txt"))),
             Source::File(_) => None,
         };
-        if let Some(feed) = reg.get(name).and_then(Weak::upgrade)
-            && feed.source == source
-            && feed.cache == cache
-        {
-            *feed.refresh.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = refresh;
+        let key = format!("{name}\0{source:?}\0{cache:?}");
+        if let Some(feed) = reg.get(&key).and_then(Weak::upgrade) {
             return feed;
         }
         let shown = match &source {
@@ -248,7 +246,6 @@ impl Feed {
         let feed = Arc::new(Feed {
             name: name.to_string(),
             source,
-            refresh: Mutex::new(refresh),
             ranges: ArcSwap::from_pointee(Ranges::default()),
             status: Mutex::new(Status { name: name.to_string(), source: shown, ..Status::default() }),
             next: Mutex::new(Instant::now()),
@@ -279,7 +276,7 @@ impl Feed {
                 }
             }
         }
-        reg.insert(name.to_string(), Arc::downgrade(&feed));
+        reg.insert(key, Arc::downgrade(&feed));
         feed
     }
 
@@ -289,6 +286,7 @@ impl Feed {
 
     pub fn status(&self) -> Status {
         let mut s = self.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        s.name = self.name.clone();
         s.entries = self.ranges.load().len();
         s
     }
@@ -328,12 +326,11 @@ impl Feed {
         *self.next.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now() + wait;
     }
 
-    /// Fetch or read the list again, if it is time.
-    pub async fn refresh(&self, http: &crate::upstreams::client::Client) {
+    /// Fetch or read the list again, if it is time; then wait `refresh`.
+    pub async fn refresh(&self, http: &crate::upstreams::client::Client, refresh: Duration) {
         if !self.due() {
             return;
         }
-        let refresh = *self.refresh.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match &self.source {
             Source::File(path) => {
                 self.again_in(refresh);
@@ -386,19 +383,27 @@ pub fn prometheus(feeds: &Feeds) -> String {
     names.sort();
     let mut out = String::from("# HELP koru_ip_feed_ranges Address ranges in force, by IP feed.\n# TYPE koru_ip_feed_ranges gauge\n");
     for name in &names {
-        out.push_str(&format!("koru_ip_feed_ranges{{feed=\"{name}\"}} {}\n", feeds[*name].status().entries));
+        out.push_str(&format!("koru_ip_feed_ranges{{feed=\"{name}\"}} {}\n", feeds[*name].feed.status().entries));
     }
     out.push_str("# HELP koru_ip_feed_age_seconds Since the list in force was read, by IP feed.\n# TYPE koru_ip_feed_age_seconds gauge\n");
     for name in &names {
-        if let Some(updated) = feeds[*name].status().updated {
+        if let Some(updated) = feeds[*name].feed.status().updated {
             out.push_str(&format!("koru_ip_feed_age_seconds{{feed=\"{name}\"}} {}\n", now_secs().saturating_sub(updated)));
         }
     }
     out
 }
 
+/// A feed as a configuration declares it: the feed, and how often this
+/// configuration has it fetched.
+#[derive(Debug, Clone)]
+pub struct Declared {
+    pub feed: Arc<Feed>,
+    pub refresh: Duration,
+}
+
 /// The feeds a configuration declares, by name.
-pub type Feeds = HashMap<String, Arc<Feed>>;
+pub type Feeds = HashMap<String, Declared>;
 
 /// Keeps the running configuration's feeds fresh.
 pub struct Updater {
@@ -415,10 +420,10 @@ impl pingora::services::background::BackgroundService for Updater {
                 _ = shutdown.changed() => return,
                 _ = tick.tick() => {}
             }
-            let feeds: Vec<Arc<Feed>> = self.runtime.load().feeds.values().cloned().collect();
-            for feed in feeds {
+            let feeds: Vec<Declared> = self.runtime.load().feeds.values().cloned().collect();
+            for d in feeds {
                 let http = self.http.clone();
-                tokio::spawn(async move { feed.refresh(&http).await });
+                tokio::spawn(async move { d.feed.refresh(&http, d.refresh).await });
             }
         }
     }
@@ -485,6 +490,8 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &again) && again.contains(ip("198.51.100.1")));
         let moved = Feed::declare("test-keep", Source::Url("https://other.example/".into()), DEFAULT_REFRESH, None);
         assert!(!moved.contains(ip("198.51.100.1")), "another source starts empty");
+        assert!(first.contains(ip("198.51.100.1")), "and the running one is left as it was");
+        assert!(Arc::ptr_eq(&first, &Feed::declare("test-keep", Source::Url("https://feed.example/keep".into()), DEFAULT_REFRESH, None)));
     }
 
     #[test]

@@ -166,9 +166,17 @@ impl KoruProxy {
         // API key, say. What the key is never goes into the event.
         if !trusted {
             let limits = site.rate_limits(site.route_for(path_and_query(session.req_header()).0));
-            let refused = limits.iter().find_map(|limit| limit.check_key(limit_key(limit, session.req_header(), client)?).err().map(|wait| (limit, wait)));
-            if let Some((limit, retry)) = refused {
-                strike(&rt, &site, session, client, Offence::RateLimit);
+            let refused = limits.iter().find_map(|limit| {
+                let key = limit_key(limit, session.req_header(), client)?;
+                limit.check_key(key).err().map(|wait| (limit, key, wait))
+            });
+            if let Some((limit, key, retry)) = refused {
+                // Only a refusal counted by the client's own address counts
+                // towards a ban: a key may be shared by many clients, or
+                // used up by someone else to get them banned.
+                if !crate::access::policy::is_value_key(key) {
+                    strike(&rt, &site, session, client, Offence::RateLimit);
+                }
                 let reason = match &limit.key {
                     crate::access::policy::LimitKey::Client => "rate limit exceeded".to_string(),
                     crate::access::policy::LimitKey::Header(n) => format!("rate limit exceeded (by header {n})"),

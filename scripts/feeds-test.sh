@@ -152,6 +152,14 @@ name = "tor"
 url = "https://check.torproject.org/torbulkexitlist"'
 check "a feed nobody declared"                    'no [[server.ip_feed]] is named "nope"' "$(bad "$feed" 'ip_deny = ["feed:nope"]')"
 check "a feed in an allow list"                   "feeds are for ip_deny and for rules" "$(bad "$feed" 'ip_allow = ["feed:tor"]')"
+check "a feed in an allow rule"                   "an allow rule does not take feeds" "$(bad "$feed" '[[site.rule]]
+name = "x"
+action = "allow"
+ip = ["feed:tor"]')"
+check "a feed in not_ip"                          "not_ip: feeds are not taken here" "$(bad "$feed" '[[site.rule]]
+name = "x"
+action = "block"
+not_ip = ["feed:tor"]')"
 check "fetched too often"                         "at least 600" "$(bad '[[server.ip_feed]]
 name = "tor"
 url = "https://example.com/x"

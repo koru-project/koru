@@ -175,7 +175,7 @@ pub(super) fn parse(raw: RawServer, has_ports: bool) -> Result<(Server, Option<R
             return invalid(format!("server.ip_feed {name}: declared twice"));
         }
         let feed = crate::access::feeds::Feed::declare(&name, source, refresh, raw.ip_feed_dir.as_deref().map(std::path::Path::new));
-        feeds.insert(name, feed);
+        feeds.insert(name, crate::access::feeds::Declared { feed, refresh });
     }
     let trusted_proxies = IpSet::parse(&raw.trusted_proxies).map_err(|e| ConfigError::Invalid(format!("server.trusted_proxies: {e}")))?;
     let proxy_protocol_from = IpSet::parse(&raw.proxy_protocol_from).map_err(|e| ConfigError::Invalid(format!("server.proxy_protocol_from: {e}")))?;

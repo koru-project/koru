@@ -76,7 +76,7 @@ impl IpSet {
             match e.strip_prefix("feed:") {
                 Some(name) => {
                     let feed = feeds.get(name).ok_or_else(|| format!("{e:?}: no [[server.ip_feed]] is named {name:?}"))?;
-                    set.feeds.push(feed.clone());
+                    set.feeds.push(feed.feed.clone());
                 }
                 None => set.nets.push(IpNet::parse(e)?),
             }
@@ -228,6 +228,11 @@ pub fn value_key(value: &[u8]) -> u128 {
     static STATE: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
     let state = STATE.get_or_init(std::collections::hash_map::RandomState::new);
     1 << 126 | u128::from(state.hash_one(value))
+}
+
+/// Whether a counter is a value's (see [`value_key`]) rather than an address's.
+pub fn is_value_key(key: u128) -> bool {
+    key >> 126 == 1
 }
 
 /// A request limit per client address, or per value of a header, cookie
@@ -442,7 +447,7 @@ mod tests {
         let v = value_key(b"key-1");
         assert_eq!(v, value_key(b"key-1"));
         assert_ne!(v, value_key(b"key-2"));
-        assert!(v >> 126 == 1);
+        assert!(is_value_key(v) && !is_value_key(RateLimit::key(ip("2001:db8::1"))) && !is_value_key(RateLimit::key(ip("198.51.100.1"))));
         assert!(RateLimit::key(ip("198.51.100.1")) >> 126 == 0 && RateLimit::key(ip("2001:db8::1")) >> 126 == 2);
         let r = RateLimit::new(1, 10).by(LimitKey::Header("x-api-key".into()));
         assert!(r.check_key(value_key(b"a")).is_ok());

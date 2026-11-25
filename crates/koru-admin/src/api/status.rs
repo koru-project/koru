@@ -177,7 +177,7 @@ pub(super) async fn status(State(s): State<S>, _: Authed) -> ApiResult<Status> {
             let mut feeds: Vec<IpFeed> = runtime
                 .feeds
                 .values()
-                .map(|f| f.status())
+                .map(|f| f.feed.status())
                 .map(|s| IpFeed { name: s.name, source: s.source, entries: s.entries, skipped: s.skipped, updated: s.updated, error: s.error })
                 .collect();
             feeds.sort_by(|a, b| a.name.cmp(&b.name));

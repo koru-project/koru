@@ -285,6 +285,16 @@ impl Rule {
             None => (p.to_ascii_lowercase().into_bytes(), false),
         });
         let methods: Vec<String> = raw.methods.iter().map(|m| m.to_ascii_uppercase()).collect();
+        // A feed may only make a rule match more: never decide who skips
+        // inspection (allow), nor, through `not_ip`, match everyone while
+        // it is empty.
+        let feeds_in = |list: &[String]| list.iter().any(|e| e.starts_with("feed:"));
+        if feeds_in(&raw.not_ip) {
+            return Err(err("not_ip: feeds are not taken here; a feed that failed to load would match every client".into()));
+        }
+        if raw.action == Action::Allow && feeds_in(&raw.ip) {
+            return Err(err("ip: an allow rule does not take feeds; a remote list should not decide who skips inspection".into()));
+        }
         let ip = IpSet::parse_with(&raw.ip, feeds).map_err(|e| err(format!("ip: {e}")))?;
         let not_ip = IpSet::parse_with(&raw.not_ip, feeds).map_err(|e| err(format!("not_ip: {e}")))?;
         let country = crate::access::geo::parse_countries(&raw.country).map_err(|e| err(format!("country: {e}")))?;

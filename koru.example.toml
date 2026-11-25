@@ -97,7 +97,7 @@ listen_http = ["0.0.0.0:8080"]
 # block_contact = "security@example.com"
 
 # IP feeds: address lists koru fetches and keeps fresh by itself, named in
-# a site's ip_deny or a rule's ip / not_ip as "feed:<name>". One address or
+# a site's ip_deny or a block or log rule's ip as "feed:<name>". One address or
 # CIDR block a line (comments after # or ;), or JSON lines with a "cidr"
 # (Spamhaus). A feed never matches a private, loopback or link-local
 # address (lists such as FireHOL's include 10.0.0.0/8), and blocks broader

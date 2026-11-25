@@ -1008,17 +1008,26 @@ log's JSON line, so a SIEM parses one format whichever way it arrives.
   `"truncated": true`; never cut into broken JSON.
 
 Tested by `scripts/syslog-test.sh` with UDP, TCP and Unix-socket
-receivers.
+receivers of its own, and once by hand against journald through
+`/dev/log` (priority, facility, identifier, PID and the JSON message all
+read correctly, 2026-11-25). Not yet against rsyslog, syslog-ng or a
+SIEM: what is said above of their framing and message size is from their
+documentation.
 
 ### IP feeds
 
 `access/feeds.rs`: `[[server.ip_feed]]` names a list at a URL or in a
-file; `ip_deny` and rules (`ip`, `not_ip`) take it as `"feed:<name>"`.
-Lists that let clients in or trust them (`ip_allow`, `ip_trust`,
-`trusted_proxies`) do not: a remote list should not decide who is
-trusted, and an allow list from a feed that failed to load would refuse
-everyone.
+file; `ip_deny` and the `ip` of block and log rules take it as
+`"feed:<name>"`. Nothing that lets clients in or trusts them does
+(`ip_allow`, `ip_trust`, `trusted_proxies`, allow rules): a remote list
+should not decide who is trusted, and an allow list from a feed that
+failed to load would refuse everyone. Nor does `not_ip`, which would
+match every client while its feed is empty.
 
+- **Tried on the real lists** (2026-11-25): koru fetched Spamhaus
+  `drop_v4.json` (1,459 ranges), Tor's exit list (598 ranges, from 1,254
+  addresses merged) and FireHOL level 1 (3,913 ranges, one too broad
+  passed over) over HTTPS with its own client.
 - **Formats**: one address or block a line, the first word of it, with
   `#` or `;` comments (Tor's exit list, Spamhaus `drop.txt`, FireHOL), or
   JSON lines with `cidr` (Spamhaus `drop_v4.json`, ending in a metadata
@@ -1062,7 +1071,9 @@ its own key, so on its own a limit by key only shares fairly among
 honest clients; `rate_limit` therefore takes a list, and every limit in
 it applies (a request refused by the second has used its turn in the
 first, as with nginx's `limit_req` lines). The key's value is never put
-in an event; the reason names the header, cookie or parameter. A zone
+in an event; the reason names the header, cookie or parameter. A refusal
+counted under a key does not count towards a ban (`[site.ban]`): a key
+may be shared, or used up by someone else to have its users banned. A zone
 is one limit, key included.
 
 ### Temporary bans

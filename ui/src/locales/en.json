@@ -63,7 +63,14 @@
     "block": "Blocked",
     "detect": "Detected",
     "pass": "Passed",
-    "log": "Logged"
+    "log": "Logged",
+    "ban": "Banned",
+    "tls-issued": "Certificate issued",
+    "tls-renewed": "Certificate renewed",
+    "tls-failed": "Certificate failed",
+    "tls-refused": "Certificate refused",
+    "tls-rate-limited": "Certificate held back",
+    "tls-dropped": "Certificate dropped"
   },
   "mode": {
     "off": "Off",

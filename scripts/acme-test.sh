@@ -48,6 +48,7 @@ cat > "$work/koru.toml" <<TOML
 [server]
 listen_http = ["127.0.0.1:5002"]
 listen_https = ["127.0.0.1:18445"]
+event_log = "$work/events.jsonl"
 
 [server.acme]
 dir = "$work/acme"
@@ -112,6 +113,10 @@ check "the account key stays private" "600" "$(stat -c %a "$work"/acme/account-*
 check "hook: ran, told what is new"   "issued hosts=acme.test,www.acme.test cert=$work/acme/certs/acme.test.crt key=$work/acme/certs/acme.test.key arg=arg one" "$(cat "$work/hook.log" 2>/dev/null)"
 check "notice: posted"                '/certificates {"cert_file":' "$(cat "$work/notice.log" 2>/dev/null)"
 check "notice: says which"            '"event":"issued","hosts":["acme.test","www.acme.test"]' "$(cat "$work/notice.log" 2>/dev/null)"
+check "event: issued, in the event log" '"action":"tls-issued"' "$(grep '"host":"acme.test, www.acme.test"' "$work/events.jsonl" 2>/dev/null)"
+check "event: for configured certificates" '"site":"acme"' "$(grep tls-issued "$work/events.jsonl" 2>/dev/null)"
+check "event: says until when"         "certificate issued, valid until 20" "$(grep tls-issued "$work/events.jsonl" 2>/dev/null)"
+check "event: in the admin interface's store" "tls-issued acme.test, www.acme.test" "$(python3 -I -c 'import sqlite3,sys; print("\n".join(" ".join(r) for r in sqlite3.connect(sys.argv[1]).execute("select action, host from events")))' "$work/admin.db" 2>&1)"
 check "account was saved"             "account-" "$(ls "$work/acme" 2>/dev/null | tr '\n' ' ')"
 names=$(openssl x509 -in "$work/acme/certs/acme.test.crt" -noout -ext subjectAltName 2>/dev/null | tr -d '\n')
 check "covers the first name"         "DNS:acme.test" "$names"
@@ -154,6 +159,7 @@ done
 sleep 1
 check "expiring certificate is renewed" "1" "$(grep -c 'requesting a certificate' "$work/koru3.log")"
 check "renewed one is from the authority" "Pebble" "$(openssl x509 -in "$work/acme/certs/acme.test.crt" -noout -issuer)"
+check "event: renewed"                  '"action":"tls-renewed"' "$(grep 'acme.test, www.acme.test' "$work/events.jsonl")"
 check "hook: told it was a renewal"   "renewed hosts=acme.test,www.acme.test" "$(tail -1 "$work/hook.log")"
 after=$(echo | openssl s_client -connect 127.0.0.1:18445 -servername acme.test 2>/dev/null | openssl x509 -noout -issuer 2>/dev/null)
 check "renewed one is served without a restart" "Pebble" "$after"

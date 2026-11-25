@@ -372,14 +372,8 @@ pub fn run_with(config: Config, config_path: Option<PathBuf>, extensions: Vec<Ex
                         .map(|(left, _)| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + left);
                     notifier.send(serde_json::json!({ "event": what, "on_demand": true, "name": name, "hosts": [name], "not_after": not_after, "detail": detail }));
                 }
-                events.load().events.write(serde_json::json!({
-                    "event_id": uuid::Uuid::new_v4().simple().to_string(),
-                    "action": format!("tls-{what}"),
-                    "site": "on-demand",
-                    "host": name,
-                    "reason": if detail.is_empty() { format!("certificate {what}") } else { detail.to_string() },
-                    "score": 0,
-                }));
+                let reason = if detail.is_empty() { format!("certificate {what}") } else { detail.to_string() };
+                events.load().record(crate::certs::event(what, "on-demand", &[name.to_string()], reason));
             });
             let od = ondemand::OnDemand::new(settings.clone(), &acme.dir, Arc::new(ondemand::HttpAsk(http.clone())), Arc::new(issuer), notify);
             sni.set_on_demand(od.clone());
@@ -445,7 +439,7 @@ pub fn run_with(config: Config, config_path: Option<PathBuf>, extensions: Vec<Ex
     if let (Some(settings), Some(resolver)) = (acme_settings, certs) {
         log::info!("acme: certificates from {} are kept in {}", settings.directory, settings.dir.display());
         let dns = settings.dns.clone().map(|dns| dns01::Publisher::new(dns, http.clone()));
-        server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake, dns, notifier, ari: acme::Ari::default(), account: tokio::sync::Mutex::new(None) }));
+        server.add_service(background_service("acme", AcmeManager { settings, sites: tls_sites.clone(), resolver, challenges, wake: acme_wake, dns, notifier, ari: acme::Ari::default(), account: tokio::sync::Mutex::new(None), events: runtime.clone(), copy_failing: Mutex::new(Default::default()) }));
     }
     if let Some(respawn) = respawn {
         server.add_service(background_service("upgrade signal", upgrade::OnSignal(respawn)));

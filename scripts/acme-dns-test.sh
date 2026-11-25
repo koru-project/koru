@@ -86,6 +86,7 @@ config() {
 cat > "$work/koru.toml" <<TOML
 [server]
 listen_https = ["127.0.0.1:18446"]
+event_log = "$work/events.jsonl"
 
 [server.acme]
 dir = "$work/acme"
@@ -154,6 +155,7 @@ check "export: and its key"                     "same" "$(cmp -s "$work/acme/cer
 check "export: with the mode asked for"         "640 640" "$(stat -c %a "$work/export/privkey.pem" "$work/export/fullchain.pem" | tr '\n' ' ')"
 check "export: nothing else in the directory"   "fullchain.pem privkey.pem" "$(ls -A "$work/export" | tr '\n' ' ')"
 check "export: said in the log"                 "copied to $work/export" "$(cat "$work/koru.log")"
+check "event: issued, and where it was copied"  "copied to $work/export" "$(grep '"action":"tls-issued"' "$work/events.jsonl" 2>/dev/null)"
 
 # A restart reuses the stored certificate.
 rm "$work/export/privkey.pem"
@@ -169,6 +171,8 @@ check "export: a missing copy is put back" "same" "$(cmp -s "$work/acme/certs/_.
 # keeps the certificate it has.
 kill $waf; wait $waf 2>/dev/null
 printf 'wrong-token\n' > "$work/token"
+# And a copy that cannot be written.
+rm "$work/export/privkey.pem"; chmod 555 "$work/export"
 config '
 [[site]]
 hosts = ["*.other.test"]
@@ -178,6 +182,11 @@ tls = "acme"'
 for i in $(seq 1 20); do grep -q 'Invalid access token' "$work/koru3.log" && break; sleep 1; done
 check "a refused token is reported"      "Cloudflare API: status 403: Invalid access token" "$(grep -m1 'Invalid access token' "$work/koru3.log")"
 check "existing certificate still served" "200" "$(curl -sk -o /dev/null -w '%{http_code}' $resolve https://sonarr.wild.test:18446/)"
+check "event: the failed order"          "Invalid access token" "$(grep '"action":"tls-failed"' "$work/events.jsonl")"
+check "event: … with the names"          '"host":"*.other.test"' "$(grep 'Invalid access token' "$work/events.jsonl")"
+check "event: the copy that failed"      "not copied to $work/export" "$(grep '"action":"tls-failed"' "$work/events.jsonl")"
+check "event: … only once"               "1" "$(grep -c 'not copied to' "$work/events.jsonl")"
+chmod 755 "$work/export"
 
 # The two generic providers, each for a wildcard of its own, with nothing
 # of Cloudflare's. A command of yours (as lego's exec provider calls it):

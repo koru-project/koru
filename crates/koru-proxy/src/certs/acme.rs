@@ -417,9 +417,19 @@ pub struct AcmeManager {
     pub notifier: Option<Notifier>,
     pub ari: Ari,
     pub account: tokio::sync::Mutex<Option<Account>>,
+    /// Where events go: the running configuration's event log.
+    pub events: crate::web::proxy::SharedRuntime,
+    /// Certificates whose copy for other services could not be written
+    /// last time: an event is written when a copy starts failing, not on
+    /// every pass while it does.
+    pub copy_failing: Mutex<std::collections::HashSet<String>>,
 }
 
 impl AcmeManager {
+    fn record(&self, what: &str, site: &TlsFiles, reason: String) {
+        self.events.load().record(crate::certs::event(what, "acme", &site.hosts, reason));
+    }
+
     async fn account(&self) -> Result<Account, String> {
         let mut cached = self.account.lock().await;
         if let Some(a) = cached.as_ref() {
@@ -529,10 +539,20 @@ impl AcmeManager {
     /// the next pass tries again.
     fn export(&self, site: &TlsFiles) {
         let Some(export) = self.settings.export_for(&site.cert) else { return };
-        match export.sync(Path::new(&site.cert), Path::new(&site.key)) {
+        let result = export.sync(Path::new(&site.cert), Path::new(&site.key));
+        let was_failing = {
+            let mut failing = self.copy_failing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if result.is_err() { !failing.insert(site.cert.clone()) } else { failing.remove(&site.cert) }
+        };
+        match result {
             Ok(true) => log::info!("acme: certificate for {} copied to {}", site.hosts.join(", "), export.dir.display()),
             Ok(false) => {}
-            Err(e) => log::error!("acme: the certificate for {} was not copied for other services: {e}", site.hosts.join(", ")),
+            Err(e) => {
+                log::error!("acme: the certificate for {} was not copied for other services: {e}", site.hosts.join(", "));
+                if !was_failing {
+                    self.record("failed", site, format!("not copied to {}: {e}", export.dir.display()));
+                }
+            }
         }
     }
 
@@ -552,10 +572,18 @@ impl AcmeManager {
                 .env("KORU_CERT_EXPORT_DIR", self.settings.export_for(&site.cert).map(|e| e.dir.display().to_string()).unwrap_or_default())
                 .stdin(std::process::Stdio::null());
             let shown = self.settings.hook.join(" ");
-            tokio::task::spawn_blocking(move || match command.status() {
-                Ok(s) if s.success() => log::info!("acme: hook `{shown}` ran"),
-                Ok(s) => log::warn!("acme: hook `{shown}` ended with {s}"),
-                Err(e) => log::warn!("acme: hook `{shown}` did not start: {e}"),
+            let (events, hosts) = (self.events.clone(), site.hosts.clone());
+            tokio::task::spawn_blocking(move || {
+                let failure = match command.status() {
+                    Ok(s) if s.success() => {
+                        log::info!("acme: hook `{shown}` ran");
+                        return;
+                    }
+                    Ok(s) => format!("hook `{shown}` ended with {s}"),
+                    Err(e) => format!("hook `{shown}` did not start: {e}"),
+                };
+                log::warn!("acme: {failure}");
+                events.load().record(crate::certs::event("failed", "acme", &hosts, failure));
             });
         }
         if let Some(notifier) = &self.notifier {
@@ -632,7 +660,18 @@ impl AcmeManager {
                     log::info!("acme: certificate for {names} stored in {}", site.cert);
                     // Before anyone is told: a hook finds the copy in place.
                     self.export(site);
-                    self.announce(site, if renewing { "renewed" } else { "issued" });
+                    let what = if renewing { "renewed" } else { "issued" };
+                    let until = validity(&site.cert).map(|(left, _)| crate::observe::events::rfc3339(SystemTime::now() + Duration::from_secs(left.max(0) as u64)));
+                    let mut reason = format!("certificate {what}");
+                    if let Some(until) = until {
+                        reason.push_str(&format!(", valid until {}", &until[..10]));
+                    }
+                    let copied = !self.copy_failing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&site.cert);
+                    if let Some(export) = self.settings.export_for(&site.cert).filter(|_| copied) {
+                        reason.push_str(&format!(", copied to {}", export.dir.display()));
+                    }
+                    self.record(what, site, reason);
+                    self.announce(site, what);
                 }
                 Err(e) => {
                     // Authorities rate-limit failed validations; back off
@@ -641,6 +680,7 @@ impl AcmeManager {
                     let wait = Duration::from_secs(3600 * (1u64 << (failures - 1).min(5)).min(24));
                     backoff.insert(site.cert.clone(), (Instant::now() + wait, failures));
                     log::error!("acme: {names}: {e}; next attempt in {} h", wait.as_secs() / 3600);
+                    self.record("failed", site, format!("{e}; next attempt in {} h", wait.as_secs() / 3600));
                 }
             }
         }

@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Info, OctagonAlert, ShieldAlert, ShieldCheck, ShieldOff, Eye, NotebookPen } from 'lucide-react'
+import { AlertTriangle, Ban, CheckCircle2, ChevronLeft, ChevronRight, Info, KeyRound, OctagonAlert, ShieldAlert, ShieldCheck, ShieldOff, Eye, NotebookPen } from 'lucide-react'
 import type { Action } from '../api'
 import { countryName, flag, number } from '../format'
 
@@ -126,9 +126,11 @@ export function Country({ code, name = false }: { code: string; name?: boolean }
 
 export function ActionBadge({ action }: { action: Action | string }) {
   const { t } = useTranslation()
-  const Icon = { block: ShieldAlert, detect: Eye, log: NotebookPen, pass: ShieldCheck }[action as Action] ?? Info
+  const Icon = { block: ShieldAlert, detect: Eye, log: NotebookPen, pass: ShieldCheck, ban: Ban }[action] ?? (action.startsWith('tls-') ? KeyRound : Info)
+  // Certificate events: good news, bad news, or neither.
+  const tone = { 'tls-issued': 'good', 'tls-renewed': 'good', 'tls-failed': 'bad', ban: 'block' }[action] ?? action
   return (
-    <span className={`badge ${action}`}>
+    <span className={`badge ${tone}`}>
       <Icon size={13} aria-hidden />
       {t(`action.${action}`, { defaultValue: action })}
     </span>

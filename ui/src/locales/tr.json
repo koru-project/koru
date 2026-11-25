@@ -63,7 +63,14 @@
     "block": "Engellendi",
     "detect": "Tespit edildi",
     "pass": "Geçti",
-    "log": "Kaydedildi"
+    "log": "Kaydedildi",
+    "ban": "Yasaklandı",
+    "tls-issued": "Sertifika alındı",
+    "tls-renewed": "Sertifika yenilendi",
+    "tls-failed": "Sertifika alınamadı",
+    "tls-refused": "Sertifika reddedildi",
+    "tls-rate-limited": "Sertifika bekletildi",
+    "tls-dropped": "Sertifika bırakıldı"
   },
   "mode": {
     "off": "Kapalı",

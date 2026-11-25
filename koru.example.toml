@@ -22,7 +22,8 @@ listen_http = ["0.0.0.0:8080"]
 # ports (on UDP, a v2 header on the first datagram of each flow at least).
 # Nobody else's is read.
 # proxy_protocol_from = ["10.0.0.5"]
-# One JSON line per event (attacks, refusals). Without it, events go to the
+# One JSON line per event (attacks, refusals, bans, certificates issued,
+# renewed or failing: `tls-…`). Without it, events go to the
 # process log. The file is reopened on SIGHUP, so rotate it and then signal.
 # event_log = "/var/log/koru/events.jsonl"
 # One JSON line per request (site, client, method, target, status, bytes,

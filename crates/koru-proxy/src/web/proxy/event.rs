@@ -105,13 +105,20 @@ pub(super) fn log_event(rt: &Runtime, site: &Site, session: &Session, client: Op
         "client_cert": peer_cert(session).map(|p| serde_json::json!({"subject": p.subject, "fingerprint": p.fingerprint})),
         "findings": findings,
     });
-    let mut event = event;
-    crate::observe::events::stamp(&mut event);
     if let Some(c) = rt.counters(site) {
         rt.telemetry.action(c, action);
     }
-    rt.telemetry.tap(&event);
-    rt.events.write(event);
+    rt.record(event);
+}
+
+impl Runtime {
+    /// Write an event to the event log and hand it to the admin
+    /// interface. Every event goes through here, whatever it is about.
+    pub fn record(&self, mut event: serde_json::Value) {
+        crate::observe::events::stamp(&mut event);
+        self.telemetry.tap(&event);
+        self.events.write(event);
+    }
 }
 
 pub(super) fn new_event_id() -> String {

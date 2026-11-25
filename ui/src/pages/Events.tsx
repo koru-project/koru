@@ -9,6 +9,8 @@ import { dateTime } from '../format'
 import ExcludeDialog from './ExcludeDialog'
 
 const FILTER_KEYS = ['site', 'action', 'detector', 'client', 'country', 'q'] as const
+// Requests first, then bans and certificates.
+const EVENT_ACTIONS = ['block', 'detect', 'pass', 'log', 'ban', 'tls-issued', 'tls-renewed', 'tls-failed', 'tls-refused', 'tls-rate-limited', 'tls-dropped']
 
 export default function Events() {
   const { t } = useTranslation()
@@ -94,7 +96,7 @@ export default function Events() {
           <label htmlFor="f-action">{t('events.action')}</label>
           <select id="f-action" value={filter.action ?? ''} onChange={(e) => set('action', e.target.value)}>
             <option value="">{t('events.any')}</option>
-            {['block', 'detect', 'pass', 'log'].map((a) => (
+            {EVENT_ACTIONS.map((a) => (
               <option key={a} value={a}>
                 {t(`action.${a}`)}
               </option>

@@ -1018,8 +1018,20 @@ sharing the store, or one that could not be written, is caught up with),
 and until the store has a certificate what is in the directory is left
 alone: files from another ACME client serve until koru's first one is
 there. The hook runs after the copy is in place and gets
-`KORU_CERT_EXPORT_DIR`. They cover configured certificates, not on-demand ones. And for a service
-that does run its own ACME client behind a route: `https_redirect` leaves
+`KORU_CERT_EXPORT_DIR`. They cover configured certificates, not on-demand
+ones.
+
+Each certificate's story is in the event log and on the admin's Events
+page, with the site `acme` and the names as host: `tls-issued` and
+`tls-renewed` (until when, and where it was copied), and `tls-failed` for
+an order that failed (with the authority's or the DNS provider's words,
+and when the next attempt is), a copy that could not be written (once
+when it starts failing, not on every pass) and a hook that failed. A
+renewal done by another koru sharing the store is that koru's event.
+On-demand certificates have their own `tls-…` events (below); both go
+through `Runtime::record`, as every event does.
+
+And for a service that does run its own ACME client behind a route: `https_redirect` leaves
 `/.well-known/acme-challenge/` alone, so the authority's check over plain
 HTTP reaches it (koru's own challenges are answered before any of this).
 

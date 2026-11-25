@@ -1436,8 +1436,16 @@ Asked for and not built yet, with how each would be done.
   confirm an injection) and to rewrite pages; it means buffering or
   scanning every response, at a real cost in latency and memory.
 
-## Open questions
+## Licence
 
-- Licence for koru: deliberately unset for now.
+Apache-2.0 (decided 2026-11-25), as Pingora and Caddy: permissive, so
+companies can run and build on it, with a patent grant that MIT and BSD
+lack. Code ported from others keeps its licence and notice (`NOTICE`):
+libinjection (BSD-3-Clause) in the SQLi and XSS detectors, CRS word lists
+(Apache-2.0). GPL and AGPL sources are not copied in (see Workspace).
+Dependencies are all permissive; the container images carry `LICENSE`
+and `NOTICE` in `/usr/share/doc/koru/`.
 
-Decided against: a detector-only mode speaking SafeLine's T1K protocol.
+## Decided against
+
+- A detector-only mode speaking SafeLine's T1K protocol.

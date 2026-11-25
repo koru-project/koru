@@ -50,6 +50,7 @@ FROM ${RUNTIME_IMAGE} AS lite
 COPY --from=build-lite /out/koru /usr/local/bin/koru
 COPY --from=build-lite /out/var/lib/koru /var/lib/koru
 COPY koru.example.toml /usr/share/koru/koru.example.toml
+COPY LICENSE NOTICE /usr/share/doc/koru/
 USER 65532:65532
 EXPOSE 8080 8443
 ENTRYPOINT ["/usr/local/bin/koru"]
@@ -59,6 +60,7 @@ FROM ${RUNTIME_IMAGE} AS full
 COPY --from=build-full /out/koru /usr/local/bin/koru
 COPY --from=build-full /out/var/lib/koru /var/lib/koru
 COPY koru.example.toml /usr/share/koru/koru.example.toml
+COPY LICENSE NOTICE /usr/share/doc/koru/
 USER 65532:65532
 EXPOSE 8080 8443 9443
 ENTRYPOINT ["/usr/local/bin/koru"]

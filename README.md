@@ -12,7 +12,6 @@ or only logs them while you find out what your traffic looks like.
 > tests, but koru has not yet run in front of real traffic or under load,
 > and its ACME, DNS-provider and OIDC support has only been tested against
 > stand-ins. Start in `detect` mode, on something you can roll back.
-> No licence has been chosen yet.
 
 ## What it does
 
@@ -483,3 +482,10 @@ The workspace:
 [`docs/design.md`](docs/design.md) says what each directory holds and
 where a change goes: a site setting, a check on requests, a DNS provider,
 a balancing policy, a detector.
+
+## Licence
+
+koru is licensed under the [Apache License 2.0](LICENSE). Its SQL
+injection and cross-site scripting detectors are ports of libinjection
+(BSD 3-Clause), and some word lists come from the OWASP Core Rule Set
+(Apache 2.0); [`NOTICE`](NOTICE) has their notices.

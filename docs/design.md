@@ -1058,6 +1058,35 @@ match every client while its feed is empty.
 
 Tested by `scripts/feeds-test.sh`.
 
+### Rewriting proxied answers
+
+`web/rewrite.rs` and `web/proxy/substitute.rs`: `substitute` on a site
+or route that forwards rewrites what the upstream answers, as nginx's
+`sub_filter` and Caddy's `replace` do (and as it already did for the
+files of `root`, which now go through the same code).
+
+- **Which answers**: those whose media type is in `substitute_types`
+  (`text/html` unless set; `*` for any), not to HEAD, not 101, 204 or
+  304. The upstream is asked for an uncompressed answer (`Accept-Encoding:
+  identity`); one that comes compressed all the same is passed on as it
+  is, since texts cannot be found in it. Pingora compresses for the
+  client after the body filter, so `compress` still works.
+- **Streaming**: the body is never held whole. A piece is passed on up
+  to where a text could still begin, and at most one text's length less
+  one byte is held for the next piece, so a text split between pieces is
+  found (tested a byte at a time, and with a 2.6 MB page in 4 KiB
+  pieces). Aho-Corasick finds all texts in one pass.
+- **Headers**: `Content-Length` and `Accept-Ranges` go, an HTTP/1 client
+  gets the body chunked, and a strong `ETag` becomes weak, as Pingora's
+  own compression does.
+- **Once or every time**: each text once at its first occurrence, as
+  nginx does by default and as `substitute` on files always has; with
+  `substitute_all`, every occurrence. `{nonce}` is the response's nonce,
+  the same as in the response headers. A route's texts replace the
+  site's.
+
+Tested by `scripts/rewrite-test.sh`.
+
 ### Routes by method, header, query and cookie
 
 A route is chosen by its path, and also by `methods` and `when`

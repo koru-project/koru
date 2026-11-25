@@ -416,6 +416,8 @@
     "routeRegex": "Ya da bir düzenli ifade",
     "routeRegexHint": "Yolun yerine. ^ ve $ ile sabitlenmedikçe yolun herhangi bir yerinde eşleşir.",
     "substitute": "HTML sayfalarında değiştirilen metinler",
+    "substituteProxyHint": "Her satıra bir tane, metin: yerine geçecek değer biçiminde; üst sunucunun yanıtında (dosyada substitute_types başka bir şey demedikçe HTML): ör. iç bir ada verilen bağlantılar. Üst sunucudan sıkıştırılmamış yanıt istenir; site sıkıştırıyorsa koru yeniden sıkıştırır. {nonce}, yanıt başlıklarındaki nonce'tur.",
+    "substituteAll": "Yalnız ilkini değil, her geçtiği yeri değiştir",
     "substituteHint": "Her satıra bir tane, metin: yerine geçecek değer biçiminde. Her biri ilk geçtiği yerde bir kez değiştirilir. {nonce} her yanıt için üretilen rastgele bir değerdir; yanıt başlıklarındaki {nonce} ile aynıdır. Bu sayfalar hiçbir zaman önbelleğe alınmaz.",
     "precompressed": "Kabul eden istemcilere sıkıştırılmış kopyaları gönder (app.js yanındaki app.js.br, .zst ya da .gz)",
     "browse": "Dizin dosyası olmayan klasörleri listele",

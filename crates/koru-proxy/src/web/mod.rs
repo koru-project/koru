@@ -3,4 +3,5 @@
 pub mod blockpage;
 pub mod files;
 pub mod proxy;
+pub mod rewrite;
 pub mod route;

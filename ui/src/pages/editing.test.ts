@@ -230,10 +230,11 @@ describe('tidy: files served as an app', () => {
     expect(out.substitute).toEqual({ __NONCE__: '{nonce}' })
     expect(out.route).toEqual([
       { path: '/assets/*', root: '/srv/app', precompressed: true, browse: true, compress: false, substitute: { __V__: '7' } },
-      { path: '/api/*', upstreams: ['http://api'] },
+      // A proxied route keeps its texts: they rewrite what its upstream answers.
+      { path: '/api/*', upstreams: ['http://api'], substitute: { a: 'b' } },
     ])
     const proxied = tidy({ hosts: ['a'], upstreams: ['http://x'], precompressed: true, browse: true, substitute: { a: 'b' } })
-    expect(proxied).toEqual({ hosts: ['a'], upstreams: ['http://x'], rule: [], exclude: [] })
+    expect(proxied).toEqual({ hosts: ['a'], upstreams: ['http://x'], substitute: { a: 'b' }, rule: [], exclude: [] })
   })
 })
 
@@ -338,5 +339,16 @@ describe('a route chosen by more than its path', () => {
       upstreams: ['http://v2:1'],
     })
     expect(tidyRoute({ path: '', when: [{ field: 'cookie:canary', equals: 'yes' }], upstreams: ['http://c:1'] })).toEqual({ when: [{ field: 'cookie:canary', equals: 'yes' }], upstreams: ['http://c:1'] })
+  })
+})
+
+describe('substitute on a proxied site', () => {
+  it('is kept for a site that forwards, with its every-time flag', () => {
+    const out = tidy({ hosts: ['a'], upstreams: ['http://x'], substitute: { 'http://internal': 'https://example.com' }, substitute_all: true })
+    expect(out.substitute).toEqual({ 'http://internal': 'https://example.com' })
+    expect(out.substitute_all).toBe(true)
+    expect(tidy({ hosts: ['a'], upstreams: ['http://x'], substitute_all: true }).substitute_all).toBeUndefined()
+    expect(forKind({ hosts: ['a'], redirect: 'https://b', substitute: { a: 'b' } }, 'redirect').substitute).toBeUndefined()
+    expect(tidyRoute({ path: '/api/*', upstreams: ['http://y'], substitute: { a: 'b' }, substitute_all: true })).toMatchObject({ substitute: { a: 'b' }, substitute_all: true })
   })
 })

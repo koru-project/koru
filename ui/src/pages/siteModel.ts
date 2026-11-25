@@ -52,13 +52,14 @@ export function forKind(site: SiteConfig, kind: Kind): SiteConfig {
     for (const k of ['upstreams', 'balance', 'retry', 'health_check', 'upstream_tls_verify', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'request_headers'] as const) delete out[k]
   }
   if (kind !== 'files') {
-    for (const k of ['root', 'index', 'fallback', 'browse', 'precompressed', 'substitute'] as const) delete out[k]
+    for (const k of ['root', 'index', 'fallback', 'browse', 'precompressed'] as const) delete out[k]
   }
   if (kind !== 'redirect') {
     delete out.redirect
     delete out.redirect_status
   } else {
     delete out.route
+    for (const k of ['substitute', 'substitute_all', 'substitute_types'] as const) delete out[k]
   }
   return out
 }
@@ -119,8 +120,12 @@ export function tidyRoute(r: Route): Route {
     if (r.fallback?.trim()) route.fallback = r.fallback.trim()
     if (r.browse) route.browse = true
     if (r.precompressed) route.precompressed = true
-    const substitute = tidyHeaders(r.substitute)
-    if (substitute) route.substitute = substitute
+  }
+  // Texts replaced in its files, or in what its upstream answers.
+  const substitute = r.redirect?.trim() ? undefined : tidyHeaders(r.substitute)
+  if (substitute) {
+    route.substitute = substitute
+    if (r.substitute_all) route.substitute_all = true
   }
   const auth = tidyAuth(r.basic_auth)
   if (auth) route.basic_auth = auth
@@ -181,9 +186,11 @@ export function tidy(site: SiteConfig): SiteConfig {
   else delete out.challenge
   if (!out.root || !out.browse) delete out.browse
   if (!out.root || !out.precompressed) delete out.precompressed
-  const substitute = out.root ? tidyHeaders(out.substitute) : undefined
+  const substitute = out.redirect ? undefined : tidyHeaders(out.substitute)
   if (substitute) out.substitute = substitute
   else delete out.substitute
+  if (!substitute || !out.substitute_all) delete out.substitute_all
+  if (!substitute) delete out.substitute_types
   const pages = Object.entries(tidyHeaders(out.error_pages) ?? {}).filter(([, file]) => file)
   if (pages.length) out.error_pages = Object.fromEntries(pages)
   else delete out.error_pages

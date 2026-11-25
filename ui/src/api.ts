@@ -289,6 +289,10 @@ export interface SiteConfig {
   precompressed?: boolean
   /** Texts replaced in the HTML pages of root; a value may carry {nonce}. */
   substitute?: Record<string, string>
+  /** Replace every occurrence, not only the first. */
+  substitute_all?: boolean
+  /** Media types of upstream answers that are rewritten; text/html when absent. */
+  substitute_types?: string[]
   /** Status to file, for the answers koru writes itself. */
   error_pages?: Record<string, string>
   basic_auth?: BasicAuth
@@ -377,6 +381,8 @@ export interface Route {
   precompressed?: boolean
   /** Texts replaced in the HTML pages of root; a value may carry {nonce}. */
   substitute?: Record<string, string>
+  /** Replace every occurrence, not only the first. */
+  substitute_all?: boolean
   browse?: boolean
   upstreams?: UpstreamEntry[]
   /** For the route's own upstreams: its own check, false for none, or the site's when absent. */

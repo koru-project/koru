@@ -22,6 +22,7 @@ mod gate;
 mod inspect;
 mod request;
 mod serve;
+mod substitute;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::net::IpAddr;
@@ -164,6 +165,8 @@ impl KoruProxy {
 
 #[derive(Default)]
 pub struct Ctx {
+    /// Rewrites this answer's body (`substitute` on a proxied answer).
+    rewriter: Option<crate::web::rewrite::Rewriter>,
     site: Option<Arc<Site>>,
     /// The address the request is attributed to.
     client: Option<IpAddr>,
@@ -376,7 +379,8 @@ impl ProxyHttp for KoruProxy {
     }
 
     async fn upstream_request_filter(&self, session: &mut Session, upstream: &mut pingora::http::RequestHeader, ctx: &mut Self::CTX) -> Result<()> {
-        self.tell_upstream(session, upstream, ctx).await
+        self.tell_upstream(session, upstream, ctx).await?;
+        substitute::ask_plain(upstream, ctx)
     }
 
     async fn response_filter(&self, session: &mut Session, response: &mut ResponseHeader, ctx: &mut Self::CTX) -> Result<()> {
@@ -401,7 +405,12 @@ impl ProxyHttp for KoruProxy {
         if let Some(cookie) = ctx.sticky.take() {
             response.append_header(http::header::SET_COOKIE, cookie)?;
         }
-        Ok(())
+        substitute::begin(session, response, ctx)
+    }
+
+    async fn response_body_filter(&self, _session: &mut Session, body: &mut Option<Bytes>, end_of_stream: bool, ctx: &mut Self::CTX) -> Result<Option<Duration>> {
+        substitute::body(body, end_of_stream, ctx);
+        Ok(None)
     }
 
     async fn upstream_response_filter(&self, session: &mut Session, response: &mut ResponseHeader, ctx: &mut Self::CTX) -> Result<()> {

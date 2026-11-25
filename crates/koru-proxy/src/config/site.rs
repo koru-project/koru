@@ -137,9 +137,15 @@ pub(super) struct RawSite {
     /// Serve `file.br`, `file.zst` or `file.gz` when it is there.
     #[serde(default)]
     precompressed: bool,
-    /// Texts replaced in the HTML pages of `root`.
+    /// Texts replaced in the HTML pages of `root`, or in what the
+    /// upstreams answer.
     #[serde(default)]
     substitute: std::collections::BTreeMap<String, String>,
+    /// Replace every occurrence, not only the first.
+    #[serde(default)]
+    substitute_all: bool,
+    /// The media types of upstream answers that are rewritten.
+    substitute_types: Option<Vec<String>>,
     #[serde(default)]
     compress: bool,
     #[serde(default)]
@@ -250,6 +256,10 @@ pub struct Site {
     /// Headers set on what goes to the upstream, and on what comes back.
     pub request_headers: HeaderOps,
     pub response_headers: HeaderOps,
+    /// Texts replaced in what the upstreams answer (a route may have its own).
+    pub proxy_substitute: crate::web::route::Substitute,
+    /// The media types of upstream answers that are rewritten.
+    pub substitute_types: Vec<String>,
     /// A directory to serve instead of forwarding.
     pub files: Option<Files>,
     /// Compress responses for clients that accept it.
@@ -562,10 +572,18 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
     if rs.browse && rs.root.is_none() {
         return invalid(format!("site {label}: browse lists the directories of `root`; the site has none"));
     }
-    if (rs.precompressed || !rs.substitute.is_empty()) && rs.root.is_none() {
-        return invalid(format!("site {label}: precompressed and substitute are for the files of `root`; the site has none"));
+    if rs.precompressed && rs.root.is_none() {
+        return invalid(format!("site {label}: precompressed is for the files of `root`; the site has none"));
     }
-    let substitute = crate::web::route::Substitute::parse(&rs.substitute).map_err(at)?;
+    if (!rs.substitute.is_empty() || rs.substitute_all || rs.substitute_types.is_some()) && redirect.is_some() {
+        return invalid(format!("site {label}: a site with `redirect` answers by itself; substitute does not apply"));
+    }
+    let substitute = crate::web::route::Substitute::parse(&rs.substitute).map_err(at)?.every_time(rs.substitute_all);
+    let substitute_types: Vec<String> = rs.substitute_types.clone().unwrap_or_else(|| vec!["text/html".into()]).iter().map(|t| t.trim().to_ascii_lowercase()).collect();
+    if substitute_types.is_empty() || substitute_types.iter().any(|t| t != "*" && (t.split('/').count() != 2 || t.contains(' '))) {
+        return invalid(format!("site {label}: substitute_types are media types such as text/html, or \"*\""));
+    }
+    let proxy_substitute = substitute.clone();
     let files = rs.root.as_deref().map(|root| Files::parse_with(root, rs.index.as_deref(), rs.fallback.as_deref(), rs.browse)).transpose().map_err(at)?.map(|f| f.with(substitute, rs.precompressed));
     let error_pages = ErrorPages::load(&rs.error_pages).map_err(|e| at(format!("error_pages: {e}")))?;
     let basic_auth = rs.basic_auth.map(BasicAuth::parse).transpose().map_err(|e| at(format!("basic_auth: {e}")))?.map(Arc::new);
@@ -732,6 +750,8 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
         ban,
         request_headers,
         response_headers,
+        proxy_substitute,
+        substitute_types,
         files,
         compress: rs.compress,
         error_pages,

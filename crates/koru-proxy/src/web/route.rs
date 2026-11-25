@@ -53,9 +53,12 @@ pub struct RawRoute {
     /// client accepts it.
     #[serde(default)]
     pub precompressed: bool,
-    /// Texts replaced in the HTML pages of `root`.
+    /// Texts replaced in the HTML pages of `root`, or in what the
+    /// upstream answers.
     #[serde(default)]
     pub substitute: BTreeMap<String, String>,
+    /// Replace every occurrence, not only the first.
+    pub substitute_all: Option<bool>,
     pub basic_auth: Option<RawBasicAuth>,
     pub forward_auth: Option<RawRouteForwardAuth>,
     pub upstream_tls_verify: Option<bool>,
@@ -382,10 +385,15 @@ impl HeaderOps {
     }
 }
 
-/// `substitute`: texts replaced in the HTML pages a directory serves, each
-/// once, at its first occurrence. A replacement may carry `{nonce}`.
+/// `substitute`: texts replaced in the HTML pages a directory serves, or
+/// in what an upstream answers (`web::rewrite`): each once, at its first
+/// occurrence, or every time with `substitute_all`. A replacement may
+/// carry `{nonce}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Substitute(Vec<(Vec<u8>, String)>);
+pub struct Substitute {
+    pairs: Vec<(Vec<u8>, String)>,
+    pub all: bool,
+}
 
 impl Substitute {
     pub fn parse(map: &BTreeMap<String, String>) -> Result<Self, String> {
@@ -399,20 +407,29 @@ impl Substitute {
                 return Err(format!("substitute: the replacement for {find:?} contains a text to replace"));
             }
         }
-        Ok(Self(map.iter().map(|(find, with)| (find.clone().into_bytes(), with.clone())).collect()))
+        Ok(Self { pairs: map.iter().map(|(find, with)| (find.clone().into_bytes(), with.clone())).collect(), all: false })
+    }
+
+    /// Replace every occurrence, not only the first.
+    pub fn every_time(mut self, all: bool) -> Self {
+        self.all = all;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.pairs.is_empty()
     }
 
-    pub fn apply(&self, mut page: Vec<u8>, nonce: &Nonce) -> Vec<u8> {
-        for (find, with) in &self.0 {
-            if let Some(at) = page.windows(find.len()).position(|w| w == find.as_slice()) {
-                page.splice(at..at + find.len(), with.replace(NONCE, nonce.get()).into_bytes());
-            }
+    /// The texts and their replacements for one answer, `{nonce}` filled in.
+    pub fn pairs(&self, nonce: &Nonce) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.pairs.iter().map(|(find, with)| (find.clone(), with.replace(NONCE, nonce.get()).into_bytes())).collect()
+    }
+
+    pub fn apply(&self, page: Vec<u8>, nonce: &Nonce) -> Vec<u8> {
+        match crate::web::rewrite::Rewriter::new(self.pairs(nonce), self.all) {
+            Some(mut r) => r.feed(&page, true).to_vec(),
+            None => page,
         }
-        page
     }
 }
 
@@ -523,6 +540,8 @@ pub struct Route {
     pub path: RoutePath,
     /// Methods it takes; any when empty.
     pub methods: Vec<String>,
+    /// Texts replaced in what its upstream answers; the site's when absent.
+    pub proxy_substitute: Option<Substitute>,
     /// Conditions on the request beyond its path, all of which must hold.
     pub when: Vec<crate::access::rules::When>,
     /// Its own upstreams; the site's when absent.
@@ -593,8 +612,11 @@ impl Route {
         if raw.root.is_some() && !raw.request_headers.is_empty() {
             return Err(at("request_headers do not apply to files".into()));
         }
-        if (raw.precompressed || !raw.substitute.is_empty()) && raw.root.is_none() {
-            return Err(at("precompressed and substitute are for the files of `root`; this route has none".into()));
+        if raw.precompressed && raw.root.is_none() {
+            return Err(at("precompressed is for the files of `root`; this route has none".into()));
+        }
+        if (!raw.substitute.is_empty() || raw.substitute_all.is_some()) && redirect.is_some() {
+            return Err(at("a redirect answers by itself; substitute does not apply".into()));
         }
         if raw.browse && raw.root.is_none() {
             return Err(at("browse lists the directories of `root`; this route has none".into()));
@@ -603,7 +625,9 @@ impl Route {
         if retry.is_some() && (raw.root.is_some() || redirect.is_some()) {
             return Err(at("retry is for requests sent to upstreams; this route sends none".into()));
         }
-        let substitute = Substitute::parse(&raw.substitute).map_err(at)?;
+        let substitute = Substitute::parse(&raw.substitute).map_err(at)?.every_time(raw.substitute_all.unwrap_or(false));
+        // Proxied answers on this route: its own texts, when it has them.
+        let proxy_substitute = (raw.root.is_none() && !substitute.is_empty()).then(|| substitute.clone());
         let files = raw.root.as_deref().map(|root| Files::parse_with(root, raw.index.as_deref(), raw.fallback.as_deref(), raw.browse)).transpose().map_err(at)?.map(|f| f.with(substitute, raw.precompressed));
         let basic_auth = raw.basic_auth.map(BasicAuth::parse).transpose().map_err(|e| at(format!("basic_auth: {e}")))?.map(Arc::new);
         let forward_auth = match raw.forward_auth {
@@ -643,6 +667,7 @@ impl Route {
             redirect,
             methods,
             when,
+            proxy_substitute,
             request_headers: HeaderOps::parse(&raw.request_headers).map_err(|e| at(format!("request_headers: {e}")))?,
             response_headers: HeaderOps::parse_response(&raw.response_headers).map_err(|e| at(format!("response_headers: {e}")))?,
         })

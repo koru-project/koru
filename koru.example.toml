@@ -325,6 +325,17 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # Cache-Control: no-cache unless response_headers say otherwise.
 # substitute = { "__CSP_NONCE__" = "{nonce}" }
 #
+# On a site (or route) that forwards, `substitute` rewrites what the
+# upstream answers, as nginx's sub_filter: links to an internal name, a
+# nonce put into a page the application cannot change. HTML only unless
+# substitute_types says otherwise; the upstream is asked for an
+# uncompressed answer (koru compresses it again where `compress` is on).
+# Each text is replaced once, at its first occurrence, unless
+# substitute_all = true. The body streams through; nothing is held whole.
+# substitute = { "http://internal.example" = "https://example.com" }
+# substitute_all = true
+# substitute_types = ["text/html", "application/javascript"]   # default ["text/html"]; "*" for any
+#
 # upstream_tls_verify = false              # HTTPS upstream with a self-signed certificate: encrypt, but do not check who answers
 #
 # Instead of upstreams, answer everything with a redirect. Placeholders:

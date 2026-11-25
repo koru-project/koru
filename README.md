@@ -62,7 +62,8 @@ or only logs them while you find out what your traffic looks like.
   retries on another when one answers 5xx or not at all, and health
   checks, per site or per route.
 - Static files with optional directory listings, response compression
-  (zstd, brotli, gzip), custom error pages.
+  (zstd, brotli, gzip), custom error pages; texts replaced in proxied
+  answers as they stream through (as nginx's `sub_filter`).
 - Access control: basic authentication, forward authentication (ask
   another service), client certificates (mTLS) with koru's own CA.
 - TCP pass-through by server name on the HTTPS port, with the PROXY
@@ -455,6 +456,7 @@ scripts/smoke.sh                 # blocking, policy, rate limits by key, reload
 scripts/feeds-test.sh            # IP feeds: formats, rules, kept copies
 scripts/syslog-test.sh           # syslog over UDP, TCP and a Unix socket
 scripts/ja4-test.sh              # JA4 fingerprints of real clients, rules, challenge
+scripts/rewrite-test.sh          # texts replaced in proxied answers
 scripts/balance-test.sh          # balancing, weights, sticky sessions, retries, health checks per route, bans
 scripts/dns-providers-test.sh    # every DNS provider, against stand-ins
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket

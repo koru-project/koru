@@ -340,10 +340,16 @@ export default function SiteEditor() {
               <Field label={t('site.fallback')} htmlFor={`${id}-fb`} hint={t('site.fallbackHint')}>
                 <input id={`${id}-fb`} type="text" className="mono" placeholder="/index.html" value={draft.fallback ?? ''} onChange={(e) => set({ fallback: e.target.value })} />
               </Field>
-              <Field label={t('site.substitute')} htmlFor={`${id}-sub`} hint={t('site.substituteHint')}>
-                <HeadersInput id={`${id}-sub`} value={draft.substitute} onChange={(v) => set({ substitute: v })} placeholder="__CSP_NONCE__: {nonce}" />
-              </Field>
               </>
+            )}
+            {kind !== 'redirect' && (
+              <Field label={t('site.substitute')} htmlFor={`${id}-sub`} hint={t(kind === 'proxy' ? 'site.substituteProxyHint' : 'site.substituteHint')}>
+                <HeadersInput id={`${id}-sub`} value={draft.substitute} onChange={(v) => set({ substitute: v })} placeholder={kind === 'proxy' ? 'http://internal.example: https://example.com' : '__CSP_NONCE__: {nonce}'} />
+                <label className="check" style={{ marginTop: 6 }}>
+                  <input type="checkbox" checked={draft.substitute_all ?? false} onChange={(e) => set({ substitute_all: e.target.checked || undefined })} />
+                  {t('site.substituteAll')}
+                </label>
+              </Field>
             )}
             {kind === 'redirect' && (
               <>
@@ -946,11 +952,13 @@ export default function SiteEditor() {
                             <input id={`${rid}-fb`} type="text" className="mono" placeholder="/index.html" value={r.fallback ?? ''} onChange={(e) => upd({ fallback: e.target.value })} />
                           </Field>
                         )}
-                        {r.root && (
-                          <Field label={t('site.substitute')} htmlFor={`${rid}-sub`} hint={t('site.substituteHint')}>
-                            <HeadersInput id={`${rid}-sub`} value={r.substitute} onChange={(v) => upd({ substitute: v })} placeholder="__CSP_NONCE__: {nonce}" />
-                          </Field>
-                        )}
+                        <Field label={t('site.substitute')} htmlFor={`${rid}-sub`} hint={t(r.root ? 'site.substituteHint' : 'site.substituteProxyHint')}>
+                          <HeadersInput id={`${rid}-sub`} value={r.substitute} onChange={(v) => upd({ substitute: v })} placeholder={r.root ? '__CSP_NONCE__: {nonce}' : 'http://internal.example: https://example.com'} />
+                          <label className="check" style={{ marginTop: 6 }}>
+                            <input type="checkbox" checked={r.substitute_all ?? false} onChange={(e) => upd({ substitute_all: e.target.checked || undefined })} />
+                            {t('site.substituteAll')}
+                          </label>
+                        </Field>
                         <Field label={t('site.challenge')} htmlFor={`${rid}-ch`} hint={t('site.routeChallengeHint')}>
                           <select id={`${rid}-ch`} value={r.challenge ?? ''} onChange={(e) => upd({ challenge: (e.target.value || undefined) as ChallengeMode | undefined })}>
                             <option value="">{t('site.asSite')}</option>

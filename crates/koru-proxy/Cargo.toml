@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aho-corasick.workspace = true
 koru-engine.workspace = true
 pingora.workspace = true
 arc-swap.workspace = true

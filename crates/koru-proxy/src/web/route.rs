@@ -59,6 +59,8 @@ pub struct RawRoute {
     pub substitute: BTreeMap<String, String>,
     /// Replace every occurrence, not only the first.
     pub substitute_all: Option<bool>,
+    /// Keep its answers in the cache, or not; the site's choice when absent.
+    pub cache: Option<bool>,
     pub basic_auth: Option<RawBasicAuth>,
     pub forward_auth: Option<RawRouteForwardAuth>,
     pub upstream_tls_verify: Option<bool>,
@@ -542,6 +544,8 @@ pub struct Route {
     pub methods: Vec<String>,
     /// Texts replaced in what its upstream answers; the site's when absent.
     pub proxy_substitute: Option<Substitute>,
+    /// Cached or not; the site's choice when absent.
+    pub cache: Option<bool>,
     /// Conditions on the request beyond its path, all of which must hold.
     pub when: Vec<crate::access::rules::When>,
     /// Its own upstreams; the site's when absent.
@@ -621,6 +625,9 @@ impl Route {
         if raw.browse && raw.root.is_none() {
             return Err(at("browse lists the directories of `root`; this route has none".into()));
         }
+        if raw.cache == Some(true) && (raw.root.is_some() || redirect.is_some()) {
+            return Err(at("cache keeps what upstreams answer; this route sends nothing to one".into()));
+        }
         let retry = raw.retry.as_ref().map(crate::upstreams::retry::RawRetry::parse).transpose().map_err(at)?;
         if retry.is_some() && (raw.root.is_some() || redirect.is_some()) {
             return Err(at("retry is for requests sent to upstreams; this route sends none".into()));
@@ -668,6 +675,7 @@ impl Route {
             methods,
             when,
             proxy_substitute,
+            cache: raw.cache,
             request_headers: HeaderOps::parse(&raw.request_headers).map_err(|e| at(format!("request_headers: {e}")))?,
             response_headers: HeaderOps::parse_response(&raw.response_headers).map_err(|e| at(format!("response_headers: {e}")))?,
         })

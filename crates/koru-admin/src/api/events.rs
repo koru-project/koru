@@ -52,6 +52,25 @@ pub(super) async fn ban_lift(State(s): State<S>, Authed(user): Authed, client: C
     Ok(Json(BanLifted { lifted }))
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct CachePurge {
+    /// The site's name: its first host.
+    pub site: String,
+}
+
+/// Forget everything the response cache holds for a site.
+#[utoipa::path(post, path = "/api/v1/cache/purge", tag = "status", request_body = CachePurge, responses((status = 200, body = Object, description = "{purged: true}")))]
+pub(super) async fn cache_purge(State(s): State<S>, Authed(user): Authed, client: Client, Json(body): Json<CachePurge>) -> ApiResult<serde_json::Value> {
+    let site = body.site.trim().to_string();
+    if !s.handles.runtime.load().sites.iter().any(|x| x.name == site) {
+        return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "no such site"));
+    }
+    koru_proxy::web::proxy::cache::purge(&site);
+    let (name, ip) = (user.name, client.ip.to_string());
+    db(&s, move |c| db::audit(c, &name, Some(&ip), "purge cache", &site)).await?;
+    Ok(Json(serde_json::json!({ "purged": true })))
+}
+
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct StatsQuery {

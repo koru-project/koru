@@ -43,6 +43,7 @@ const SITE_ORDER: &[&str] = &[
     "substitute",
     "substitute_all",
     "substitute_types",
+    "cache",
     "redirect",
     "redirect_status",
     "connect_timeout_secs",
@@ -113,7 +114,7 @@ const TABLE_KEYS: &[&str] = &["rate_limit", "health_check", "request_headers", "
 /// Lists of tables that are left out when empty.
 const LIST_KEYS: &[&str] = &["exclude", "rule", "route"];
 
-const ROUTE_ORDER: &[&str] = &["path", "path_regex", "methods", "upstreams", "balance", "retry", "health_check", "root", "index", "fallback", "browse", "strip_prefix", "rewrite", "redirect", "redirect_status", "request_headers", "response_headers", "basic_auth", "forward_auth", "upstream_tls_verify", "mode", "inspect_body", "compress", "substitute", "substitute_all", "connect_timeout_secs", "read_timeout_secs", "write_timeout_secs", "max_body_size", "log_query", "log_path", "rate_limit"];
+const ROUTE_ORDER: &[&str] = &["path", "path_regex", "methods", "upstreams", "balance", "retry", "health_check", "root", "index", "fallback", "browse", "strip_prefix", "rewrite", "redirect", "redirect_status", "request_headers", "response_headers", "basic_auth", "forward_auth", "upstream_tls_verify", "mode", "inspect_body", "compress", "substitute", "substitute_all", "cache", "connect_timeout_secs", "read_timeout_secs", "write_timeout_secs", "max_body_size", "log_query", "log_path", "rate_limit"];
 const FORWARD_ORDER: &[&str] = &["url", "copy_headers", "timeout_secs", "tls_verify"];
 const AUTH_ORDER: &[&str] = &["realm", "users"];
 const HEALTH_ORDER: &[&str] = &["path", "interval_secs", "timeout_secs", "unhealthy_after", "healthy_after"];

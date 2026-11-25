@@ -1058,6 +1058,45 @@ match every client while its feed is empty.
 
 Tested by `scripts/feeds-test.sh`.
 
+### Response cache
+
+`web/proxy/cache.rs`, on Pingora's cache layer (its `cache` feature),
+not a cache of koru's own: a hit goes through the same `response_filter`,
+body filter and compression as an answer from the upstream, so response
+headers, `{nonce}`, `substitute` and `compress` apply to it unchanged,
+and Pingora brings revalidation, HEAD from GET, ranges from the stored
+whole, and a lock so that one request fills an entry while the others
+wait. Checked in Pingora's source (2026-11-25): the lookup runs after
+`request_filter` (every check runs on a hit), and the copy is taken after
+`upstream_response_filter` and before `response_filter` (nothing per
+response is stored).
+
+- **What is kept**: only what the upstream marks cacheable (no default
+  lifetime). Never answers with `Set-Cookie`, that vary by more than
+  `Accept-Encoding` (Pingora ignores `Vary` unless told), or to requests
+  with `Authorization`; nothing on a site or route behind `basic_auth`,
+  `forward_auth` or client certificates; only GET and HEAD.
+- **Key**: the site, its generation, the upstreams the request goes to,
+  the host, and the path and query as forwarded. Routes chosen by a
+  header or cookie on the same URL therefore never share an entry, and a
+  reload that moves routes changes nothing.
+- **Encoding**: the upstream is asked for a plain answer and the stored
+  copy is plain; each client gets it compressed as it accepts. An answer
+  compressed all the same is not stored.
+- **Store**: Pingora's `MemCache` with its simple LRU eviction manager,
+  bounded by `server.cache.size` (bodies; headers are not counted), and
+  `max_object` per answer. Pingora marks `MemCache` as meant for tests;
+  it is a map behind a lock, which is what koru's scale needs, and the
+  bound is what it lacked on its own. Memory only: a restart starts
+  empty, and the size is fixed at first use.
+- **Purge**: per site, by moving it to a new generation (the admin's
+  `POST /api/v1/cache/purge`, a button in the site editor); the old
+  entries are never found again and age out of the LRU.
+- **Seen**: `cache` (`hit`, `miss`, `stale`, `revalidated`) in the access
+  log, `koru_cache_requests_total` in the metrics.
+
+Tested by `scripts/cache-test.sh`.
+
 ### Rewriting proxied answers
 
 `web/rewrite.rs` and `web/proxy/substitute.rs`: `substitute` on a site

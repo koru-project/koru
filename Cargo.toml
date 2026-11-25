@@ -59,7 +59,7 @@ time = "0.3"
 toml_edit = "0.23"
 utoipa = "5"
 # Git pin: early_body_buffer (hold the body until the WAF decides) is on main but not in a crates.io release yet (0.9.1 lacks it).
-pingora = { git = "https://github.com/cloudflare/pingora", rev = "3f87e92c982ee27c714506e16ae362776faea4aa", default-features = false, features = ["proxy", "rustls", "early_body_buffer"] }
+pingora = { git = "https://github.com/cloudflare/pingora", rev = "3f87e92c982ee27c714506e16ae362776faea4aa", default-features = false, features = ["proxy", "rustls", "early_body_buffer", "cache"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

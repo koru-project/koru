@@ -293,6 +293,8 @@ export interface SiteConfig {
   substitute_all?: boolean
   /** Media types of upstream answers that are rewritten; text/html when absent. */
   substitute_types?: string[]
+  /** Keep answers the upstream marks cacheable (needs [server.cache]). */
+  cache?: boolean
   /** Status to file, for the answers koru writes itself. */
   error_pages?: Record<string, string>
   basic_auth?: BasicAuth
@@ -383,6 +385,8 @@ export interface Route {
   substitute?: Record<string, string>
   /** Replace every occurrence, not only the first. */
   substitute_all?: boolean
+  /** Cached or not; the site's choice when absent. */
+  cache?: boolean
   browse?: boolean
   upstreams?: UpstreamEntry[]
   /** For the route's own upstreams: its own check, false for none, or the site's when absent. */
@@ -598,6 +602,7 @@ export const api = {
   onDemand: () => call<OnDemandState | null>('GET', '/tls/on-demand'),
   bans: () => call<Ban[]>('GET', '/bans'),
   liftBan: (site: string, client: string) => call<{ lifted: boolean }>('POST', '/bans/lift', { site, client }),
+  purgeCache: (site: string) => call<{ purged: boolean }>('POST', '/cache/purge', { site }),
   traffic: (minutes: number) => call<{ minutes: MinuteCounts[] }>('GET', `/traffic${query({ minutes })}`),
   events: (f: EventFilter, before?: string | null, limit = 50) => call<EventPage>('GET', `/events${query({ ...f, before, limit })}`),
   event: (id: string) => call<KoruEvent>('GET', `/events/${encodeURIComponent(id)}`),

@@ -1885,6 +1885,7 @@ dependencies = [
 name = "koru-proxy"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "arc-swap",
  "argon2",
  "async-trait",

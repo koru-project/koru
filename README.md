@@ -61,6 +61,8 @@ or only logs them while you find out what your traffic looks like.
   (sticky sessions), with weights; failover when one refuses connections,
   retries on another when one answers 5xx or not at all, and health
   checks, per site or per route.
+- A response cache in memory, for what upstreams mark cacheable, with
+  every check still run on every request.
 - Static files with optional directory listings, response compression
   (zstd, brotli, gzip), custom error pages; texts replaced in proxied
   answers as they stream through (as nginx's `sub_filter`).
@@ -432,7 +434,7 @@ tuning the engine, so expect lower numbers on traffic it has not seen.
 ## What it does not do (yet)
 
 - HTTP/3, inspection of TCP and UDP traffic (it is forwarded as it is),
-  response caching, FastCGI.
+  a cache on disk (it is in memory), FastCGI.
 - State shared between several koru: rate limits, bans and the browser
   challenge's suspects are each process's own.
 - Roles in the admin interface: every admin can change everything.
@@ -457,6 +459,7 @@ scripts/feeds-test.sh            # IP feeds: formats, rules, kept copies
 scripts/syslog-test.sh           # syslog over UDP, TCP and a Unix socket
 scripts/ja4-test.sh              # JA4 fingerprints of real clients, rules, challenge
 scripts/rewrite-test.sh          # texts replaced in proxied answers
+scripts/cache-test.sh            # the response cache: what is kept, checks on hits
 scripts/balance-test.sh          # balancing, weights, sticky sessions, retries, health checks per route, bans
 scripts/dns-providers-test.sh    # every DNS provider, against stand-ins
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket

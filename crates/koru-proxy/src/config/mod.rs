@@ -27,6 +27,7 @@ use crate::certs::tls::TlsFiles;
 pub use crate::upstreams::pool::Upstream;
 
 pub use admin::{AdminSettings, AdminTls, OIDC_CALLBACK, OidcSettings};
+pub use server::CacheSettings;
 pub use site::{RawRateLimit, RawRateLimits, Site, SiteTable, normalize_host};
 
 #[derive(Debug, thiserror::Error)]
@@ -166,6 +167,8 @@ pub struct Config {
     pub feeds: crate::access::feeds::Feeds,
     /// Where events (and the access log, if asked) also go.
     pub syslog: Option<crate::observe::syslog::Settings>,
+    /// The response cache, when there is one.
+    pub cache: Option<server::CacheSettings>,
 }
 
 
@@ -299,6 +302,7 @@ impl Config {
             admin,
             feeds: server.feeds,
             syslog: server.syslog,
+            cache: server.cache,
         })
     }
 }

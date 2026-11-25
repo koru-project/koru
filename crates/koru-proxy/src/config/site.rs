@@ -146,6 +146,9 @@ pub(super) struct RawSite {
     substitute_all: bool,
     /// The media types of upstream answers that are rewritten.
     substitute_types: Option<Vec<String>>,
+    /// Keep answers the upstream marks cacheable in `[server.cache]`.
+    #[serde(default)]
+    cache: bool,
     #[serde(default)]
     compress: bool,
     #[serde(default)]
@@ -260,6 +263,8 @@ pub struct Site {
     pub proxy_substitute: crate::web::route::Substitute,
     /// The media types of upstream answers that are rewritten.
     pub substitute_types: Vec<String>,
+    /// Answers the upstream marks cacheable are kept (a route may say otherwise).
+    pub cache: bool,
     /// A directory to serve instead of forwarding.
     pub files: Option<Files>,
     /// Compress responses for clients that accept it.
@@ -572,6 +577,12 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
     if rs.browse && rs.root.is_none() {
         return invalid(format!("site {label}: browse lists the directories of `root`; the site has none"));
     }
+    if rs.cache && (redirect.is_some() || rs.root.is_some()) {
+        return invalid(format!("site {label}: cache keeps what upstreams answer; give it to a site that forwards, or to its routes that do"));
+    }
+    if (rs.cache || rs.route.iter().any(|r| r.cache == Some(true))) && world.server.cache.is_none() {
+        return invalid(format!("site {label}: cache needs a [server.cache] section, which says how much memory it may use"));
+    }
     if rs.precompressed && rs.root.is_none() {
         return invalid(format!("site {label}: precompressed is for the files of `root`; the site has none"));
     }
@@ -752,6 +763,7 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
         response_headers,
         proxy_substitute,
         substitute_types,
+        cache: rs.cache,
         files,
         compress: rs.compress,
         error_pages,

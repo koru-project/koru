@@ -96,7 +96,7 @@ read_timeout_secs = 1"
 site ban.test     "upstreams = [\"http://127.0.0.1:19982\"]
 mode = \"block\"
 ban = { after = 3, within_secs = 30, for_secs = 4 }
-rate_limit = { requests = 4, window_secs = 2 }
+rate_limit = { requests = 4, window_secs = 2, burst = 4 }   # a bucket: no window edge to fall across
 [[site.route]]
 path = \"/staff/*\"
 [site.route.basic_auth]

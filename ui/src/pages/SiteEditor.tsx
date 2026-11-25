@@ -212,6 +212,7 @@ export default function SiteEditor() {
       setNote('')
     },
   })
+  const purge = useMutation({ mutationFn: () => api.purgeCache(original?.hosts?.[0] ?? '') })
   const remove = useMutation({
     mutationFn: () => api.removeSite(index, config.data?.version ?? ''),
     onSuccess: () => {
@@ -776,6 +777,20 @@ export default function SiteEditor() {
             <input type="checkbox" checked={draft.compress ?? false} onChange={(e) => set({ compress: e.target.checked || undefined })} />
             {t('site.compress')}
           </label>
+          {kind === 'proxy' && (
+            <div className="row" style={{ marginTop: 12, alignItems: 'center' }}>
+              <label className="check">
+                <input type="checkbox" checked={draft.cache ?? false} onChange={(e) => set({ cache: e.target.checked || undefined })} />
+                {t('site.cache')}
+              </label>
+              {original?.cache && !isNew && (
+                <button type="button" className="btn small" disabled={purge.isPending} onClick={() => purge.mutate()}>
+                  {purge.isSuccess ? t('site.cachePurged') : t('site.cachePurge')}
+                </button>
+              )}
+            </div>
+          )}
+          {kind === 'proxy' && <p className="small muted">{t('site.cacheHint')}</p>}
           {kind === 'files' && (
             <>
               <label className="check" style={{ marginTop: 12 }}>
@@ -971,6 +986,13 @@ export default function SiteEditor() {
                         </Field>
                         <Field label={t('site.routeCompress')} htmlFor={`${rid}-cmp`} hint={t('site.routeCompressHint')}>
                           <select id={`${rid}-cmp`} value={r.compress === undefined ? '' : r.compress ? 'on' : 'off'} onChange={(e) => upd({ compress: e.target.value === '' ? undefined : e.target.value === 'on' })}>
+                            <option value="">{t('site.asSite')}</option>
+                            <option value="on">{t('site.on')}</option>
+                            <option value="off">{t('site.off')}</option>
+                          </select>
+                        </Field>
+                        <Field label={t('site.routeCache')} htmlFor={`${rid}-cache`} hint={t('site.routeCacheHint')}>
+                          <select id={`${rid}-cache`} value={r.cache === undefined ? '' : r.cache ? 'on' : 'off'} onChange={(e) => upd({ cache: e.target.value === '' ? undefined : e.target.value === 'on' })}>
                             <option value="">{t('site.asSite')}</option>
                             <option value="on">{t('site.on')}</option>
                             <option value="off">{t('site.off')}</option>

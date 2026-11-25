@@ -96,6 +96,20 @@ listen_http = ["0.0.0.0:8080"]
 # A site's own block_contact overrides it.
 # block_contact = "security@example.com"
 
+# The response cache, for sites and routes with `cache = true`. Kept in
+# memory: `size` is for all of it (answers' bodies; their headers are not
+# counted), `max_object` the largest one kept (default 8MB, at most a
+# quarter of `size`). The size is fixed at start; a new one needs a
+# restart. Only what an upstream marks cacheable is kept (Cache-Control,
+# Expires); never answers that set a cookie, that vary by more than their
+# encoding, or to requests with Authorization; nothing on a site or route
+# behind a password, forward authentication or client certificates. Every
+# check (firewall, bans, rate limits, passwords) runs on every request,
+# from the cache or not. The admin interface can empty a site's part.
+# [server.cache]
+# size = "256MB"
+# max_object = "8MB"
+
 # IP feeds: address lists koru fetches and keeps fresh by itself, named in
 # a site's ip_deny or a block or log rule's ip as "feed:<name>". One address or
 # CIDR block a line (comments after # or ;), or JSON lines with a "cidr"
@@ -335,6 +349,10 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # substitute = { "http://internal.example" = "https://example.com" }
 # substitute_all = true
 # substitute_types = ["text/html", "application/javascript"]   # default ["text/html"]; "*" for any
+#
+# Keep what the upstreams mark cacheable in [server.cache]; a route may say
+# `cache = false` (or `true` on a site without it).
+# cache = true
 #
 # upstream_tls_verify = false              # HTTPS upstream with a self-signed certificate: encrypt, but do not check who answers
 #

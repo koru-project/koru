@@ -58,6 +58,8 @@ pub(super) struct RawServer {
     ip_feed_dir: Option<String>,
     /// Events, and the access log if asked, to syslog too.
     syslog: Option<crate::observe::syslog::RawSyslog>,
+    /// The response cache: its size, shared by the sites that use it.
+    cache: Option<RawCache>,
     acme: Option<RawAcme>,
 }
 
@@ -74,6 +76,23 @@ fn default_upgrade_drain() -> u64 {
     300
 }
 
+
+/// `[server.cache]` as written.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawCache {
+    /// How much memory the cache may use, in all.
+    size: crate::web::route::RawSize,
+    /// The largest answer stored.
+    max_object: Option<crate::web::route::RawSize>,
+}
+
+/// `[server.cache]`, checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheSettings {
+    pub size: usize,
+    pub max_object: usize,
+}
 
 /// `[server]`, checked; `[server.acme]` is read by `acme`.
 pub(super) struct Server {
@@ -97,6 +116,7 @@ pub(super) struct Server {
     pub block_contact: Option<String>,
     pub feeds: crate::access::feeds::Feeds,
     pub syslog: Option<crate::observe::syslog::Settings>,
+    pub cache: Option<CacheSettings>,
 }
 
 /// Check `[server]`. `has_ports`: the file has `[[tcp]]` or `[[udp]]`
@@ -200,6 +220,20 @@ pub(super) fn parse(raw: RawServer, has_ports: bool) -> Result<(Server, Option<R
         block_contact: raw.block_contact,
         feeds,
         syslog: raw.syslog.as_ref().map(crate::observe::syslog::RawSyslog::parse).transpose().map_err(|e| ConfigError::Invalid(format!("server.{e}")))?,
+        cache: match &raw.cache {
+            None => None,
+            Some(c) => {
+                let size = c.size.bytes().map_err(|e| ConfigError::Invalid(format!("server.cache.size: {e}")))? as usize;
+                let max_object = c.max_object.as_ref().map(crate::web::route::RawSize::bytes).transpose().map_err(|e| ConfigError::Invalid(format!("server.cache.max_object: {e}")))?.map_or((8 << 20).min(size / 4), |n| n as usize);
+                if size < 1 << 20 {
+                    return invalid("server.cache.size must be at least 1MB");
+                }
+                if max_object == 0 || max_object > size / 4 {
+                    return invalid("server.cache.max_object must be more than 0 and at most a quarter of server.cache.size");
+                }
+                Some(CacheSettings { size, max_object })
+            }
+        },
     };
     Ok((server, raw.acme))
 }

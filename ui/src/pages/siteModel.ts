@@ -49,7 +49,7 @@ export function kindOf(site: SiteConfig): Kind {
 export function forKind(site: SiteConfig, kind: Kind): SiteConfig {
   const out = { ...site }
   if (kind !== 'proxy') {
-    for (const k of ['upstreams', 'balance', 'retry', 'health_check', 'upstream_tls_verify', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'request_headers'] as const) delete out[k]
+    for (const k of ['upstreams', 'balance', 'retry', 'health_check', 'cache', 'upstream_tls_verify', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'request_headers'] as const) delete out[k]
   }
   if (kind !== 'files') {
     for (const k of ['root', 'index', 'fallback', 'browse', 'precompressed'] as const) delete out[k]
@@ -134,7 +134,7 @@ export function tidyRoute(r: Route): Route {
   if (r.mode) route.mode = r.mode
   if (r.challenge) route.challenge = r.challenge
   // Settings the editor has no fields for yet are kept as they are.
-  for (const k of ['inspect_body', 'compress', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit', 'balance', 'retry'] as const) {
+  for (const k of ['inspect_body', 'compress', 'connect_timeout_secs', 'read_timeout_secs', 'write_timeout_secs', 'max_body_size', 'log_query', 'log_path', 'rate_limit', 'balance', 'retry', 'cache'] as const) {
     if (r[k] !== undefined) Object.assign(route, { [k]: r[k] })
   }
   if (r.strip_prefix?.trim()) route.strip_prefix = r.strip_prefix.trim()

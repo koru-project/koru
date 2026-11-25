@@ -229,7 +229,7 @@ async fn guard(req: Request, next: Next) -> Response {
     paths(
         auth_state, login, logout, change_password, status, traffic, requests, events, event, event_stats, detectors,
         config_get, config_validate, config_put, config_reload, site_add, site_put, site_delete, entry_add, entry_put, entry_delete, server_put, hash_password, history, history_entry, users, user_add, user_password, user_delete, audit,
-        crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke, crate::ca::delete, on_demand, bans, ban_lift
+        crate::oidc::login, crate::oidc::callback, crate::ca::list, crate::ca::create, crate::ca::issue, crate::ca::revoke, crate::ca::delete, on_demand, bans, ban_lift, cache_purge
     ),
     tags(
         (name = "auth", description = "Sessions. Mutating requests need the header `X-Koru: 1`."),
@@ -286,6 +286,7 @@ pub fn router(state: S) -> Router {
         .route("/traffic", get(traffic))
         .route("/bans", get(bans))
         .route("/bans/lift", post(ban_lift))
+        .route("/cache/purge", post(cache_purge))
         .route("/events", get(events))
         .route("/events/stats", get(event_stats))
         .route("/events/{id}", get(event))

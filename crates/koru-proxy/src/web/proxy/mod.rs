@@ -16,6 +16,7 @@
 
 mod admit;
 mod answer;
+pub mod cache;
 mod event;
 mod forward;
 mod gate;
@@ -85,6 +86,8 @@ pub struct Runtime {
     pub telemetry: Arc<Telemetry>,
     /// The IP feeds the configuration declares, kept fresh by `feeds::Updater`.
     pub feeds: crate::access::feeds::Feeds,
+    /// The response cache's size, when there is one.
+    pub cache: Option<crate::config::CacheSettings>,
     /// Each site's counters, looked up by site name without a lock.
     counters: HashMap<String, Arc<SiteCounters>>,
 }
@@ -108,7 +111,7 @@ impl Runtime {
         let counters = config.site_names.iter().map(|n| (n.clone(), telemetry.site(n))).collect();
         let on_demand_sites = config.sites.iter().any(|s| s.on_demand_tls);
         let https = config.listen_https.iter().filter_map(|l| l.parse().ok()).collect();
-        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, https, engine: Engine::new(), events, health_path: config.health_path, metrics_path: config.metrics_path, metrics_allow: config.metrics_allow, challenge_key: config.challenge_key, handshake_timeout: config.handshake_timeout, header_timeout: config.header_timeout, access, geoip: config.geoip, streams: config.streams, tcp: config.tcp, udp: config.udp, telemetry, counters, feeds: config.feeds })
+        Ok(Self { sites: config.sites, trusted_proxies: config.trusted_proxies, proxy_protocol_from: config.proxy_protocol_from, on_demand_sites, https, engine: Engine::new(), events, health_path: config.health_path, metrics_path: config.metrics_path, metrics_allow: config.metrics_allow, challenge_key: config.challenge_key, handshake_timeout: config.handshake_timeout, header_timeout: config.header_timeout, access, geoip: config.geoip, streams: config.streams, tcp: config.tcp, udp: config.udp, telemetry, counters, feeds: config.feeds, cache: config.cache })
     }
 
     /// The country of an address, when a GeoIP database is configured.
@@ -165,6 +168,8 @@ impl KoruProxy {
 
 #[derive(Default)]
 pub struct Ctx {
+    /// The response cache is on for this request.
+    cached: bool,
     /// Rewrites this answer's body (`substitute` on a proxied answer).
     rewriter: Option<crate::web::rewrite::Rewriter>,
     site: Option<Arc<Site>>,
@@ -380,7 +385,27 @@ impl ProxyHttp for KoruProxy {
 
     async fn upstream_request_filter(&self, session: &mut Session, upstream: &mut pingora::http::RequestHeader, ctx: &mut Self::CTX) -> Result<()> {
         self.tell_upstream(session, upstream, ctx).await?;
-        substitute::ask_plain(upstream, ctx)
+        substitute::ask_plain(upstream, ctx)?;
+        // A stored answer reaches clients with other encodings: keep it
+        // plain, and let koru compress it for each.
+        if ctx.cached {
+            upstream.insert_header(http::header::ACCEPT_ENCODING, "identity")?;
+        }
+        Ok(())
+    }
+
+    fn request_cache_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<()> {
+        let rt = self.runtime.load();
+        cache::enable(&rt, session, ctx);
+        Ok(())
+    }
+
+    fn cache_key_callback(&self, session: &Session, ctx: &mut Self::CTX) -> Result<pingora::cache::CacheKey> {
+        Ok(cache::key(session, ctx))
+    }
+
+    fn response_cache_filter(&self, session: &Session, resp: &ResponseHeader, _ctx: &mut Self::CTX) -> Result<pingora::cache::RespCacheable> {
+        Ok(cache::cacheable(session, resp))
     }
 
     async fn response_filter(&self, session: &mut Session, response: &mut ResponseHeader, ctx: &mut Self::CTX) -> Result<()> {

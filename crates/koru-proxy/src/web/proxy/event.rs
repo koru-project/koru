@@ -133,6 +133,8 @@ impl KoruProxy {
         if ctx.quiet {
             return;
         }
+        // Counted for the metrics whether or not it is written anywhere.
+        let cached = cache::outcome(session, ctx);
         rt.telemetry.done(
             ctx.site.as_deref().and_then(|s| rt.counters(s)),
             session.response_written().map_or(0, |r| r.status.as_u16()),
@@ -161,6 +163,7 @@ impl KoruProxy {
             "upstream": ctx.upstream,
             "user_agent": header(http::header::USER_AGENT),
             "ja4": ja4(session),
+            "cache": cached,
             "referer": logged.referer,
             "error": error.map(|e| e.to_string()),
         });

@@ -187,6 +187,8 @@ check  "bans: not an address"            "not an IP address" "$(tpost /bans/lift
 check  "bans: lifted"                    '"lifted":true' "$(tpost /bans/lift '{"site":"app.test","client":"127.0.0.1"}')"
 check  "bans: served again"              "200" "$(site)"
 check  "bans: lifting twice says so"     '"lifted":false' "$(tpost /bans/lift '{"site":"app.test","client":"127.0.0.1"}')"
+check  "cache: a site's part emptied"   '"purged":true' "$(tpost /cache/purge '{"site":"app.test"}')"
+check  "cache: no such site"              "no such site" "$(tpost /cache/purge '{"site":"nope.test"}')"
 check  "bans: the lifting is on record"  "lift ban" "$(curl -sk -b "$tjar" "$tapi/audit")"
 
 [ $fail = 0 ] && echo "all passed" || { echo "--- koru log"; tail -15 "$work/koru.log"; }

@@ -352,3 +352,11 @@ describe('substitute on a proxied site', () => {
     expect(tidyRoute({ path: '/api/*', upstreams: ['http://y'], substitute: { a: 'b' }, substitute_all: true })).toMatchObject({ substitute: { a: 'b' }, substitute_all: true })
   })
 })
+
+describe('the cache setting', () => {
+  it('belongs to sites that forward, and routes keep their own', () => {
+    expect(tidy({ hosts: ['a'], upstreams: ['http://x'], cache: true }).cache).toBe(true)
+    expect(forKind({ hosts: ['a'], root: '/srv', cache: true }, 'files').cache).toBeUndefined()
+    expect(tidyRoute({ path: '/api/*', cache: false })).toMatchObject({ cache: false })
+  })
+})

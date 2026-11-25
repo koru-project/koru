@@ -16,6 +16,10 @@ pub(super) fn of(site: &Site, route: Option<usize>) -> Option<&crate::web::route
 pub(super) fn ask_plain(upstream: &mut pingora::http::RequestHeader, ctx: &Ctx) -> Result<()> {
     if ctx.site.as_deref().is_some_and(|site| of(site, ctx.route).is_some()) {
         upstream.insert_header(http::header::ACCEPT_ENCODING, "identity")?;
+        // A part of a body cannot be rewritten into the same part: the
+        // whole is asked for, and the client gets the whole, rewritten.
+        upstream.remove_header(&http::header::RANGE);
+        upstream.remove_header(&http::header::IF_RANGE);
     }
     Ok(())
 }

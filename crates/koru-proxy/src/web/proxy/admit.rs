@@ -51,7 +51,7 @@ impl KoruProxy {
             }
             upstreams.sort();
             upstreams.dedup();
-            let body = rt.telemetry.prometheus(&upstreams) + &crate::net::listeners::GATE.prometheus() + &crate::access::ban::prometheus() + &crate::access::feeds::prometheus(&rt.feeds) + &crate::observe::syslog::prometheus();
+            let body = rt.telemetry.prometheus(&upstreams) + &crate::net::listeners::GATE.prometheus() + &crate::access::ban::prometheus() + &crate::access::feeds::prometheus(&rt.feeds) + &crate::observe::syslog::prometheus() + &cache::prometheus(rt.cache.is_some());
             let mut resp = ResponseHeader::build(200, Some(3))?;
             resp.insert_header(http::header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")?;
             resp.insert_header(http::header::CONTENT_LENGTH, body.len().to_string())?;

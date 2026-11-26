@@ -1,3 +1,4 @@
 /target
 *.log
 /koru.toml
+*.tsbuildinfo

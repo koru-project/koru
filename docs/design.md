@@ -2,8 +2,8 @@
 
 Koru is an open-source web application firewall written in Rust, intended as a
 replacement for Chaitin SafeLine: a reverse proxy that inspects every request
-with an open, testable detection engine. Status: design agreed, implementation
-starting (2026-11-22).
+with an open, testable detection engine. This document says what was
+decided and why, and where each part lives in the code.
 
 ## Goals
 
@@ -77,14 +77,13 @@ throwaway upstreams; a change is done when its script and `cargo test`
 pass.
 
 `ui/` is the web interface: React 18, strict TypeScript, Vite, pnpm, English
-and Turkish, following kutup's frontend conventions. `pnpm build` (in `ui/`)
+and Turkish. `pnpm build` (in `ui/`)
 writes `ui/dist`, which `koru-admin`'s build script embeds into the binary;
 without it the API still works and `/` says how to build the interface.
 
-`references/` (sibling directory, not in this repository) holds third-party
-clones for study. GPL/AGPL sources there (SafeLine, BlazeHTTP, BunkerWeb) are
-read for ideas and run as external tools only; no code or samples are copied
-in. libinjection (BSD-3) and CRS/Coraza/Pingora (Apache-2.0) may be ported or
+Other projects were studied while koru was written. GPL/AGPL ones
+(SafeLine, BlazeHTTP, BunkerWeb) were read for ideas and run as external
+tools only; no code or samples are copied in. libinjection (BSD-3) and CRS/Coraza/Pingora (Apache-2.0) may be ported or
 converted with attribution.
 
 ## Request flow
@@ -1583,7 +1582,7 @@ single-file bind mount never shows.
 | CRS regression (5,314 cases) | Per-category coverage, per-rule for converted rules | Parse the YAML in Rust, run in-process. |
 | GoTestWAF (~220 payloads x encoders x placements) | Encoding and placement evasions, API formats | Docker against the proxy. |
 | libinjection corpora (~86k SQLi, ~82k XSS, 447 benign) | SQLi/XSS port correctness | In-process unit data. |
-| kutup traffic | False positives on a real Rust + React application | Detect mode in front of kutup. |
+| Real traffic | False positives on a real application | Detect mode in front of it. |
 | cargo-fuzz | No panics, bounded time on arbitrary input | Targets per parser and decoder. |
 
 Published SafeLine numbers (71.65% / 0.07%) were taken on an older, smaller

@@ -544,6 +544,9 @@ The workspace:
 where a change goes: a site setting, a check on requests, a DNS provider,
 a balancing policy, a detector.
 
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to send a change, and
+[SECURITY.md](SECURITY.md) how to report a vulnerability privately.
+
 ## Licence
 
 koru is licensed under the [Apache License 2.0](LICENSE). Its SQL

@@ -24,16 +24,17 @@ function NumberInput({ id, value, onChange, min, placeholder }: { id: string; va
   )
 }
 
+/** A section of the site editor: its heading above, then its settings as rows (see `.rows`). */
 function Section({ title, sub, children }: { title: string; sub?: string; children: ReactNode }) {
   return (
-    <section className="card">
-      <div className="card-head">
+    <section className="settings-section">
+      <div className="settings-head">
         <div>
           <h2>{title}</h2>
           {sub && <p>{sub}</p>}
         </div>
       </div>
-      {children}
+      <div className="settings-card rows">{children}</div>
     </section>
   )
 }
@@ -278,7 +279,7 @@ export default function SiteEditor() {
       </div>
       {ro && <Notice kind="warning">{t('config.readOnly')}</Notice>}
 
-      <fieldset disabled={ro} style={{ border: 0, padding: 0, margin: 0 }}>
+      <fieldset disabled={ro} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <div className="tabs sticky" role="tablist" aria-label={t('site.sections')}>
           {tabs.map((x) => (
             <button key={x.key} type="button" role="tab" id={`${id}-tab-${x.key}`} aria-selected={tab === x.key} aria-controls={`${id}-panel-${x.key}`} className="tab" onClick={() => setTab(x.key)}>

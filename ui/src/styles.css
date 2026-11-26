@@ -638,6 +638,11 @@ textarea:disabled {
   font-size: 0.82rem;
 }
 
+/* A field's control: part of the column, unless a row puts it beside its label. */
+.field-control {
+  display: contents;
+}
+
 .check {
   display: flex;
   align-items: center;
@@ -1277,6 +1282,7 @@ details.table-view summary {
 
 .choice {
   border: 0;
+  min-width: 0;
   padding: 0;
   margin: 16px 0;
   display: grid;
@@ -1482,4 +1488,101 @@ td svg {
   top: var(--bar);
   z-index: 10;
   background: var(--background);
+}
+
+/* The site editor's sections: settings as rows. A field directly in a
+   section (or in its grid) is a row, its name and explanation on the left
+   and its control on the right; everything else (a switch, a list of rules,
+   a choice of kinds) runs the width of the card. Fields inside a rule or a
+   route keep their compact form. */
+.settings-card.rows {
+  padding: 4px 20px 16px;
+}
+
+.settings-card.rows > * {
+  border-top: 0;
+  margin-top: 12px;
+}
+
+.settings-card.rows > .grid-2 {
+  display: block;
+  margin: 12px -20px 0;
+}
+
+.settings-card.rows > .grid-2:first-child {
+  margin-top: -4px;
+}
+
+.settings-card.rows > .grid-2 > .field,
+.settings-card.rows > .field {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  grid-template-rows: auto 1fr;
+  grid-template-areas: 'label control' 'hint control';
+  gap: 4px 24px;
+  padding: 16px 20px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-card.rows > .grid-2:first-child > .field:first-child {
+  border-top: 0;
+}
+
+.settings-card.rows > .field {
+  margin: 12px -20px 0;
+}
+
+.settings-card.rows > .grid-2 > .field > label,
+.settings-card.rows > .field > label {
+  grid-area: label;
+}
+
+.settings-card.rows > .grid-2 > .field > .hint,
+.settings-card.rows > .field > .hint {
+  grid-area: hint;
+}
+
+.settings-card.rows > .grid-2 > .field > .field-control,
+.settings-card.rows > .field > .field-control {
+  grid-area: control;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* After a group of rows, what follows starts below a line too. */
+.settings-card.rows > .grid-2 + :not(.grid-2) {
+  border-top: 1px solid var(--border);
+  margin: 0 -20px;
+  padding: 12px 20px 0;
+}
+
+.settings-card.rows .choice {
+  margin: 12px 0 4px;
+}
+
+/* The choice of what a site does: its legend is the row's title, below the line. */
+.settings-card.rows > .grid-2 + fieldset.choice {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 0 -20px 4px;
+  padding: 0 20px;
+}
+
+.settings-card.rows > fieldset.choice > legend {
+  float: left;
+  width: 100%;
+  grid-column: 1 / -1;
+  padding-top: 16px;
+  margin-bottom: 0;
+}
+
+@media (max-width: 720px) {
+  .settings-card.rows > .grid-2 > .field,
+  .settings-card.rows > .field {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    grid-template-areas: 'label' 'hint' 'control';
+  }
 }

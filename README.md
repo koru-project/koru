@@ -28,7 +28,8 @@ or only logs them while you find out what your traffic looks like.
   FireHOL, a file of your own),
   rate limits (per address, or per API key, cookie or parameter),
   temporary bans for clients that keep being refused,
-  traps (paths only scanners ask for, decoy API endpoints, bait keys), and allow/deny by
+  traps (paths only scanners ask for, decoy API endpoints, bait keys),
+  a maze of generated pages for crawlers that follow every link, and allow/deny by
   country with a GeoIP database.
 - Against floods: limits on connections, in all and per client, and
   slow connections cut off (TLS handshakes and request heads that do not
@@ -272,6 +273,25 @@ that key opens nothing, and its event names the one in which it was
 handed out. `common` also takes groups (`["secrets", "php"]`), so a
 WordPress site can leave `"wordpress"` out.
 
+**A maze for crawlers that follow every link**
+
+```toml
+[site.maze]
+show = "suspects"   # who gets the links: "suspects" (default) or "everyone"
+depth = 4           # a client this deep in is logged and marked suspect
+```
+
+koru adds links nobody can see to the HTML pages of suspected clients:
+declared AI crawlers, and clients that hit a trap, sent an attack or sent
+too many requests. The links lead into pages koru writes itself (plain,
+true, and nothing to do with your site), each linking further in. Your
+application sees none of it. `robots.txt` forbids the maze and the links
+say `nofollow`, so a crawler that keeps the rules stays out; one that goes
+`depth` pages in has shown that it follows everything, and is logged and
+challenged from then on (and counted towards a ban with `ban = true`).
+Search engines are never shown the links. It is a way to tell crawlers
+apart, not to stop them: the challenge and bans do that.
+
 **An API on its own upstream, a webhook left uninspected, an old path redirected**
 
 ```toml
@@ -484,6 +504,7 @@ scripts/rewrite-test.sh          # texts replaced in proxied answers
 scripts/cache-test.sh            # the response cache: what is kept, checks on hits
 scripts/capture-test.sh          # whole requests on events: masks, bodies, privacy
 scripts/trap-test.sh             # traps: decoy paths, credentials, bait keys
+scripts/maze-test.sh             # the maze: hidden links, generated pages, robots.txt
 scripts/balance-test.sh          # balancing, weights, sticky sessions, retries, health checks per route, bans
 scripts/dns-providers-test.sh    # every DNS provider, against stand-ins
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket

@@ -10,6 +10,7 @@
 //! - `serve`: files.
 //! - `forward`: sending a request upstream: choosing one, telling it who
 //!   the client is, and trying another when one fails.
+//! - `maze`: the maze's pages, its links in the site's pages, robots.txt.
 //! - `trap`: paths nothing real answers, and keys given as bait.
 //! - `answer`: the answers koru writes itself.
 //! - `event`: events.
@@ -22,6 +23,7 @@ mod event;
 mod forward;
 mod gate;
 mod inspect;
+mod maze;
 mod request;
 mod serve;
 mod substitute;
@@ -174,6 +176,11 @@ pub struct Ctx {
     cached: bool,
     /// Rewrites this answer's body (`substitute` on a proxied answer).
     rewriter: Option<crate::web::rewrite::Rewriter>,
+    /// The maze's links, for this client, where the answer is a page.
+    maze_links: Option<String>,
+    /// The request is for robots.txt of a site whose maze it forbids.
+    robots: bool,
+    robots_out: Option<maze::Robots>,
     site: Option<Arc<Site>>,
     /// The address the request is attributed to.
     client: Option<IpAddr>,
@@ -432,11 +439,13 @@ impl ProxyHttp for KoruProxy {
         if let Some(cookie) = ctx.sticky.take() {
             response.append_header(http::header::SET_COOKIE, cookie)?;
         }
+        maze::robots_begin(session, response, ctx)?;
         substitute::begin(session, response, ctx)
     }
 
     async fn response_body_filter(&self, _session: &mut Session, body: &mut Option<Bytes>, end_of_stream: bool, ctx: &mut Self::CTX) -> Result<Option<Duration>> {
         substitute::body(body, end_of_stream, ctx);
+        maze::robots_body(body, end_of_stream, ctx);
         Ok(None)
     }
 

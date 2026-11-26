@@ -1235,8 +1235,56 @@ Configuration is refused when a trap of the site's own lies under one of
 its routes (other than `/*`); a built-in path there is silently no trap.
 A site with no routes cannot be checked: `common` is opt-in, by group.
 
-Next: verified crawlers and `robots.txt`, then the maze (links only
-suspected clients are shown, into generated pages; depth as the signal).
+### The maze
+
+`access/maze.rs` and `web/proxy/maze.rs`: `[site.maze]`, after Cloudflare's
+AI Labyrinth, and with what Nepenthes taught: shown to the suspected and
+not to everyone (a maze shown to search engines takes a site out of their
+results), fast and small rather than slow (a tarpit holds our connections
+as well as theirs), true text rather than babble, and a signal rather than
+a wall.
+
+- **Who is shown in.** Decided per request in `maze::enter`: never a
+  client that names itself a search engine (`data/crawlers.ron`; no DNS
+  check is needed, since a liar only loses the links), and then, with
+  `show = "suspects"`, clients the challenge state holds suspect (the
+  engine found something, a trap, the rate, which a site with a maze now
+  records even without a challenge), a listed JA4, or a declared AI
+  crawler (`data/ai_crawlers.ron`).
+- **The links.** Two, in `<div hidden aria-hidden="true">` before
+  `</body>`, `rel="nofollow" tabindex="-1"`. `hidden` and not a style: a
+  site's Content-Security-Policy may refuse inline styles, and then the
+  links would show. They ride the `substitute` rewriter as one more pair,
+  so the body still streams, the upstream is asked for an uncompressed
+  answer, and koru compresses for the client. Only `200 text/html`. The
+  rewriting is on the way to the client, after the cache: what is stored
+  is the upstream's page.
+- **Addresses.** `/<10 hex>/` (HMAC of the site's name) is the way in;
+  a page is `<prefix><depth:2><seed:12><net:8><mac:12>`, all hex. `net` is
+  an HMAC of the client's /24 (or /48), `mac` signs the rest. A page is
+  served to whoever has its address; depth is only counted for the client
+  it was made for. Otherwise an image tag on someone else's site would
+  mark that site's visitors. An address koru did not make is a plain 404.
+- **Pages.** Written from the seed alone (SHA-256 as the source of
+  choices) out of `data/maze.ron`: a subject, a few paragraphs of its
+  sentences, six links one level deeper. `noindex, nofollow` in the page
+  and in `X-Robots-Tag`. Nothing is stored and no page costs more than a
+  few microseconds; a client is given 60 a minute.
+- **What follows.** At `depth`, for the client the page was made for: the
+  client becomes suspect, one event is written (`action: "log"`, again
+  after an hour), and with `ban` each such page is a strike
+  (`Offence::Trap`). The pages go on being served: nothing tells the
+  crawler it was noticed until a ban does.
+- **robots.txt.** With `robots` (the default) `Disallow: <prefix>` under
+  `User-agent: *` is appended to the upstream's robots.txt on its way out,
+  and koru answers one where the upstream answers 404.
+
+Limits: files koru serves itself (`root`) get no links and no robots.txt
+line; a crawler spread over many networks is served but never counted; a
+crawler that renders pages and skips hidden elements never enters, except
+by reading robots.txt and ignoring it. A robots.txt with a group for a
+named crawler does not forbid that crawler the maze (a group of its own
+replaces `*`); search engines are not shown the links in any case.
 
 ### DNS-01 providers
 

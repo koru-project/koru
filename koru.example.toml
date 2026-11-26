@@ -460,6 +460,33 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # common = true
 # paths = ["/api/internal/*", "/api/v1/admin/users"]
 # bait = ["/api/v1/keys", "/.env.old"]
+#
+# The maze: links people do not see are put into the site's HTML pages
+# (before </body>, in an element with `hidden`), leading into pages koru
+# writes itself, each of which links further in. The upstream sees none of
+# those requests. A client `depth` pages in is written about (one event,
+# and again after an hour), is suspect for the browser challenge, and with
+# `ban = true` each such page counts towards a ban as a trap does.
+#   show    "suspects" (default): declared AI crawlers (GPTBot, CCBot, …),
+#           and clients that are suspect already (a trap, a request the
+#           engine found something in, too many requests, a listed JA4).
+#           Everyone else gets the site's pages as they are.
+#           "everyone": every client but search engines.
+#   depth   4 unless set.
+#   robots  true unless set: "Disallow" for the maze is added to the
+#           upstream's robots.txt, or koru answers one where it has none.
+#   ban     false unless set.
+# The maze is at a path made from the server's secret and the site's name
+# (set server.challenge_secret_file, or it moves at every restart). A
+# page's address is signed and carries the client's network: anyone may
+# fetch it, but only that client is counted. Only answers of upstreams are
+# given links, not files koru serves itself; a client is given 60 pages of
+# the maze a minute.
+# [site.maze]
+# show = "suspects"
+# depth = 4
+# robots = true
+# ban = false
 
 # The browser challenge: before a client reaches the site, its browser runs
 # a short script and gets a pass (a signed cookie, 12 hours unless set).

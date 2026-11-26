@@ -6,6 +6,7 @@ pub mod challenge;
 pub mod feeds;
 pub mod forward;
 pub mod geo;
+pub mod maze;
 pub mod mtls;
 pub mod policy;
 pub mod rules;

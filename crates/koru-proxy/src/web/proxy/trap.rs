@@ -28,7 +28,7 @@ pub(super) async fn spring(session: &mut Session, rt: &Runtime, site: &Site, tra
     };
     log_event(rt, site, session, client, Outcome { event_id: &event_id, action: "block", reason: &reason, verdict: None, body: None });
     if let Some(ip) = client {
-        if site.has_challenge {
+        if site.has_challenge || site.maze.is_some() {
             crate::access::challenge::state().suspect(&site.name, ip, site.challenge.suspect_for);
         }
         strikes(rt, site, session, client, Offence::Trap, weight);

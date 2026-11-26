@@ -114,6 +114,8 @@ pub(super) struct RawSite {
     ban: Option<crate::access::ban::RawBan>,
     /// Paths nothing real answers, and what asking for one costs.
     trap: Option<crate::access::trap::RawTrap>,
+    /// Links people do not see, into pages koru writes itself.
+    maze: Option<crate::access::maze::RawMaze>,
     redirect: Option<String>,
     redirect_status: Option<u16>,
     #[serde(default = "default_connect_timeout")]
@@ -262,6 +264,8 @@ pub struct Site {
     pub ban: Option<crate::access::ban::Settings>,
     /// Paths nothing real answers: koru answers them, and remembers who asked.
     pub trap: Option<crate::access::trap::Trap>,
+    /// Links people do not see, into pages koru writes itself.
+    pub maze: Option<crate::access::maze::Maze>,
     /// Headers set on what goes to the upstream, and on what comes back.
     pub request_headers: HeaderOps,
     pub response_headers: HeaderOps,
@@ -671,6 +675,7 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
         .map(|t| t.parse(tag_key, |path| routes.iter().map(|r| &r.path).find(|p| p.pattern() != "/*" && p.matches(path)).map(crate::web::route::RoutePath::pattern)))
         .transpose()
         .map_err(at)?;
+    let maze = rs.maze.as_ref().map(|m| m.parse(tag_key, &label)).transpose().map_err(at)?;
     let forward_auth = rs.forward_auth.map(crate::access::forward::ForwardAuth::parse).transpose().map_err(|e| at(format!("forward_auth: {e}")))?.map(Arc::new);
     for name in forward_auth.iter().chain(routes.iter().filter_map(|r| r.forward_auth.as_ref()?.as_ref())).filter_map(|a| a.host_name()) {
         if !gathered.upstream_names.iter().any(|n| n == name) {
@@ -776,6 +781,7 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
         retry,
         ban,
         trap,
+        maze,
         request_headers,
         response_headers,
         proxy_substitute,

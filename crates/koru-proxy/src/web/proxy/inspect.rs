@@ -49,7 +49,7 @@ pub(super) fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option
     }
     // Whoever sends what the engine finds something in is challenged from
     // now on, where the site challenges the suspicious.
-    if site.has_challenge
+    if (site.has_challenge || site.maze.is_some())
         && let Some(ip) = client
     {
         crate::access::challenge::state().suspect(&site.name, ip, site.challenge.suspect_for);

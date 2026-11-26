@@ -114,6 +114,11 @@ impl KoruProxy {
         {
             return Ok(true);
         }
+        if let (Some(maze), false) = (&site.maze, trusted)
+            && maze::enter(session, &rt, &site, maze, client, ctx).await?
+        {
+            return Ok(true);
+        }
         // Not the ACME challenge path: a certificate authority checking a name
         // for someone else's ACME client (a mail server behind a route here)
         // comes over plain HTTP and must reach it. koru's own challenges

@@ -492,7 +492,17 @@
     "trapPaths": "Decoy paths",
     "trapPathsHint": "Answered 401, as if something were there. One per line; * at the end for everything below.",
     "trapBait": "Bait paths",
-    "trapBaitHint": "Answered with a fake API key. Any later request that shows the key is refused and logged."
+    "trapBaitHint": "Answered with a fake API key. Any later request that shows the key is refused and logged.",
+    "maze": "Lead crawlers into a maze",
+    "mazeHint": "Links people cannot see are added to your pages. They lead into pages koru writes itself, each linking further in. Your application never sees these requests. A client that follows the links deep enough is logged and marked as suspect. Works on HTML pages your upstreams answer, not on files koru serves itself.",
+    "mazeShow": "Show the links to",
+    "mazeShow_suspects": "Suspected clients",
+    "mazeShow_everyone": "Everyone",
+    "mazeShowHint_suspects": "Declared AI crawlers, and clients that hit a trap, sent an attack or sent too many requests. Other visitors get your pages unchanged.",
+    "mazeShowHint_everyone": "Every client except search engines. Catches crawlers nothing else gave away, but changes every page.",
+    "mazeDepth": "Marked at depth",
+    "mazeRobots": "Forbid the maze in robots.txt, so well-behaved crawlers stay out",
+    "mazeBan": "Pages at that depth count towards a ban (as traps do)"
   },
   "config": {
     "title": "Configuration file",

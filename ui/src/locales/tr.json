@@ -492,7 +492,17 @@
     "trapPaths": "Sahte yollar",
     "trapPathsHint": "Orada bir şey varmış gibi 401 ile yanıtlanır. Her satıra bir yol; altındaki her şey için sona * koyun.",
     "trapBait": "Yem yolları",
-    "trapBaitHint": "Sahte bir API anahtarıyla yanıtlanır. Bu anahtarı gösteren sonraki her istek reddedilir ve kaydedilir."
+    "trapBaitHint": "Sahte bir API anahtarıyla yanıtlanır. Bu anahtarı gösteren sonraki her istek reddedilir ve kaydedilir.",
+    "maze": "Tarayıcı botları labirente yönlendir",
+    "mazeHint": "Sayfalarınıza insanların göremediği bağlantılar eklenir. Bunlar koru'nun kendi yazdığı, her biri daha derine bağlanan sayfalara götürür. Uygulamanız bu istekleri hiç görmez. Bağlantıları yeterince derine izleyen istemci kaydedilir ve şüpheli olarak işaretlenir. Arka sunucularınızın yanıtladığı HTML sayfalarında çalışır; koru'nun kendi sunduğu dosyalarda çalışmaz.",
+    "mazeShow": "Bağlantıları kime göster",
+    "mazeShow_suspects": "Şüpheli istemciler",
+    "mazeShow_everyone": "Herkes",
+    "mazeShowHint_suspects": "Kendini tanıtan yapay zekâ botları ve tuzağa düşen, saldırı gönderen ya da çok fazla istek gönderen istemciler. Diğer ziyaretçiler sayfalarınızı değişmeden alır.",
+    "mazeShowHint_everyone": "Arama motorları dışındaki her istemci. Başka hiçbir şeyin ele vermediği botları yakalar, ama her sayfayı değiştirir.",
+    "mazeDepth": "İşaretleme derinliği",
+    "mazeRobots": "Labirenti robots.txt ile yasakla; kurallara uyan botlar dışarıda kalır",
+    "mazeBan": "Bu derinlikteki sayfalar yasaklama sayısına eklenir (tuzaklar gibi)"
   },
   "config": {
     "title": "Yapılandırma dosyası",

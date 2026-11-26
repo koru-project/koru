@@ -1,0 +1,14 @@
+// Crawlers that gather pages for AI models, as they name themselves in
+// User-Agent (lower case). Where a site has a maze shown to the suspected,
+// these are shown its links from their first request: one that honours
+// `nofollow` and robots.txt never follows them, and one that does not has
+// said what it is.
+//
+// Not here: search engines (`crawlers.ron`), and agents that fetch one page
+// because a person asked them to.
+[
+    "gptbot", "claudebot", "anthropic-ai", "ccbot", "bytespider", "amazonbot",
+    "perplexitybot", "meta-externalagent", "diffbot", "omgili", "imagesiftbot",
+    "cohere-ai", "cohere-training-data-crawler", "timpibot", "petalbot",
+    "youbot", "ai2bot", "pangubot", "kangaroo bot", "webzio-extended",
+]

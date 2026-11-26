@@ -263,6 +263,17 @@ export interface BanConfig {
   count?: ('block' | 'rate_limit' | 'auth' | 'trap')[]
 }
 
+/** Links people do not see, into pages koru writes itself. */
+export interface MazeConfig {
+  show?: 'suspects' | 'everyone'
+  /** How deep a client goes before it is marked (4). */
+  depth?: number
+  /** Whether robots.txt forbids the maze (true). */
+  robots?: boolean
+  /** Whether pages at that depth count towards a ban. */
+  ban?: boolean
+}
+
 /** Paths nothing real answers. */
 export interface TrapConfig {
   /** What scanners ask for: all of the built-in list, or groups of it. */
@@ -313,6 +324,7 @@ export interface SiteConfig {
   retry?: Retry
   ban?: BanConfig
   trap?: TrapConfig
+  maze?: MazeConfig
   /** A directory to serve instead of forwarding. */
   root?: string
   index?: string[]

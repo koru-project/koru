@@ -642,6 +642,34 @@ export default function SiteEditor() {
               </div>
             </>
           )}
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={!!draft.maze} onChange={(e) => set({ maze: e.target.checked ? { show: 'suspects' } : undefined })} />
+            {t('site.maze')}
+          </label>
+          {draft.maze && (
+            <>
+              <p className="small muted">{t('site.mazeHint')}</p>
+              <div className="grid-2">
+                <Field label={t('site.mazeShow')} htmlFor={`${id}-mzs`} hint={t(`site.mazeShowHint_${draft.maze.show ?? 'suspects'}`)}>
+                  <select id={`${id}-mzs`} value={draft.maze.show ?? 'suspects'} onChange={(e) => set({ maze: { ...draft.maze!, show: e.target.value as 'suspects' | 'everyone' } })}>
+                    <option value="suspects">{t('site.mazeShow_suspects')}</option>
+                    <option value="everyone">{t('site.mazeShow_everyone')}</option>
+                  </select>
+                </Field>
+                <Field label={t('site.mazeDepth')} htmlFor={`${id}-mzd`}>
+                  <NumberInput id={`${id}-mzd`} min={1} placeholder="4" value={draft.maze.depth} onChange={(v) => set({ maze: { ...draft.maze!, depth: v } })} />
+                </Field>
+              </div>
+              <label className="check">
+                <input type="checkbox" checked={draft.maze.robots !== false} onChange={(e) => set({ maze: { ...draft.maze!, robots: e.target.checked ? undefined : false } })} />
+                {t('site.mazeRobots')}
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={!!draft.maze.ban} onChange={(e) => set({ maze: { ...draft.maze!, ban: e.target.checked ? true : undefined } })} />
+                {t('site.mazeBan')}
+              </label>
+            </>
+          )}
         </Section>
 
         <Section title={t('site.challenge')} sub={t('site.challengeSub')}>

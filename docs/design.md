@@ -1205,6 +1205,39 @@ which are only counted. `koru_banned_clients` is in the metrics; the
 admin interface lists bans and lifts them (`/api/v1/bans`). Trusted
 addresses are never counted. A /64 is one IPv6 client.
 
+### Traps
+
+`access/trap.rs` and `web/proxy/trap.rs`: `[site.trap]` names paths that
+nothing real answers. Three lists, three answers: `common` (the built-in
+`data/traps.ron`, in groups; 404), `paths` (the site's decoys; 401 with
+`WWW-Authenticate: Bearer`) and `bait` (200 with a key). The answers are
+written as an application would write them, not as koru refuses: no event
+id, no `code`, the site's own 404 page where it has one. A trap is checked
+after the address lists and bans and before everything else, on the path
+as the upstream would read it (`/x/..%2f.env` is `/.env`).
+
+A hit is an event (`action: "block"`, reason `trap`), makes the client
+suspect for the challenge, and is a strike towards a ban (`Offence::Trap`).
+Bringing credentials (an `Authorization` or `X-Api-Key` header, a field
+named like a password in the query or body) weighs three strikes: nobody
+mistypes their way into that.
+
+A bait key is `ak_` + the first 20 hex digits of the id of the event about
+the request it was given to + 12 hex digits of HMAC-SHA256 over them, with
+the server's secret (`challenge_secret_file`; the process's own key
+without one). Nothing is stored: where a site has bait, every request's
+headers, target and held body are searched for `ak_` and what follows is
+verified. A request that shows a key is refused with 401 whatever it asks
+for, weighs three strikes, and its event names the event the key came
+from, which says who took it and when.
+
+Configuration is refused when a trap of the site's own lies under one of
+its routes (other than `/*`); a built-in path there is silently no trap.
+A site with no routes cannot be checked: `common` is opt-in, by group.
+
+Next: verified crawlers and `robots.txt`, then the maze (links only
+suspected clients are shown, into generated pages; depth as the signal).
+
 ### DNS-01 providers
 
 `certs/dns01/` holds a `Backend` trait (publish a value, remove that value)

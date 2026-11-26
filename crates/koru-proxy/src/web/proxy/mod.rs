@@ -10,6 +10,7 @@
 //! - `serve`: files.
 //! - `forward`: sending a request upstream: choosing one, telling it who
 //!   the client is, and trying another when one fails.
+//! - `trap`: paths nothing real answers, and keys given as bait.
 //! - `answer`: the answers koru writes itself.
 //! - `event`: events.
 //! - `request`: reading a request.
@@ -24,6 +25,7 @@ mod inspect;
 mod request;
 mod serve;
 mod substitute;
+mod trap;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::net::IpAddr;

@@ -25,6 +25,8 @@ pub enum Offence {
     RateLimit,
     /// A wrong user name or password.
     Auth,
+    /// A request to a trap (`[site.trap]`).
+    Trap,
 }
 
 /// `[site.ban]` as written.
@@ -67,9 +69,9 @@ impl RawBan {
         if self.for_secs > 30 * 24 * 3600 {
             return Err("ban: for_secs must be at most 30 days (2592000); deny an address for good with ip_deny".into());
         }
-        let count = self.count.clone().unwrap_or_else(|| vec![Offence::Block, Offence::RateLimit, Offence::Auth]);
+        let count = self.count.clone().unwrap_or_else(|| vec![Offence::Block, Offence::RateLimit, Offence::Auth, Offence::Trap]);
         if count.is_empty() {
-            return Err("ban: count must name at least one of block, rate_limit, auth".into());
+            return Err("ban: count must name at least one of block, rate_limit, auth, trap".into());
         }
         Ok(Settings { after: self.after, within: Duration::from_secs(self.within_secs), lasts: Duration::from_secs(self.for_secs), count })
     }
@@ -138,7 +140,16 @@ impl State {
         self.strike_at(site, client, settings, Instant::now())
     }
 
+    /// Count a refusal that weighs as `weight` of them.
+    pub fn strikes(&self, site: &str, client: IpAddr, settings: &Settings, weight: u32) -> bool {
+        self.weighted_at(site, client, settings, weight, Instant::now())
+    }
+
     fn strike_at(&self, site: &str, client: IpAddr, settings: &Settings, now: Instant) -> bool {
+        self.weighted_at(site, client, settings, 1, now)
+    }
+
+    fn weighted_at(&self, site: &str, client: IpAddr, settings: &Settings, weight: u32, now: Instant) -> bool {
         let mut clients = self.clients();
         if clients.len() >= MAX_CLIENTS {
             // Forget whoever is neither banned nor recently refused; when
@@ -158,7 +169,7 @@ impl State {
         if record.banned_until.take().is_some() || now.duration_since(record.since) >= settings.within {
             (record.strikes, record.since) = (0, now);
         }
-        record.strikes += 1;
+        record.strikes = record.strikes.saturating_add(weight);
         if record.strikes < settings.after {
             return false;
         }
@@ -224,7 +235,7 @@ mod tests {
     fn written_settings() {
         let s = settings("after = 5").unwrap();
         assert_eq!((s.after, s.within, s.lasts), (5, Duration::from_secs(60), Duration::from_secs(600)));
-        assert_eq!(s.count, [Offence::Block, Offence::RateLimit, Offence::Auth]);
+        assert_eq!(s.count, [Offence::Block, Offence::RateLimit, Offence::Auth, Offence::Trap]);
         assert_eq!(settings("after = 5\ncount = ['auth']").unwrap().count, [Offence::Auth]);
         assert!(settings("after = 0").is_err());
         assert!(settings("after = 3\ncount = []").is_err());
@@ -255,6 +266,15 @@ mod tests {
         assert!(!state.strike_at("shop", a, &s, at(103)));
         assert!(!state.strike_at("shop", a, &s, at(104)));
         assert!(state.strike_at("shop", a, &s, at(105)));
+    }
+
+    #[test]
+    fn heavy_strikes() {
+        let state = State::default();
+        let s = settings("after = 4").unwrap();
+        let (a, now) = (ip("198.51.100.7"), Instant::now());
+        assert!(!state.weighted_at("shop", a, &s, 3, now));
+        assert!(state.weighted_at("shop", a, &s, 3, now), "3 + 3 is past 4");
     }
 
     #[test]

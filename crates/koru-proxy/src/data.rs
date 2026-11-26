@@ -9,6 +9,8 @@ use serde::de::DeserializeOwned;
 
 /// Search-engine crawlers and the domains they come from (`access::challenge`).
 pub const CRAWLERS: (&str, &str) = ("crawlers.ron", include_str!("../data/crawlers.ron"));
+/// Paths only scanners ask for (`access::trap`).
+pub const TRAPS: (&str, &str) = ("traps.ron", include_str!("../data/traps.ron"));
 /// File extensions and their content types (`web::files`).
 pub const CONTENT_TYPES: (&str, &str) = ("content_types.ron", include_str!("../data/content_types.ron"));
 /// DNS providers whose API is three calls with a token, one file each
@@ -45,13 +47,13 @@ mod tests {
     /// Every file is valid RON; what each must hold is checked where it is used.
     #[test]
     fn every_file_reads() {
-        for file in [CRAWLERS, CONTENT_TYPES].into_iter().chain(DNS_PROVIDERS) {
+        for file in [CRAWLERS, CONTENT_TYPES, TRAPS].into_iter().chain(DNS_PROVIDERS) {
             try_parse::<ron::Value>(file).unwrap();
         }
         // Every file in the directory is named above.
         fn count(dir: &std::path::Path) -> usize {
             std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).map(|p| if p.is_dir() { count(&p) } else { usize::from(p.extension().is_some_and(|x| x == "ron")) }).sum()
         }
-        assert_eq!(count(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data")), 2 + DNS_PROVIDERS.len(), "a file in data/ is not named in data.rs");
+        assert_eq!(count(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data")), 3 + DNS_PROVIDERS.len(), "a file in data/ is not named in data.rs");
     }
 }

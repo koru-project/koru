@@ -75,11 +75,16 @@ pub(super) fn judge(rt: &Runtime, site: &Site, session: &Session, client: Option
 /// Count a refusal towards a ban, where the site bans; the refusal that
 /// brings the ban is the one event written about it.
 pub(super) fn strike(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, offence: Offence) {
+    strikes(rt, site, session, client, offence, 1);
+}
+
+/// A refusal that weighs as `weight` of them.
+pub(super) fn strikes(rt: &Runtime, site: &Site, session: &Session, client: Option<IpAddr>, offence: Offence, weight: u32) {
     let (Some(ban), Some(ip)) = (&site.ban, client) else { return };
     if !ban.count.contains(&offence) || site.ip_trust.contains(ip) {
         return;
     }
-    if crate::access::ban::state().strike(&site.name, ip, ban) {
+    if crate::access::ban::state().strikes(&site.name, ip, ban, weight) {
         let reason = format!("banned for {}s: refused {} times within {}s", ban.lasts.as_secs(), ban.after, ban.within.as_secs());
         log_event(rt, site, session, client, Outcome { event_id: &new_event_id(), action: "ban", reason: &reason, verdict: None, body: None });
     }

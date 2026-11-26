@@ -436,7 +436,30 @@ body_timeout_secs = 10                     # how long a held-back body may take 
 # after = 20
 # within_secs = 60                         # default
 # for_secs = 600                           # default
-# count = ["block", "rate_limit", "auth"]  # default: all three
+# count = ["block", "rate_limit", "auth", "trap"]  # default: all four
+#
+# Traps: paths no page links to and no client of the site calls. koru
+# answers them itself (the upstream never sees the request), writes an
+# event, makes the client suspect for the browser challenge, and counts the
+# request towards a ban ("trap" above). A request that brings a password or
+# a token to a trap counts three times.
+#   common  the built-in list of what scanners ask for, answered 404:
+#           true for all of it, or groups: "secrets" (/.env, /.git/*, key
+#           and dump files), "wordpress", "php", "java", "devices". Leave
+#           out the group your site really is. A path one of the site's
+#           routes serves is never a trap.
+#   paths   decoys of your own, answered 401 as if something were there.
+#   bait    answered 200 with a fake API key. Any later request that shows
+#           the key (in a header, the address or the body) is refused with
+#           401 and counts three times; its event names the event in which
+#           the key was given out. Keys are signed, not stored; they outlive
+#           a restart with server.challenge_secret_file.
+# Never list a path the site, its documentation or its clients use.
+# ip_trust addresses walk through traps to the upstream.
+# [site.trap]
+# common = true
+# paths = ["/api/internal/*", "/api/v1/admin/users"]
+# bait = ["/api/v1/keys", "/.env.old"]
 
 # The browser challenge: before a client reaches the site, its browser runs
 # a short script and gets a pass (a signed cookie, 12 hours unless set).

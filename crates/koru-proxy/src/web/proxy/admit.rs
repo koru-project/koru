@@ -108,6 +108,12 @@ impl KoruProxy {
             answer(session, Some(&site), 403, BANNED, None, &[(http::header::RETRY_AFTER, left.as_secs().max(1).to_string())]).await?;
             return Ok(true);
         }
+        // Paths nothing real answers, and keys that were given as bait.
+        if let (Some(trap), false) = (&site.trap, trusted)
+            && trap::spring(session, &rt, &site, trap, client).await?
+        {
+            return Ok(true);
+        }
         // Not the ACME challenge path: a certificate authority checking a name
         // for someone else's ACME client (a mail server behind a route here)
         // comes over plain HTTP and must reach it. koru's own challenges

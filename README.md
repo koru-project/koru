@@ -27,7 +27,8 @@ or only logs them while you find out what your traffic looks like.
   IP feeds fetched and refreshed by koru (Spamhaus DROP, Tor exit nodes,
   FireHOL, a file of your own),
   rate limits (per address, or per API key, cookie or parameter),
-  temporary bans for clients that keep being refused, and allow/deny by
+  temporary bans for clients that keep being refused,
+  traps (paths only scanners ask for, decoy API endpoints, bait keys), and allow/deny by
   country with a GeoIP database.
 - Against floods: limits on connections, in all and per client, and
   slow connections cut off (TLS handshakes and request heads that do not
@@ -248,10 +249,28 @@ on = [502, 503, 504, "timeout"]
 
 ```toml
 [site.ban]
-after = 20          # refusals (blocked, over the rate limit, wrong password)
+after = 20          # refusals (blocked, over the rate limit, wrong password, trap)
 within_secs = 60
 for_secs = 600      # then 403 for everything, without looking at the request
 ```
+
+**Traps for scanners, decoy API endpoints and bait keys**
+
+```toml
+[site.trap]
+common = true                          # /.env, /.git/, /wp-login.php …: answered 404
+paths = ["/api/internal/*"]            # decoys: answered 401, as if something were there
+bait = ["/api/v1/keys", "/.env.old"]   # answered with a fake API key
+```
+
+No page links to these paths and no client of yours calls them, so
+whoever asks is a scanner. koru answers them itself (your application
+never sees the request), writes an event, and counts the request towards
+a ban. A request that brings a password or a token to a trap counts three
+times, and so does any later request that shows a key taken from bait:
+that key opens nothing, and its event names the one in which it was
+handed out. `common` also takes groups (`["secrets", "php"]`), so a
+WordPress site can leave `"wordpress"` out.
 
 **An API on its own upstream, a webhook left uninspected, an old path redirected**
 
@@ -464,6 +483,7 @@ scripts/ja4-test.sh              # JA4 fingerprints of real clients, rules, chal
 scripts/rewrite-test.sh          # texts replaced in proxied answers
 scripts/cache-test.sh            # the response cache: what is kept, checks on hits
 scripts/capture-test.sh          # whole requests on events: masks, bodies, privacy
+scripts/trap-test.sh             # traps: decoy paths, credentials, bait keys
 scripts/balance-test.sh          # balancing, weights, sticky sessions, retries, health checks per route, bans
 scripts/dns-providers-test.sh    # every DNS provider, against stand-ins
 scripts/proxy-test.sh            # routes, failover, health checks, WebSocket

@@ -1,4 +1,4 @@
-//! Who may come in: address lists and rate limits, bans, the browser challenge, passwords, forward authentication, the site's own rules, countries, client certificates.
+//! Who may come in: address lists and rate limits, bans, the browser challenge, passwords, forward authentication, the site's own rules, traps, countries, client certificates.
 
 pub mod auth;
 pub mod ban;
@@ -9,3 +9,4 @@ pub mod geo;
 pub mod mtls;
 pub mod policy;
 pub mod rules;
+pub mod trap;

@@ -621,6 +621,27 @@ export default function SiteEditor() {
               </div>
             </>
           )}
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={!!draft.trap} onChange={(e) => set({ trap: e.target.checked ? { common: true } : undefined })} />
+            {t('site.trap')}
+          </label>
+          {draft.trap && (
+            <>
+              <p className="small muted">{t('site.trapHint')}</p>
+              <label className="check">
+                <input type="checkbox" checked={draft.trap.common !== undefined && draft.trap.common !== false} onChange={(e) => set({ trap: { ...draft.trap!, common: e.target.checked ? true : undefined } })} />
+                {t('site.trapCommon')}
+              </label>
+              <div className="grid-2">
+                <Field label={t('site.trapPaths')} htmlFor={`${id}-trp`} hint={t('site.trapPathsHint')}>
+                  <LinesInput id={`${id}-trp`} rows={3} value={draft.trap.paths ?? []} onChange={(v) => set({ trap: { ...draft.trap!, paths: v.length ? v : undefined } })} placeholder="/api/internal/*" />
+                </Field>
+                <Field label={t('site.trapBait')} htmlFor={`${id}-trb`} hint={t('site.trapBaitHint')}>
+                  <LinesInput id={`${id}-trb`} rows={3} value={draft.trap.bait ?? []} onChange={(v) => set({ trap: { ...draft.trap!, bait: v.length ? v : undefined } })} placeholder="/api/v1/keys" />
+                </Field>
+              </div>
+            </>
+          )}
         </Section>
 
         <Section title={t('site.challenge')} sub={t('site.challengeSub')}>

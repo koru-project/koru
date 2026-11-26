@@ -260,7 +260,17 @@ export interface BanConfig {
   after: number
   within_secs?: number
   for_secs?: number
-  count?: ('block' | 'rate_limit' | 'auth')[]
+  count?: ('block' | 'rate_limit' | 'auth' | 'trap')[]
+}
+
+/** Paths nothing real answers. */
+export interface TrapConfig {
+  /** What scanners ask for: all of the built-in list, or groups of it. */
+  common?: boolean | string[]
+  /** Answered 401. */
+  paths?: string[]
+  /** Answered with a key that opens nothing. */
+  bait?: string[]
 }
 
 /** A ban in force. */
@@ -302,6 +312,7 @@ export interface SiteConfig {
   balance?: BalancePolicy | { policy: BalancePolicy; cookie?: string }
   retry?: Retry
   ban?: BanConfig
+  trap?: TrapConfig
   /** A directory to serve instead of forwarding. */
   root?: string
   index?: string[]

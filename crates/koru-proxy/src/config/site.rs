@@ -112,6 +112,8 @@ pub(super) struct RawSite {
     retry: Option<crate::upstreams::retry::RawRetry>,
     /// When a client refused too often is refused everything for a while.
     ban: Option<crate::access::ban::RawBan>,
+    /// Paths nothing real answers, and what asking for one costs.
+    trap: Option<crate::access::trap::RawTrap>,
     redirect: Option<String>,
     redirect_status: Option<u16>,
     #[serde(default = "default_connect_timeout")]
@@ -258,6 +260,8 @@ pub struct Site {
     pub retry: Option<crate::upstreams::retry::Retry>,
     /// When a client refused too often is refused everything for a while.
     pub ban: Option<crate::access::ban::Settings>,
+    /// Paths nothing real answers: koru answers them, and remembers who asked.
+    pub trap: Option<crate::access::trap::Trap>,
     /// Headers set on what goes to the upstream, and on what comes back.
     pub request_headers: HeaderOps,
     pub response_headers: HeaderOps,
@@ -660,6 +664,13 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
         route.rate_limits = std::mem::take(&mut route.rate_limits).into_iter().map(|l| gathered.zones.share(l)).collect::<Result<_, _>>().map_err(at)?;
         routes.push(route);
     }
+    // A trap where the site has a route of its own would catch its visitors.
+    let trap = rs
+        .trap
+        .as_ref()
+        .map(|t| t.parse(tag_key, |path| routes.iter().map(|r| &r.path).find(|p| p.pattern() != "/*" && p.matches(path)).map(crate::web::route::RoutePath::pattern)))
+        .transpose()
+        .map_err(at)?;
     let forward_auth = rs.forward_auth.map(crate::access::forward::ForwardAuth::parse).transpose().map_err(|e| at(format!("forward_auth: {e}")))?.map(Arc::new);
     for name in forward_auth.iter().chain(routes.iter().filter_map(|r| r.forward_auth.as_ref()?.as_ref())).filter_map(|a| a.host_name()) {
         if !gathered.upstream_names.iter().any(|n| n == name) {
@@ -764,6 +775,7 @@ pub(super) fn build(rs: RawSite, i: usize, world: &World<'_>, gathered: &mut Gat
         health_check,
         retry,
         ban,
+        trap,
         request_headers,
         response_headers,
         proxy_substitute,

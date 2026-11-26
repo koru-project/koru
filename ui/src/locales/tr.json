@@ -482,10 +482,17 @@
     "retryOnHint": "500 ile 599 arası durum kodları, hepsi için \"5xx\", zamanında yanıt gelmemesi için \"timeout\". Kurulamayan bağlantı her zaman başka sunucuda denenir.",
     "retryAny": "İki kez gönderilmesi güvenli olmayabilecek istekler de (POST, PATCH)",
     "ban": "Çok sık reddedilen istemcileri yasakla",
-    "banHint": "Sayılanlar: güvenlik duvarının ya da bir kuralın engellediği istekler, istek sınırını aşanlar ve yanlış parolalar. Yasaklanan istemci, süre dolana kadar bu sitedeki her istek için 403 alır.",
+    "banHint": "Sayılanlar: güvenlik duvarının ya da bir kuralın engellediği istekler, istek sınırını aşanlar, yanlış parolalar ve tuzaklara gelen istekler. Yasaklanan istemci, süre dolana kadar bu sitedeki her istek için 403 alır.",
     "banAfter": "Reddedilme sayısı",
     "banWithin": "Şu süre içinde (saniye)",
-    "banFor": "Yasak süresi (saniye)"
+    "banFor": "Yasak süresi (saniye)",
+    "trap": "Tarayıcılar için tuzak kur",
+    "trapHint": "Gerçekte hiçbir şeyin yanıt vermediği yollar. koru bunları kendisi yanıtlar, bir olay yazar ve isteği yasaklama sayısına ekler. Parola ya da anahtar getiren istek üç kez sayılır. Sitenizin ya da istemcilerinin kullandığı bir yolu asla yazmayın.",
+    "trapCommon": "Tarayıcıların sorduğu yollar (/.env, /.git/, /wp-login.php ve benzerleri), 404 ile yanıtlanır",
+    "trapPaths": "Sahte yollar",
+    "trapPathsHint": "Orada bir şey varmış gibi 401 ile yanıtlanır. Her satıra bir yol; altındaki her şey için sona * koyun.",
+    "trapBait": "Yem yolları",
+    "trapBaitHint": "Sahte bir API anahtarıyla yanıtlanır. Bu anahtarı gösteren sonraki her istek reddedilir ve kaydedilir."
   },
   "config": {
     "title": "Yapılandırma dosyası",

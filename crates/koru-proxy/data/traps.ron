@@ -1,0 +1,37 @@
+// Paths that only scanners ask for (`[site.trap] common`): no page links
+// to them and no client of the site's own calls them, so whoever asks is
+// looking for something left behind. In groups, so that a site that really
+// is one of these (a WordPress site, a Spring application) can leave its
+// group out.
+//
+// A path ending in `*` is everything below it. Left out on purpose: paths
+// that well-behaved software asks for unbidden (`/robots.txt`,
+// `/favicon.ico`, `/.well-known/*`, `/autodiscover/*`, `/ads.txt`).
+[
+    (group: "secrets", paths: [
+        "/.env", "/.env.local", "/.env.production", "/.env.backup", "/.env.bak",
+        "/.git/*", "/.svn/*", "/.hg/*",
+        "/.aws/*", "/.ssh/*", "/.docker/*", "/.kube/*",
+        "/.htpasswd", "/.npmrc", "/.pypirc", "/.netrc", "/.bash_history", "/.DS_Store",
+        "/backup.sql", "/dump.sql", "/database.sql", "/db.sql", "/backup.zip", "/backup.tar.gz",
+        "/id_rsa", "/credentials.json", "/secrets.json", "/config.php.bak", "/wp-config.php.bak",
+    ]),
+    (group: "wordpress", paths: [
+        "/wp-login.php", "/xmlrpc.php", "/wp-config.php", "/wp-admin/*",
+        "/wp-includes/*", "/wp-content/*", "/wp-json/*",
+    ]),
+    (group: "php", paths: [
+        "/phpinfo.php", "/info.php", "/shell.php", "/adminer.php", "/eval-stdin.php",
+        "/phpmyadmin/*", "/pma/*", "/phpMyAdmin/*", "/vendor/phpunit/*",
+        "/_ignition/*", "/telescope/*",
+    ]),
+    (group: "java", paths: [
+        "/actuator/*", "/jolokia/*", "/manager/html", "/solr/*", "/struts/*",
+        "/jmx-console/*", "/web-console/*", "/invoker/*",
+    ]),
+    (group: "devices", paths: [
+        "/cgi-bin/*", "/boaform/*", "/HNAP1", "/GponForm/*", "/setup.cgi",
+        "/owa/*", "/ecp/*", "/remote/login", "/dana-na/*", "/vpn/*",
+        "/server-status", "/server-info",
+    ]),
+]

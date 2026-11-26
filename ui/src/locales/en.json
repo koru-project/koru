@@ -482,10 +482,17 @@
     "retryOnHint": "Statuses from 500 to 599, \"5xx\" for all of them, and \"timeout\" for no answer in time. A connection that cannot be made is always tried elsewhere.",
     "retryAny": "Also requests that may not be safe to send twice (POST, PATCH)",
     "ban": "Ban clients that are refused too often",
-    "banHint": "Counted: requests the firewall or a rule blocks, requests over the rate limit, and wrong passwords. A banned client gets 403 for everything on this site until the time is up.",
+    "banHint": "Counted: requests the firewall or a rule blocks, requests over the rate limit, wrong passwords, and requests to traps. A banned client gets 403 for everything on this site until the time is up.",
     "banAfter": "Refusals",
     "banWithin": "Within (seconds)",
-    "banFor": "Banned for (seconds)"
+    "banFor": "Banned for (seconds)",
+    "trap": "Set traps for scanners",
+    "trapHint": "Paths nothing real answers. koru answers them itself, writes an event, and counts the request towards a ban. A request that brings a password or a token counts three times. Never list a path your site or its clients use.",
+    "trapCommon": "Paths scanners ask for (/.env, /.git/, /wp-login.php and the like), answered 404",
+    "trapPaths": "Decoy paths",
+    "trapPathsHint": "Answered 401, as if something were there. One per line; * at the end for everything below.",
+    "trapBait": "Bait paths",
+    "trapBaitHint": "Answered with a fake API key. Any later request that shows the key is refused and logged."
   },
   "config": {
     "title": "Configuration file",

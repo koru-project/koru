@@ -248,10 +248,7 @@ impl State<'_> {
                 }
                 // Only flag "--" when the input ends with it: "1--" but not
                 // "1-- foo".
-                if t[1].len > 2 && t[1].val[0] == b'-' {
-                    return false;
-                }
-                true
+                !(t[1].len > 2 && t[1].val[0] == b'-')
             }
             3 => {
                 if fp == b"sos" || fp == b"s&s" {

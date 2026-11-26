@@ -29,10 +29,10 @@
     "requests": "Requests",
     "groupWatch": "Watch",
     "groupConfigure": "Configure",
-    "groupAdmin": "Administer"
+    "groupAdmin": "Administer",
+    "server": "Server settings"
   },
   "shell": {
-    "signedInAs": "Signed in as {{name}}",
     "signOut": "Sign out",
     "theme": "Theme",
     "themeSystem": "System theme",
@@ -44,7 +44,13 @@
     "pending": "The configuration file has changes that are not in force yet.",
     "pendingLink": "Review and apply them",
     "dropped_one": "{{count}} event could not be stored because the database fell behind.",
-    "dropped_other": "{{count}} events could not be stored because the database fell behind."
+    "dropped_other": "{{count}} events could not be stored because the database fell behind.",
+    "admin": "Admin",
+    "accountMenu": "Account menu for {{name}}",
+    "signedIn": "Signed in",
+    "openMenu": "Open the menu",
+    "closeMenu": "Close the menu",
+    "pendingShort": "Changes not applied"
   },
   "login": {
     "title": "Sign in",
@@ -576,7 +582,9 @@
     "passwordSet": "Password set. Their sessions were signed out.",
     "removeUser": "Remove {{name}}",
     "removeBody": "{{name}} will no longer be able to sign in, and their sessions end now. The audit trail keeps what they did.",
-    "removeSsoBody": "{{name}} is signed out now. They can sign in again through the identity provider while it allows them; to keep them out, remove them there or from allowed_users."
+    "removeSsoBody": "{{name}} is signed out now. They can sign in again through the identity provider while it allows them; to keep them out, remove them there or from allowed_users.",
+    "sub": "Your password, and who else can sign in to this admin interface.",
+    "passwordSub": "Changing it signs out your other sessions."
   },
   "certs": {
     "title": "Client certificates",
@@ -677,8 +685,8 @@
     "tlsFiles": "Ended here (certificate files)"
   },
   "server": {
-    "title": "Server",
-    "sub": "Settings for every site, applied at once. Listeners (also applied at once), threads and certificates are changed in the file below.",
+    "title": "Server settings",
+    "sub": "Settings for every site, applied as soon as they are saved.",
     "saved": "Saved and applied.",
     "unchanged": "Nothing changed.",
     "contactHint": "Shown on the page a blocked browser gets, beside its event ID. A site can have its own.",
@@ -702,7 +710,16 @@
     "handshakeTimeout": "TLS handshake time (seconds)",
     "handshakeTimeoutHint": "A client that has not finished the TLS handshake by then is disconnected. 10 unless set; 0: no limit.",
     "headerTimeout": "Request head time (seconds)",
-    "headerTimeoutHint": "A new connection that has not sent a whole request head by then is closed (slow-request attacks). 30 unless set; 0: no limit."
+    "headerTimeoutHint": "A new connection that has not sent a whole request head by then is closed (slow-request attacks). 30 unless set; 0: no limit.",
+    "inFile": "Listeners, threads and certificates are in the configuration file.",
+    "groupVisitors": "Visitors",
+    "groupVisitorsSub": "What clients and load balancers are told.",
+    "groupInFront": "In front of koru",
+    "groupInFrontSub": "Proxies and load balancers whose word about the client's address is believed.",
+    "groupLogs": "Logs and countries",
+    "groupLogsSub": "Where events and requests are written, and where countries come from.",
+    "groupLimits": "Connections",
+    "groupLimitsSub": "How many connections koru keeps open, and how long a slow client may take."
   },
   "onDemand": {
     "title": "On-demand certificates",

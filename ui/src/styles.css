@@ -146,48 +146,93 @@ h3 {
 
 /* ---------------------------------------------------------------- shell */
 
+/* The page scrolls; the sidebar and the header stay. A scroll bar that
+   comes and goes would move the whole layout sideways. */
+html {
+  scrollbar-gutter: stable;
+}
+
 .shell {
+  --bar: 56px;
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-columns: 240px minmax(0, 1fr);
   min-height: 100vh;
 }
 
 .sidebar {
   background: var(--surface);
   border-right: 1px solid var(--border);
-  padding: 16px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
   position: sticky;
   top: 0;
   height: 100vh;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
+/* The brand row is as tall as the header, so their lines meet. */
 .brand {
+  height: var(--bar);
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-weight: 700;
-  font-size: 1.1rem;
-  padding: 4px 8px 16px;
-  letter-spacing: 0.01em;
+  gap: 8px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
 }
 
 .brand svg {
   color: var(--primary);
+  flex-shrink: 0;
+}
+
+.brand-name {
+  font-weight: 700;
+  font-size: 1.1rem;
+  letter-spacing: 0.01em;
+}
+
+.brand-app {
+  font-size: 1.1rem;
+  color: var(--muted-foreground);
+}
+
+.sidebar-nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px 12px;
+}
+
+.nav-heading {
+  font-size: 0.7rem;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+  padding: 14px 10px 4px;
 }
 
 .nav-link {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 0 10px;
+  min-height: 38px;
   border-radius: 6px;
   color: var(--muted-foreground);
   text-decoration: none;
   font-weight: 550;
-  min-height: 40px;
+}
+
+.nav-link span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nav-link:hover {
@@ -195,16 +240,33 @@ h3 {
   color: var(--foreground);
 }
 
+/* The open page: a soft ground and a rule on the leading edge. */
 .nav-link[aria-current='page'] {
   background: var(--primary-soft);
+  color: var(--foreground);
+}
+
+.nav-link[aria-current='page'] svg {
   color: var(--primary);
 }
 
+.nav-link[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--primary);
+}
+
 .sidebar-foot {
-  margin-top: auto;
+  flex-shrink: 0;
   font-size: 0.8rem;
   color: var(--muted-foreground);
-  padding: 8px 10px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--border);
 }
 
 .main {
@@ -214,24 +276,183 @@ h3 {
 }
 
 .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  height: var(--bar);
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
   gap: 8px;
-  padding: 10px 24px;
+  padding: 0 24px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface);
-  flex-wrap: wrap;
+  background: color-mix(in srgb, var(--background) 92%, transparent);
+  backdrop-filter: blur(6px);
 }
 
-.topbar .who {
+.topbar-start {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.topbar .menu-btn {
+  display: none;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.pill.warning {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+/* The account menu. */
+.user-menu {
+  position: relative;
+}
+
+.avatar-btn {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 4px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+}
+
+.avatar-btn:hover .avatar,
+.avatar-btn[aria-expanded='true'] .avatar {
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.menu-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: 272px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 6px;
+  z-index: 30;
+}
+
+.menu-who {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.menu-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 6px -6px;
+}
+
+.menu-item {
+  appearance: none;
+  border: 0;
+  background: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px;
+  min-height: 36px;
+  border-radius: 6px;
+  color: var(--foreground);
+  text-decoration: none;
+  cursor: pointer;
+  text-align: left;
+}
+
+.menu-item:hover {
+  background: var(--surface-2);
+}
+
+.menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  min-height: 40px;
+  font-size: 0.9rem;
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.segmented button {
+  appearance: none;
+  border: 0;
+  background: none;
+  min-width: 30px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 4px;
   color: var(--muted-foreground);
-  margin-right: 4px;
+  font-size: 0.78rem;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.segmented button:hover {
+  color: var(--foreground);
+  background: var(--surface-2);
+}
+
+.segmented button[aria-pressed='true'] {
+  background: var(--primary-soft);
+  color: var(--primary);
 }
 
 .content {
-  padding: 24px;
-  max-width: 1280px;
+  padding: 28px 32px 48px;
+  max-width: 1320px;
   width: 100%;
 }
 
@@ -240,39 +461,70 @@ h3 {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 20px;
+  margin-bottom: 24px;
   flex-wrap: wrap;
 }
 
+.page-head h1 {
+  font-size: 1.6rem;
+  letter-spacing: -0.01em;
+}
+
 .page-head p {
-  margin: 4px 0 0;
+  margin: 6px 0 0;
   color: var(--muted-foreground);
+  max-width: 72ch;
+}
+
+/* The phone's navigation: the sidebar as a sheet from the left. */
+dialog.sheet {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  border-right: 1px solid var(--border);
+  height: 100dvh;
+  max-height: 100dvh;
+  width: min(288px, 85vw);
+  max-width: 85vw;
+  background: var(--surface);
+}
+
+dialog.sheet::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+
+.sheet-body {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.sheet-close {
+  position: absolute;
+  top: 10px;
+  right: 8px;
 }
 
 @media (max-width: 860px) {
   .shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .sidebar {
-    position: static;
-    height: auto;
-    flex-direction: row;
-    flex-wrap: wrap;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-    padding: 8px;
-  }
-  .brand {
-    padding: 4px 8px;
-    width: 100%;
-  }
-  .sidebar-foot {
     display: none;
   }
-  .content,
+  .topbar .menu-btn {
+    display: inline-flex;
+  }
   .topbar {
-    padding-left: 16px;
-    padding-right: 16px;
+    padding: 0 12px;
+  }
+  .content {
+    padding: 20px 16px 40px;
+  }
+  .page-head h1 {
+    font-size: 1.35rem;
   }
 }
 
@@ -775,7 +1027,8 @@ pre.captured {
 .savebar {
   position: sticky;
   bottom: 0;
-  background: var(--surface);
+  z-index: 5;
+  background: var(--background);
   border-top: 1px solid var(--border);
   padding: 12px 0;
   margin-top: 16px;
@@ -975,30 +1228,6 @@ details.table-view summary {
   max-width: none;
 }
 
-/* ---------------------------------------------------------------- navigation groups */
-
-.nav-group + .nav-group {
-  margin-top: 14px;
-}
-
-.nav-heading {
-  padding: 4px 10px;
-  font-size: 0.72rem;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted-foreground);
-}
-
-@media (max-width: 860px) {
-  .nav-group {
-    display: contents;
-  }
-  .nav-heading {
-    display: none;
-  }
-}
-
 /* ---------------------------------------------------------------- tabs */
 
 .tabs {
@@ -1162,4 +1391,95 @@ td svg {
   padding: 0 0 12px;
   border-top: 0;
   border-bottom: 1px solid var(--border);
+}
+
+/* ---------------------------------------------------------------- settings */
+
+/* A settings page: one readable column of sections. Each section has a
+   heading (and its action at the right), then a card of rows: what the
+   setting is and does on the left, its control on the right. */
+.settings {
+  max-width: 920px;
+}
+
+.settings-section + .settings-section {
+  margin-top: 32px;
+}
+
+.settings-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.settings-head p {
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.9rem;
+  max-width: 64ch;
+}
+
+.settings-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.settings-card > * + *,
+.settings-card > form > * + * {
+  border-top: 1px solid var(--border);
+}
+
+.setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 8px 24px;
+  padding: 16px 20px;
+  align-items: start;
+}
+
+.setting-row > .setting-label label,
+.setting-row > .setting-label .label {
+  font-weight: 600;
+  display: block;
+}
+
+.setting-row > .setting-label p {
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.85rem;
+}
+
+.setting-row .control {
+  min-width: 0;
+}
+
+.settings-card > .card-block {
+  padding: 16px 20px;
+}
+
+.settings-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  background: var(--surface-2);
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+@media (max-width: 720px) {
+  .setting-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The site editor's tabs stay under the header while its long sections scroll. */
+.tabs.sticky {
+  position: sticky;
+  top: var(--bar);
+  z-index: 10;
+  background: var(--background);
 }

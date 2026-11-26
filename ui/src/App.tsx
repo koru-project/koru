@@ -11,6 +11,7 @@ import Requests from './pages/Requests'
 import Sites from './pages/Sites'
 import SiteEditor from './pages/SiteEditor'
 import ConfigFile from './pages/ConfigFile'
+import ServerSettings from './pages/ServerSettings'
 import Activity from './pages/Activity'
 import Certificates from './pages/Certificates'
 import Account from './pages/Account'
@@ -44,6 +45,7 @@ export default function App() {
         <Route path="/sites" element={<Sites />} />
         <Route path="/sites/new" element={<SiteEditor />} />
         <Route path="/sites/:index" element={<SiteEditor />} />
+        <Route path="/server" element={<ServerSettings />} />
         <Route path="/config" element={<ConfigFile />} />
         <Route path="/certificates" element={<Certificates />} />
         <Route path="/activity" element={<Activity />} />

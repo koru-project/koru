@@ -5,7 +5,6 @@ import { CheckCircle2, History, RotateCcw, Save, Upload } from 'lucide-react'
 import { ApiError, api } from '../api'
 import { Dialog, Empty, Notice, errorText } from '../components/ui'
 import { dateTime } from '../format'
-import ServerSettings from './ServerSettings'
 
 export default function ConfigFile() {
   const { t } = useTranslation()
@@ -72,7 +71,6 @@ export default function ConfigFile() {
       </div>
 
       {!config.data.writable && <Notice kind="warning">{t('config.readOnly')}</Notice>}
-      <ServerSettings config={config.data} />
       {reload.data && (
         <Notice kind={reload.data.ok ? 'success' : 'error'}>
           <p>{reload.data.message}</p>

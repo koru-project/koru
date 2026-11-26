@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { KeyRound, Plus, Trash2 } from 'lucide-react'
 import { api, type User } from '../api'
-import { Dialog, Field, Notice, errorText } from '../components/ui'
+import { Dialog, Field, Notice, SettingRow, SettingsSection, errorText } from '../components/ui'
 import { dateTime } from '../format'
 
 const MIN_PASSWORD = 12
@@ -35,38 +35,40 @@ export default function Account() {
   }
 
   return (
-    <>
+    <div className="settings">
       <div className="page-head">
         <div>
           <h1>{t('account.title')}</h1>
+          <p>{t('account.sub')}</p>
         </div>
       </div>
-      <div className="cards">
-        <section className="card">
-          <h2 style={{ marginBottom: 12 }}>{t('account.password')}</h2>
-          <form onSubmit={submit} className="stack" noValidate>
-            {problem && <Notice kind="error">{problem}</Notice>}
-            {change.isError && <Notice kind="error">{errorText(change.error)}</Notice>}
-            {change.isSuccess && <Notice kind="success">{t('account.changed')}</Notice>}
-            <Field label={t('account.current')} htmlFor="pw-current">
-              <input id="pw-current" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
-            </Field>
-            <Field label={t('account.new')} htmlFor="pw-new" hint={t('account.newHint', { n: MIN_PASSWORD })}>
-              <input id="pw-new" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required />
-            </Field>
-            <Field label={t('account.again')} htmlFor="pw-again">
-              <input id="pw-again" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} required />
-            </Field>
-            <div>
-              <button className="btn primary" type="submit" disabled={change.isPending}>
-                {t('account.change')}
-              </button>
+      <SettingsSection title={t('account.password')} description={t('account.passwordSub')}>
+        <form onSubmit={submit} noValidate>
+          {(problem || change.isError || change.isSuccess) && (
+            <div className="card-block">
+              {problem && <Notice kind="error">{problem}</Notice>}
+              {change.isError && <Notice kind="error">{errorText(change.error)}</Notice>}
+              {change.isSuccess && <Notice kind="success">{t('account.changed')}</Notice>}
             </div>
-          </form>
-        </section>
-        <Users users={users.data} error={users.error} me={me} />
-      </div>
-    </>
+          )}
+          <SettingRow label={t('account.current')} htmlFor="pw-current">
+            <input id="pw-current" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
+          </SettingRow>
+          <SettingRow label={t('account.new')} htmlFor="pw-new" hint={t('account.newHint', { n: MIN_PASSWORD })}>
+            <input id="pw-new" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required />
+          </SettingRow>
+          <SettingRow label={t('account.again')} htmlFor="pw-again">
+            <input id="pw-again" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} required />
+          </SettingRow>
+          <div className="settings-foot">
+            <button className="btn primary" type="submit" disabled={change.isPending}>
+              {t('account.change')}
+            </button>
+          </div>
+        </form>
+      </SettingsSection>
+      <Users users={users.data} error={users.error} me={me} />
+    </div>
   )
 }
 
@@ -143,22 +145,23 @@ function Users({ users, error, me }: { users?: User[]; error: unknown; me?: stri
   }
 
   return (
-    <section className="card">
-      <div className="card-head">
-        <div>
-          <h2 style={{ marginBottom: 4 }}>{t('account.users')}</h2>
-          <p className="muted small" style={{ marginTop: 0 }}>
-            {t('account.usersHint')}
-          </p>
-        </div>
+    <SettingsSection
+      title={t('account.users')}
+      description={t('account.usersHint')}
+      actions={
         <button className="btn" onClick={() => setAdding(!adding)} aria-expanded={adding}>
           <Plus size={16} aria-hidden />
           {t('account.addUser')}
         </button>
-      </div>
-      {error ? <Notice kind="error">{errorText(error)}</Notice> : null}
+      }
+    >
+      {error ? (
+        <div className="card-block">
+          <Notice kind="error">{errorText(error)}</Notice>
+        </div>
+      ) : null}
       {adding && (
-        <form onSubmit={submitAdd} className="stack list-item" style={{ marginBottom: 12 }} noValidate>
+        <form onSubmit={submitAdd} className="stack card-block" noValidate>
           {problem && <Notice kind="error">{problem}</Notice>}
           {add.isError && <Notice kind="error">{errorText(add.error)}</Notice>}
           <Field label={t('account.userName')} htmlFor={ids.name} hint={t('account.userNameHint')}>
@@ -180,8 +183,12 @@ function Users({ users, error, me }: { users?: User[]; error: unknown; me?: stri
           </div>
         </form>
       )}
-      {setPassword.isSuccess && <Notice kind="success">{t('account.passwordSet')}</Notice>}
-      <ul className="toplist">
+      {setPassword.isSuccess && (
+        <div className="card-block">
+          <Notice kind="success">{t('account.passwordSet')}</Notice>
+        </div>
+      )}
+      <ul className="toplist card-block">
         {users?.map((u) => (
           <li key={u.id} style={{ alignItems: 'center' }}>
             <span>
@@ -240,6 +247,6 @@ function Users({ users, error, me }: { users?: User[]; error: unknown; me?: stri
           </button>
         </div>
       </Dialog>
-    </section>
+    </SettingsSection>
   )
 }

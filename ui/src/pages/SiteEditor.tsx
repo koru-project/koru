@@ -279,7 +279,7 @@ export default function SiteEditor() {
       {ro && <Notice kind="warning">{t('config.readOnly')}</Notice>}
 
       <fieldset disabled={ro} style={{ border: 0, padding: 0, margin: 0 }}>
-        <div className="tabs" role="tablist" aria-label={t('site.sections')}>
+        <div className="tabs sticky" role="tablist" aria-label={t('site.sections')}>
           {tabs.map((x) => (
             <button key={x.key} type="button" role="tab" id={`${id}-tab-${x.key}`} aria-selected={tab === x.key} aria-controls={`${id}-panel-${x.key}`} className="tab" onClick={() => setTab(x.key)}>
               {x.label}

@@ -1,8 +1,9 @@
 import { useId, useState, type FormEvent } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, type ConfigView, type ServerSettings as Settings } from '../api'
-import { Field, LinesInput, Notice, errorText } from '../components/ui'
+import { Empty, LinesInput, Notice, SettingRow, SettingsSection, errorText } from '../components/ui'
 
 const KEYS = ['block_contact', 'trusted_proxies', 'proxy_protocol_from', 'health_path', 'geoip_db', 'event_log', 'access_log', 'max_connections', 'max_connections_per_client', 'handshake_timeout_secs', 'header_timeout_secs'] as const
 
@@ -13,8 +14,30 @@ function fromFile(config: ConfigView): Settings {
   return out
 }
 
+/** The server settings page: the file, read for the form below. */
+export default function ServerSettingsPage() {
+  const { t } = useTranslation()
+  const config = useQuery({ queryKey: ['config'], queryFn: api.config })
+  if (config.isError) return <Notice kind="error">{errorText(config.error)}</Notice>
+  if (!config.data) return <Empty>{t('common.loading')}</Empty>
+  return (
+    <div className="settings">
+      <div className="page-head">
+        <div>
+          <h1>{t('server.title')}</h1>
+          <p>
+            {t('server.sub')} <Link to="/config">{t('server.inFile')}</Link>
+          </p>
+        </div>
+      </div>
+      {!config.data.writable && <Notice kind="warning">{t('config.readOnly')}</Notice>}
+      <ServerSettings config={config.data} />
+    </div>
+  )
+}
+
 /** The [server] settings a reload applies, as a form. The rest stays in the file. */
-export default function ServerSettings({ config }: { config: ConfigView }) {
+function ServerSettings({ config }: { config: ConfigView }) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const [draft, setDraft] = useState<Settings>(() => fromFile(config))
@@ -54,57 +77,72 @@ export default function ServerSettings({ config }: { config: ConfigView }) {
   }
 
   return (
-    <section className="card">
-      <h2 style={{ marginBottom: 4 }}>{t('server.title')}</h2>
-      <p className="muted small" style={{ marginTop: 0 }}>
-        {t('server.sub')}
-      </p>
-      <form onSubmit={submit} className="stack">
-        {save.isError && <Notice kind="error">{errorText(save.error)}</Notice>}
-        {save.data && <Notice kind={save.data.changed ? 'success' : 'info'}>{save.data.changed ? t('server.saved') : t('server.unchanged')}</Notice>}
-        <div className="grid-2">
-          <Field label={t('site.blockContact')} htmlFor={ids.contact} hint={t('server.contactHint')}>
+    <form onSubmit={submit} noValidate>
+      <fieldset disabled={!config.writable} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        <SettingsSection title={t('server.groupVisitors')} description={t('server.groupVisitorsSub')}>
+          <SettingRow label={t('site.blockContact')} htmlFor={ids.contact} hint={t('server.contactHint')}>
             <input id={ids.contact} type="text" autoComplete="off" placeholder="security@example.com" {...text('block_contact')} />
-          </Field>
-          <Field label={t('server.healthPath')} htmlFor={ids.health} hint={t('server.healthPathHint')}>
+          </SettingRow>
+          <SettingRow label={t('server.healthPath')} htmlFor={ids.health} hint={t('server.healthPathHint')}>
             <input id={ids.health} type="text" className="mono" spellCheck={false} placeholder="/healthz" {...text('health_path')} />
-          </Field>
-          <Field label={t('server.trustedProxies')} htmlFor={ids.proxies} hint={t('server.trustedProxiesHint')}>
-            <LinesInput id={ids.proxies} value={draft.trusted_proxies ?? []} onChange={(v) => setDraft({ ...draft, trusted_proxies: v })} placeholder="10.0.0.0/8" rows={2} />
-          </Field>
-          <Field label={t('server.balancers')} htmlFor={ids.balancers} hint={t('server.balancersHint')}>
-            <LinesInput id={ids.balancers} value={draft.proxy_protocol_from ?? []} onChange={(v) => setDraft({ ...draft, proxy_protocol_from: v })} placeholder="10.0.0.5" rows={2} />
-          </Field>
-          <Field label={t('server.geoipDb')} htmlFor={ids.geo} hint={t('server.geoipDbHint')}>
-            <input id={ids.geo} type="text" className="mono" spellCheck={false} placeholder="/var/lib/koru/country.mmdb" {...text('geoip_db')} />
-          </Field>
-          <Field label={t('server.eventLog')} htmlFor={ids.events} hint={t('server.eventLogHint')}>
+          </SettingRow>
+        </SettingsSection>
+
+        <SettingsSection title={t('server.groupInFront')} description={t('server.groupInFrontSub')}>
+          <SettingRow label={t('server.trustedProxies')} htmlFor={ids.proxies} hint={t('server.trustedProxiesHint')}>
+            <LinesInput id={ids.proxies} value={draft.trusted_proxies ?? []} onChange={(v) => setDraft({ ...draft, trusted_proxies: v })} placeholder="10.0.0.0/8" rows={3} />
+          </SettingRow>
+          <SettingRow label={t('server.balancers')} htmlFor={ids.balancers} hint={t('server.balancersHint')}>
+            <LinesInput id={ids.balancers} value={draft.proxy_protocol_from ?? []} onChange={(v) => setDraft({ ...draft, proxy_protocol_from: v })} placeholder="10.0.0.5" rows={3} />
+          </SettingRow>
+        </SettingsSection>
+
+        <SettingsSection title={t('server.groupLogs')} description={t('server.groupLogsSub')}>
+          <SettingRow label={t('server.eventLog')} htmlFor={ids.events} hint={t('server.eventLogHint')}>
             <input id={ids.events} type="text" className="mono" spellCheck={false} placeholder="/var/log/koru/events.jsonl" {...text('event_log')} />
-          </Field>
-          <Field label={t('server.accessLog')} htmlFor={ids.access} hint={t('server.accessLogHint')}>
+          </SettingRow>
+          <SettingRow label={t('server.accessLog')} htmlFor={ids.access} hint={t('server.accessLogHint')}>
             <input id={ids.access} type="text" className="mono" spellCheck={false} placeholder="/var/log/koru/access.jsonl" {...text('access_log')} />
-          </Field>
-          <Field label={t('server.maxConnections')} htmlFor={limitIds.all} hint={t('server.maxConnectionsHint')}>
-            <input id={limitIds.all} type="number" min={0} placeholder={t('server.noLimit')} {...number('max_connections')} />
-          </Field>
-          <Field label={t('server.maxPerClient')} htmlFor={limitIds.client} hint={t('server.maxPerClientHint')}>
-            <input id={limitIds.client} type="number" min={0} placeholder={t('server.noLimit')} {...number('max_connections_per_client')} />
-          </Field>
-          <Field label={t('server.handshakeTimeout')} htmlFor={limitIds.handshake} hint={t('server.handshakeTimeoutHint')}>
-            <input id={limitIds.handshake} type="number" min={0} placeholder="10" {...number('handshake_timeout_secs')} />
-          </Field>
-          <Field label={t('server.headerTimeout')} htmlFor={limitIds.head} hint={t('server.headerTimeoutHint')}>
-            <input id={limitIds.head} type="number" min={0} placeholder="30" {...number('header_timeout_secs')} />
-          </Field>
+          </SettingRow>
+          <SettingRow label={t('server.geoipDb')} htmlFor={ids.geo} hint={t('server.geoipDbHint')}>
+            <input id={ids.geo} type="text" className="mono" spellCheck={false} placeholder="/var/lib/koru/country.mmdb" {...text('geoip_db')} />
+          </SettingRow>
+        </SettingsSection>
+
+        <SettingsSection title={t('server.groupLimits')} description={t('server.groupLimitsSub')}>
+          <SettingRow label={t('server.maxConnections')} htmlFor={limitIds.all} hint={t('server.maxConnectionsHint')}>
+            <input id={limitIds.all} type="number" min={0} placeholder={t('server.noLimit')} {...number('max_connections')} style={{ maxWidth: 200 }} />
+          </SettingRow>
+          <SettingRow label={t('server.maxPerClient')} htmlFor={limitIds.client} hint={t('server.maxPerClientHint')}>
+            <input id={limitIds.client} type="number" min={0} placeholder={t('server.noLimit')} {...number('max_connections_per_client')} style={{ maxWidth: 200 }} />
+          </SettingRow>
+          <SettingRow label={t('server.handshakeTimeout')} htmlFor={limitIds.handshake} hint={t('server.handshakeTimeoutHint')}>
+            <input id={limitIds.handshake} type="number" min={0} placeholder="10" {...number('handshake_timeout_secs')} style={{ maxWidth: 200 }} />
+          </SettingRow>
+          <SettingRow label={t('server.headerTimeout')} htmlFor={limitIds.head} hint={t('server.headerTimeoutHint')}>
+            <input id={limitIds.head} type="number" min={0} placeholder="30" {...number('header_timeout_secs')} style={{ maxWidth: 200 }} />
+          </SettingRow>
+        </SettingsSection>
+      </fieldset>
+
+      {config.writable && (
+        <div className="savebar">
+          {save.isError && (
+            <div style={{ width: '100%' }}>
+              <Notice kind="error">{errorText(save.error)}</Notice>
+            </div>
+          )}
+          {save.data && (
+            <div style={{ width: '100%' }}>
+              <Notice kind={save.data.changed ? 'success' : 'info'}>{save.data.changed ? t('server.saved') : t('server.unchanged')}</Notice>
+            </div>
+          )}
+          <span className="spacer" />
+          <button className="btn primary" type="submit" disabled={save.isPending}>
+            {save.isPending ? t('common.saving') : t('common.save')}
+          </button>
         </div>
-        {config.writable && (
-          <div>
-            <button className="btn primary" type="submit" disabled={save.isPending}>
-              {t('common.save')}
-            </button>
-          </div>
-        )}
-      </form>
-    </section>
+      )}
+    </form>
   )
 }

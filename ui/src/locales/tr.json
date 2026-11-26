@@ -29,10 +29,10 @@
     "requests": "İstekler",
     "groupWatch": "İzle",
     "groupConfigure": "Yapılandır",
-    "groupAdmin": "Yönet"
+    "groupAdmin": "Yönet",
+    "server": "Sunucu ayarları"
   },
   "shell": {
-    "signedInAs": "{{name}} olarak oturum açıldı",
     "signOut": "Oturumu kapat",
     "theme": "Tema",
     "themeSystem": "Sistem teması",
@@ -44,7 +44,13 @@
     "pending": "Yapılandırma dosyasında henüz uygulanmamış değişiklikler var.",
     "pendingLink": "İnceleyip uygulayın",
     "dropped_one": "Veritabanı yetişemediği için {{count}} olay kaydedilemedi.",
-    "dropped_other": "Veritabanı yetişemediği için {{count}} olay kaydedilemedi."
+    "dropped_other": "Veritabanı yetişemediği için {{count}} olay kaydedilemedi.",
+    "admin": "Yönetim",
+    "accountMenu": "{{name}} için hesap menüsü",
+    "signedIn": "Oturum açık",
+    "openMenu": "Menüyü aç",
+    "closeMenu": "Menüyü kapat",
+    "pendingShort": "Uygulanmamış değişiklikler"
   },
   "login": {
     "title": "Oturum aç",
@@ -576,7 +582,9 @@
     "passwordSet": "Parola belirlendi. Oturumları kapatıldı.",
     "removeUser": "{{name}} kullanıcısını kaldır",
     "removeBody": "{{name}} artık giriş yapamaz ve oturumları hemen sona erer. Denetim kaydı yaptıklarını saklar.",
-    "removeSsoBody": "{{name}} şimdi oturumdan çıkarılır. Kimlik sağlayıcı izin verdiği sürece yeniden giriş yapabilir; dışarıda tutmak için onu orada ya da allowed_users listesinden kaldırın."
+    "removeSsoBody": "{{name}} şimdi oturumdan çıkarılır. Kimlik sağlayıcı izin verdiği sürece yeniden giriş yapabilir; dışarıda tutmak için onu orada ya da allowed_users listesinden kaldırın.",
+    "sub": "Parolanız ve bu yönetim arayüzüne başka kimlerin girebileceği.",
+    "passwordSub": "Parolayı değiştirmek diğer oturumlarınızı kapatır."
   },
   "certs": {
     "title": "İstemci sertifikaları",
@@ -677,8 +685,8 @@
     "tlsFiles": "Burada sonlandırılır (sertifika dosyaları)"
   },
   "server": {
-    "title": "Sunucu",
-    "sub": "Tüm siteler için ayarlar; hemen uygulanır. Dinleyiciler (onlar da hemen uygulanır), iş parçacıkları ve sertifikalar aşağıdaki dosyada değiştirilir.",
+    "title": "Sunucu ayarları",
+    "sub": "Her site için geçerli ayarlar; kaydedildiği anda uygulanır.",
     "saved": "Kaydedildi ve uygulandı.",
     "unchanged": "Değişen bir şey yok.",
     "contactHint": "Engellenen bir tarayıcının gördüğü sayfada, olay kimliğinin yanında gösterilir. Bir sitenin kendisine ait olabilir.",
@@ -702,7 +710,16 @@
     "handshakeTimeout": "TLS el sıkışma süresi (saniye)",
     "handshakeTimeoutHint": "Bu süre içinde TLS el sıkışmasını bitirmeyen istemcinin bağlantısı kesilir. Belirtilmezse 10; 0: sınır yok.",
     "headerTimeout": "İstek başlığı süresi (saniye)",
-    "headerTimeoutHint": "Bu süre içinde tam bir istek başlığı göndermeyen yeni bağlantı kapatılır (yavaş istek saldırıları). Belirtilmezse 30; 0: sınır yok."
+    "headerTimeoutHint": "Bu süre içinde tam bir istek başlığı göndermeyen yeni bağlantı kapatılır (yavaş istek saldırıları). Belirtilmezse 30; 0: sınır yok.",
+    "inFile": "Dinleyiciler, iş parçacıkları ve sertifikalar yapılandırma dosyasındadır.",
+    "groupVisitors": "Ziyaretçiler",
+    "groupVisitorsSub": "İstemcilere ve yük dengeleyicilere ne söylendiği.",
+    "groupInFront": "koru'nun önündekiler",
+    "groupInFrontSub": "İstemcinin adresi hakkında söyledikleri kabul edilen vekil sunucular ve yük dengeleyiciler.",
+    "groupLogs": "Kayıtlar ve ülkeler",
+    "groupLogsSub": "Olayların ve isteklerin nereye yazıldığı, ülkelerin nereden geldiği.",
+    "groupLimits": "Bağlantılar",
+    "groupLimitsSub": "koru'nun kaç bağlantıyı açık tuttuğu ve yavaş bir istemcinin ne kadar süre alabileceği."
   },
   "onDemand": {
     "title": "İstek üzerine sertifikalar",

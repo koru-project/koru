@@ -181,3 +181,32 @@ export function Empty({ children }: { children: ReactNode }) {
 export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
+
+/** A section of a settings page: a heading, what it is for, its action, then its rows. */
+export function SettingsSection({ title, description, actions, children, id }: { title: string; description?: ReactNode; actions?: ReactNode; children: ReactNode; id?: string }) {
+  return (
+    <section className="settings-section" aria-labelledby={id}>
+      <div className="settings-head">
+        <div>
+          <h2 id={id}>{title}</h2>
+          {description && <p>{description}</p>}
+        </div>
+        {actions && <div className="row">{actions}</div>}
+      </div>
+      <div className="settings-card">{children}</div>
+    </section>
+  )
+}
+
+/** One setting: its name and what it does on the left, its control on the right. */
+export function SettingRow({ label, hint, htmlFor, children }: { label: string; hint?: ReactNode; htmlFor?: string; children: ReactNode }) {
+  return (
+    <div className="setting-row">
+      <div className="setting-label">
+        {htmlFor ? <label htmlFor={htmlFor}>{label}</label> : <span className="label">{label}</span>}
+        {hint && <p>{hint}</p>}
+      </div>
+      <div className="control">{children}</div>
+    </div>
+  )
+}

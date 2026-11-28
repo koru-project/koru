@@ -81,10 +81,10 @@ and Turkish. `pnpm build` (in `ui/`)
 writes `ui/dist`, which `koru-admin`'s build script embeds into the binary;
 without it the API still works and `/` says how to build the interface.
 
-Other projects were studied while koru was written. GPL/AGPL ones
-(SafeLine, BlazeHTTP, BunkerWeb) were read for ideas and run as external
-tools only; no code or samples are copied in. libinjection (BSD-3) and CRS/Coraza/Pingora (Apache-2.0) may be ported or
-converted with attribution.
+Other projects were studied while koru was written. SafeLine, BlazeHTTP
+and BunkerWeb were read for ideas and run as external tools only; no code
+or samples are copied in. libinjection (BSD-3) and CRS/Coraza/Pingora
+(Apache-2.0) may be ported or converted with attribution.
 
 ## Request flow
 
@@ -1780,13 +1780,18 @@ Asked for and not built yet, with how each would be done.
 
 ## Licence
 
-Apache-2.0 (decided 2026-11-25), as Pingora and Caddy: permissive, so
-companies can run and build on it, with a patent grant that MIT and BSD
-lack. Code ported from others keeps its licence and notice (`NOTICE`):
-libinjection (BSD-3-Clause) in the SQLi and XSS detectors, CRS word lists
-(Apache-2.0). GPL and AGPL sources are not copied in (see Workspace).
-Dependencies are all permissive; the container images carry `LICENSE`
-and `NOTICE` in `/usr/share/doc/koru/`.
+AGPL-3.0-only (decided 2026-11-28; Apache-2.0 before the code was
+published). Anyone may run, change and share koru, and whoever offers a
+changed koru to others over a network must offer its source too, so
+improvements made in hosted versions come back. Contributions are under
+the same licence, with DCO sign-off and no CLA. Code ported from others
+keeps its licence and notice (`NOTICE`): libinjection (BSD-3-Clause) in
+the SQLi and XSS detectors, CRS word lists (Apache-2.0); anything ported
+must be compatible with AGPL-3.0-only. Dependencies are all permissive;
+the container images carry `LICENSE`, `NOTICE` and `TRADEMARK.md` in
+`/usr/share/doc/koru/`. The name is covered separately by `TRADEMARK.md`
+(based on the Model Trademark Guidelines): forks that change
+more than packaging must rebrand.
 
 ## Decided against
 

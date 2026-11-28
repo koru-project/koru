@@ -1,8 +1,12 @@
 koru
-Copyright 2026 The koru authors
+Copyright (c) 2026 Alperen Albayrak
 
-This product is licensed under the Apache License, Version 2.0 (see
-LICENSE). It includes the following third-party work.
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Affero General Public License, version 3 only,
+as published by the Free Software Foundation (see LICENSE). It is
+distributed WITHOUT ANY WARRANTY; see the licence for details.
+
+It includes the following third-party work, under its own licence.
 
 ------------------------------------------------------------------------
 libinjection
@@ -102,5 +106,6 @@ Dependencies
 
 koru is built on Pingora (Apache License 2.0, Cloudflare) and other Rust
 crates and npm packages, each under its own licence, all of them
-permissive (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0 and similar).
+permissive (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0 and similar)
+and compatible with the AGPL v3.
 `cargo metadata` and `pnpm licenses list` (in ui/) list them.

@@ -78,9 +78,11 @@ The rules that are not obvious from reading the code:
 
 ## Licensing of contributions
 
-koru is under the Apache License 2.0, and contributions are accepted
-under the same licence (section 5 of the licence: what you submit for
-inclusion is under its terms, without further conditions).
+koru is under the GNU Affero General Public License, version 3 only
+(AGPL-3.0-only), and contributions are accepted under the same licence:
+what you submit for inclusion is licensed under its terms, without
+further conditions. There is no CLA; you keep the copyright of your work.
+The koru name is covered separately by [TRADEMARK.md](TRADEMARK.md).
 
 Sign your commits off (`git commit -s`), which adds a `Signed-off-by`
 line and certifies the [Developer Certificate of Origin](https://developercertificate.org/):
@@ -88,13 +90,13 @@ that you wrote the change or have the right to submit it.
 
 Code from elsewhere:
 
-- **No GPL, AGPL or LGPL code**, and nothing derived from it, including
-  rules, signatures and test samples. Reading such projects for ideas is
-  fine; copying from them is not.
-- Code under a permissive licence (MIT, BSD, Apache-2.0, ISC) may be
-  ported with attribution: say where it is from in the pull request, keep
-  its notice, and add it to `NOTICE`.
-- New dependencies must be under a permissive licence too.
+- Only code whose licence is compatible with AGPL-3.0-only, and only
+  with attribution: say where it is from in the pull request, keep its
+  notice, and add it to `NOTICE`. Permissive licences (MIT, BSD,
+  Apache-2.0, ISC) are fine. Code under "GPL-2.0-only" or under a
+  non-commercial or source-available licence is not.
+- New dependencies should be under a permissive licence, so that koru's
+  parts stay usable on their own.
 
 ## Pull requests
 

@@ -547,10 +547,19 @@ a balancing policy, a detector.
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to send a change, and
 [SECURITY.md](SECURITY.md) how to report a vulnerability privately.
 
-## Licence
+## Licence and brand
 
-koru is licensed under the [Apache License 2.0](LICENSE). Its SQL
-injection and cross-site scripting detectors are ports of libinjection
+**AGPL-3.0-only**, Copyright (c) 2026 Alperen Albayrak. See
+[LICENSE](LICENSE). If you run a modified koru for others over a network,
+the licence asks you to offer them its source.
+
+The **koru name and brand** are not granted by the AGPL. See
+[TRADEMARK.md](TRADEMARK.md) for what is fine without asking (articles,
+"works with koru", packaging, screenshots) and what needs permission
+(selling services or merchandise under the name, distributing forks under
+it).
+
+Its SQL injection and cross-site scripting detectors are ports of libinjection
 (BSD 3-Clause), some word lists come from the OWASP Core Rule Set
 (Apache 2.0), and its TLS fingerprints follow FoxIO's JA4 (BSD 3-Clause);
 [`NOTICE`](NOTICE) has their notices.

@@ -85,7 +85,9 @@
   },
   "chart": {
     "keys": "Her çubuğu okumak için ok tuşlarını kullanın.",
-    "table": "Tablo olarak göster",
+    "view": "Görünüm",
+    "chart": "Grafik",
+    "tableShort": "Tablo",
     "time": "Zaman",
     "nothing": "Bu aralıkta kayıt yok."
   },

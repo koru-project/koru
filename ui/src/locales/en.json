@@ -85,7 +85,9 @@
   },
   "chart": {
     "keys": "Use the arrow keys to read each bar.",
-    "table": "Show as a table",
+    "view": "Show as",
+    "chart": "Chart",
+    "tableShort": "Table",
     "time": "Time",
     "nothing": "Nothing in this period."
   },

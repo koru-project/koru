@@ -38,6 +38,7 @@ function bar(x: number, y: number, w: number, h: number, r: number): string {
 export function StackedBars({ data, series, label, formatX, tickEvery }: { data: Point[]; series: Series[]; label: string; formatX: (at: number) => string; tickEvery: number }) {
   const { t } = useTranslation()
   const [active, setActive] = useState<number | null>(null)
+  const [view, setView] = useState<'chart' | 'table'>('chart')
   const ref = useRef<SVGSVGElement>(null)
   const totals = useMemo(() => data.map((d) => d.values.reduce((a, b) => a + b, 0)), [data])
   const max = niceMax(Math.max(0, ...totals))
@@ -71,16 +72,30 @@ export function StackedBars({ data, series, label, formatX, tickEvery }: { data:
 
   return (
     <div className="chart">
-      {series.length > 1 && (
-        <div className="legend" aria-hidden>
-          {series.map((s) => (
-            <span key={s.key}>
-              <i style={{ background: s.color }} />
-              {s.label}
-            </span>
-          ))}
+      <div className="chart-bar">
+        {series.length > 1 ? (
+          <div className="legend" aria-hidden>
+            {series.map((s) => (
+              <span key={s.key}>
+                <i style={{ background: s.color }} />
+                {s.label}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <span />
+        )}
+        <div className="segmented" role="group" aria-label={t('chart.view')}>
+          <button type="button" aria-pressed={view === 'chart'} onClick={() => setView('chart')}>
+            {t('chart.chart')}
+          </button>
+          <button type="button" aria-pressed={view === 'table'} onClick={() => setView('table')}>
+            {t('chart.tableShort')}
+          </button>
         </div>
-      )}
+      </div>
+      {view === 'chart' ? (
+      <div className="chart-body">
       <svg
         ref={ref}
         viewBox={`0 0 ${W} ${H}`}
@@ -143,9 +158,9 @@ export function StackedBars({ data, series, label, formatX, tickEvery }: { data:
           ))}
         </div>
       )}
-      <details className="table-view">
-        <summary>{t('chart.table')}</summary>
-        <div className="table-wrap">
+      </div>
+      ) : (
+        <div className="chart-body table-wrap chart-table" tabIndex={0} role="region" aria-label={label}>
           <table>
             <thead>
               <tr>
@@ -160,6 +175,7 @@ export function StackedBars({ data, series, label, formatX, tickEvery }: { data:
             <tbody>
               {data
                 .filter((_, i) => totals[i] > 0)
+                .reverse()
                 .map((d) => (
                   <tr key={d.at}>
                     <td>{formatX(d.at)}</td>
@@ -174,7 +190,7 @@ export function StackedBars({ data, series, label, formatX, tickEvery }: { data:
           </table>
           {totals.every((v) => v === 0) && <p className="muted small">{t('chart.nothing')}</p>}
         </div>
-      </details>
+      )}
     </div>
   )
 }

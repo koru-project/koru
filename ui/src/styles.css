@@ -451,9 +451,10 @@ html {
 }
 
 .content {
-  padding: 28px 32px 48px;
-  max-width: 1320px;
+  /* Fills whatever width the screen gives; the gutters grow with it. */
+  padding: clamp(1rem, 1.6vw, 3rem) clamp(1rem, 2.2vw, 4.5rem) clamp(2rem, 3vw, 5rem);
   width: 100%;
+  min-width: 0;
 }
 
 .page-head {
@@ -519,9 +520,6 @@ dialog.sheet::backdrop {
   }
   .topbar {
     padding: 0 12px;
-  }
-  .content {
-    padding: 20px 16px 40px;
   }
   .page-head h1 {
     font-size: 1.35rem;
@@ -1182,11 +1180,36 @@ dialog .actions {
   display: inline-block;
 }
 
-details.table-view summary {
-  cursor: pointer;
-  color: var(--muted-foreground);
-  font-size: 0.85rem;
-  margin-top: 8px;
+/* The legend and the chart/table switch share one row. */
+.chart-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+}
+
+.chart-bar .legend {
+  margin: 0;
+}
+
+/* The chart and its table take the same room: the table scrolls inside
+   it instead of pushing the page down. */
+.chart-body {
+  position: relative;
+  aspect-ratio: 720 / 200;
+}
+
+.chart-table {
+  overflow: auto;
+}
+
+.chart-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  z-index: 1;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1405,7 +1428,8 @@ td svg {
    heading (and its action at the right), then a card of rows: what the
    setting is and does on the left, its control on the right. */
 .settings {
-  max-width: 920px;
+  /* A readable column on a laptop that widens on big screens. */
+  max-width: max(58rem, 62%);
 }
 
 .settings-section + .settings-section {

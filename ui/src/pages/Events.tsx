@@ -159,7 +159,7 @@ export default function Events() {
             <Empty>{anyFilter ? t('events.noneFiltered') : t('events.none')}</Empty>
           ) : (
             <div className="table-wrap">
-              <table>
+              <table className="log">
                 <thead>
                   <tr>
                     <th>{t('events.time')}</th>

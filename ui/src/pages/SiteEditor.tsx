@@ -268,7 +268,7 @@ export default function SiteEditor() {
   }
 
   return (
-    <>
+    <div className="settings">
       <div className="page-head">
         <div>
           <p>
@@ -1172,6 +1172,6 @@ export default function SiteEditor() {
           </button>
         </div>
       </Dialog>
-    </>
+    </div>
   )
 }

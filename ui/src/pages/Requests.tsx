@@ -161,7 +161,7 @@ export default function Requests() {
           <Empty>{anyFilter ? t('requests.noneFiltered') : t('requests.none')}</Empty>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="log">
               <thead>
                 <tr>
                   <th>{t('events.time')}</th>

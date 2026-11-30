@@ -870,6 +870,34 @@ th.num {
   font-variant-numeric: tabular-nums;
 }
 
+/* Logs on a phone: each row a small block, the request across the
+   whole width (time and outcome above it, the rest below), instead of
+   columns too narrow to read. */
+@media (max-width: 720px) {
+  table.log thead {
+    display: none;
+  }
+  table.log tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.75rem;
+    padding: 0.75rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+  table.log td {
+    padding: 0;
+    border: 0;
+  }
+  table.log td.target {
+    flex-basis: 100%;
+    max-width: none;
+  }
+  table.log td.num {
+    text-align: left;
+  }
+}
+
 tr.clickable {
   cursor: pointer;
 }
@@ -883,7 +911,7 @@ tr.selected {
   font-family: var(--font-mono);
   font-size: 0.84rem;
   word-break: break-all;
-  max-width: 520px;
+  max-width: 60ch;
 }
 
 .toplist {
@@ -1049,7 +1077,7 @@ dialog {
   background: var(--surface);
   color: var(--foreground);
   padding: 20px;
-  width: min(560px, calc(100vw - 32px));
+  width: min(calc(100vw - 2rem), clamp(35rem, 30vw, 56rem));
   box-shadow: var(--shadow);
 }
 
@@ -1392,7 +1420,8 @@ dialog .actions {
   top: 0;
   right: 0;
   bottom: 0;
-  width: min(560px, 100vw);
+  /* A third of the screen, within readable bounds; the whole width on a phone. */
+  width: min(100vw, clamp(35rem, 34vw, 72rem));
   background: var(--surface);
   border-left: 1px solid var(--border);
   box-shadow: -12px 0 32px rgb(0 0 0 / 0.14);

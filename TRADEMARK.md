@@ -119,12 +119,6 @@ longer articles), the conventional format is:
 The trademark symbol (™) may be used; the registered symbol (®) may
 **not**. koru has no registered trademark at the time of this policy.
 
-## Contact
-
-For all brand-related requests (permission, clarification, takedown, or
-anything else this policy doesn't cover), open an issue on the koru
-repository with `[brand]` in its title.
-
 ## Updates and versioning
 
 This policy may evolve. The version of this file at the time of your use

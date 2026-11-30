@@ -139,6 +139,8 @@ check "the long TCP connection finished"    "echo:before echo:after" "$(cat "$wo
 for _ in $(seq 100); do [ "$(alive $a)" = gone ] && break; sleep 0.2; done
 check "the first koru exited when done"     "gone" "$(alive $a)"
 check "… by itself, not by the timeout"     "0" "$(grep -c 'still open after' "$work/a.log")"
+# The old koru must not take the new one's upgrade socket with it.
+check "the second koru's upgrade socket stays" "yes" "$([ -S "$work/run/upgrade.sock" ] && echo yes || echo no)"
 
 # Once more: the second koru is taken over from in its turn.
 "$koru" run -c "$work/koru.toml" --upgrade > "$work/c.log" 2>&1 & c=$!

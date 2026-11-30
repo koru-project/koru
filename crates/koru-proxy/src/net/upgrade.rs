@@ -231,10 +231,11 @@ impl Upgrades {
                 Err(e) => log::warn!("upgrade: {e}; carrying on as before"),
             }
         }
-        // The next koru is serving. Let go of everything that accepts, then
-        // of the socket, so that it can listen there in its turn.
+        // The next koru is serving. The socket's path was freed before it
+        // was told "bye" (in `hand_over`), and it may be listening there
+        // already: removing the path again here would remove its socket,
+        // and the upgrade after next would find nothing to take over from.
         drop(listener);
-        let _ = std::fs::remove_file(&self.path);
         let deadline = Instant::now() + self.drain;
         log::info!("upgrade: the new koru has taken over; finishing {} open connections (up to {}s)", self.connections.load(Ordering::Relaxed), self.drain.as_secs());
         while self.connections.load(Ordering::Relaxed) > 0 && Instant::now() < deadline {

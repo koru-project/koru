@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Builds both container images and runs the compose examples in
 # deploy/compose against them (from a copy, so the examples stay clean).
+# With KORU_PREBUILT=1 the images are made from the release binaries in
+# dist/ (scripts/release-build.sh) with deploy/release.Dockerfile, as the
+# release workflow does, instead of from source.
 #
 # Needs: docker with compose and buildx, curl, python3.
 set -uo pipefail
@@ -21,8 +24,10 @@ check() {
 }
 status() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@"; }
 
-docker build -q --target lite -t "koru:$version-lite" "$root" > /dev/null || { echo "FAIL  lite image did not build"; exit 1; }
-docker build -q --target full -t "koru:$version" "$root" > /dev/null || { echo "FAIL  full image did not build"; exit 1; }
+from=()
+[ "${KORU_PREBUILT:-}" = 1 ] && from=(-f "$root/deploy/release.Dockerfile")
+docker build -q "${from[@]}" --target lite -t "koru:$version-lite" "$root" > /dev/null || { echo "FAIL  lite image did not build"; exit 1; }
+docker build -q "${from[@]}" --target full -t "koru:$version" "$root" > /dev/null || { echo "FAIL  full image did not build"; exit 1; }
 echo "images: lite $(docker image inspect -f '{{.Size}}' "koru:$version-lite" | awk '{printf "%.1f MB", $1/1e6}'), full $(docker image inspect -f '{{.Size}}' "koru:$version" | awk '{printf "%.1f MB", $1/1e6}')"
 
 check "lite: says it is lite"           "lite" "$(docker run --rm "koru:$version-lite" --version)"

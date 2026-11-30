@@ -124,6 +124,30 @@ is on tabs.
 
 ## Quick start
 
+### From a release
+
+Each [release](https://github.com/koru-project/koru/releases) has Linux
+binaries for x86_64 and aarch64 (glibc 2.28 or newer: Debian 10, Ubuntu
+20.04, RHEL 8 and later), checked by `SHA256SUMS`. `koru-…` has the admin
+interface; `koru-lite-…` is the proxy alone.
+
+```sh
+v=0.1.0
+curl -LO https://github.com/koru-project/koru/releases/download/v$v/koru-$v-x86_64-linux.tar.gz
+curl -LO https://github.com/koru-project/koru/releases/download/v$v/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+tar xzf koru-$v-x86_64-linux.tar.gz && cd koru-$v-x86_64-linux
+cp koru.example.toml koru.toml      # then edit it
+./koru check -c koru.toml && ./koru run -c koru.toml
+```
+
+The archive has a systemd unit, `koru.service`, too. Container images for
+linux/amd64 and linux/arm64 are `ghcr.io/koru-project/koru:<version>` and
+`ghcr.io/koru-project/koru:<version>-lite` (`latest` and `lite` for the
+newest release).
+
+### From source
+
 You need Rust 1.89 or newer, and Node with corepack for the admin
 interface.
 
@@ -528,6 +552,12 @@ scripts/mtls-test.sh scripts/ca-test.sh          # client certificates
 scripts/acme-test.sh scripts/acme-dns-test.sh    # certificates (need Docker, for Pebble)
 scripts/ondemand-test.sh         # on-demand TLS (needs Docker, for Pebble)
 ```
+
+Releases: set the version in `Cargo.toml`, commit, and push a tag
+`v<version>`. The release workflow builds the binaries
+(`scripts/release-build.sh`), tests them and the images made from them
+(`KORU_PREBUILT=1 scripts/docker-test.sh`), pushes the images to ghcr.io
+and opens a draft release to read and publish.
 
 The workspace:
 

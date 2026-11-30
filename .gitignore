@@ -2,3 +2,4 @@
 *.log
 /koru.toml
 *.tsbuildinfo
+/dist/

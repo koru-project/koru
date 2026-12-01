@@ -191,7 +191,7 @@ configuration stays in force.
 ```sh
 cd deploy/compose/full
 # edit koru/koru.toml: your upstreams, mode = "detect"
-docker compose up -d --build
+docker compose up -d       # pulls the image; --build builds it from source
 docker compose run --rm koru admin user add admin -c /etc/koru/koru.toml
 ```
 
@@ -553,7 +553,8 @@ scripts/acme-test.sh scripts/acme-dns-test.sh    # certificates (need Docker, fo
 scripts/ondemand-test.sh         # on-demand TLS (needs Docker, for Pebble)
 ```
 
-Releases: set the version in `Cargo.toml`, commit, and push a tag
+Releases: set the version in `Cargo.toml` and in the images of
+`deploy/compose/*/compose.yaml`, commit, and push a tag
 `v<version>`. The release workflow builds the binaries
 (`scripts/release-build.sh`), tests them and the images made from them
 (`KORU_PREBUILT=1 scripts/docker-test.sh`), pushes the images to ghcr.io

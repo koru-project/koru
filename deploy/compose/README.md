@@ -1,11 +1,15 @@
 # Running koru with Docker Compose
 
-Two images are built from the repository's `Dockerfile`:
+Two images, published on ghcr.io for linux/amd64 and linux/arm64 with each
+release, or built from the repository's `Dockerfile`:
 
 | Image | Contents |
 |---|---|
-| `koru:<version>` (`--target full`) | proxy, admin API and web interface |
-| `koru:<version>-lite` (`--target lite`) | proxy only; an `[admin]` section is refused |
+| `ghcr.io/koru-project/koru:<version>` (`--target full`) | proxy, admin API and web interface |
+| `ghcr.io/koru-project/koru:<version>-lite` (`--target lite`) | proxy only; an `[admin]` section is refused |
+
+`docker compose up -d` pulls the published image; `docker compose up -d
+--build` builds it from the checkout instead.
 
 Both are distroless, run unprivileged, read `/etc/koru/koru.toml` and keep
 state in `/var/lib/koru`. Inside the container koru listens on 8080 (HTTP),

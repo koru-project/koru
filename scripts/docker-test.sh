@@ -11,6 +11,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 fail=0
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
+# The names the compose examples use, so that they run these builds.
+image=ghcr.io/koru-project/koru
 cleanup() {
     for p in lite full; do
         [ -d "$work/$p" ] && (cd "$work/$p" && docker compose -p "koru-test-$p" down -v --remove-orphans >/dev/null 2>&1)
@@ -26,15 +28,15 @@ status() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@"; }
 
 from=()
 [ "${KORU_PREBUILT:-}" = 1 ] && from=(-f "$root/deploy/release.Dockerfile")
-docker build -q "${from[@]}" --target lite -t "koru:$version-lite" "$root" > /dev/null || { echo "FAIL  lite image did not build"; exit 1; }
-docker build -q "${from[@]}" --target full -t "koru:$version" "$root" > /dev/null || { echo "FAIL  full image did not build"; exit 1; }
-echo "images: lite $(docker image inspect -f '{{.Size}}' "koru:$version-lite" | awk '{printf "%.1f MB", $1/1e6}'), full $(docker image inspect -f '{{.Size}}' "koru:$version" | awk '{printf "%.1f MB", $1/1e6}')"
+docker build -q "${from[@]}" --target lite -t "$image:$version-lite" "$root" > /dev/null || { echo "FAIL  lite image did not build"; exit 1; }
+docker build -q "${from[@]}" --target full -t "$image:$version" "$root" > /dev/null || { echo "FAIL  full image did not build"; exit 1; }
+echo "images: lite $(docker image inspect -f '{{.Size}}' "$image:$version-lite" | awk '{printf "%.1f MB", $1/1e6}'), full $(docker image inspect -f '{{.Size}}' "$image:$version" | awk '{printf "%.1f MB", $1/1e6}')"
 
-check "lite: says it is lite"           "lite" "$(docker run --rm "koru:$version-lite" --version)"
+check "lite: says it is lite"           "lite" "$(docker run --rm "$image:$version-lite" --version)"
 check "lite: refuses [admin]"           "lite build without the admin interface" \
-    "$(docker run --rm -v "$root/deploy/compose/full/koru:/etc/koru:ro" "koru:$version-lite" check -c /etc/koru/koru.toml 2>&1)"
-check "full: has the admin command"     "user" "$(docker run --rm "koru:$version" admin --help 2>&1)"
-check "runs unprivileged"               "65532:65532" "$(docker image inspect -f '{{.Config.User}}' "koru:$version")"
+    "$(docker run --rm -v "$root/deploy/compose/full/koru:/etc/koru:ro" "$image:$version-lite" check -c /etc/koru/koru.toml 2>&1)"
+check "full: has the admin command"     "user" "$(docker run --rm "$image:$version" admin --help 2>&1)"
+check "runs unprivileged"               "65532:65532" "$(docker image inspect -f '{{.Config.User}}' "$image:$version")"
 
 cp -r "$root/deploy/compose/lite" "$root/deploy/compose/full" "$work/"
 export KORU_UID KORU_GID

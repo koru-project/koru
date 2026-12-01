@@ -38,6 +38,13 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"
             exit 1
           fi
+          # The compose examples pull the image of this release.
+          for f in deploy/compose/*/compose.yaml; do
+            if ! grep -q "image: ghcr.io/koru-project/koru:$version" "$f"; then
+              echo "::error::$f does not use ghcr.io/koru-project/koru:$version"
+              exit 1
+            fi
+          done
       - uses: actions/setup-node@v4
         with:
           node-version: 22

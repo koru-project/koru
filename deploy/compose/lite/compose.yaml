@@ -1,5 +1,6 @@
 # koru lite (proxy only) in front of an application.
-#   docker compose up -d --build
+#   docker compose up -d            (the published image, from ghcr.io)
+#   docker compose up -d --build    (or built from this checkout instead)
 # The configuration folder is mounted read-only; edit koru/koru.toml and run
 #   docker compose kill -s HUP koru
 # to apply it without dropping connections. Mount the folder, not the file:
@@ -7,7 +8,8 @@
 # the old one.
 services:
   koru:
-    image: koru:0.1.0-lite
+    image: ghcr.io/koru-project/koru:0.1.0-lite
+    pull_policy: missing
     build: { context: ../../.., target: lite }
     restart: unless-stopped
     ports:

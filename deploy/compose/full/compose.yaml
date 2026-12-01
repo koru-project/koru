@@ -1,5 +1,6 @@
 # koru with the admin interface, in front of an application.
-#   docker compose up -d --build
+#   docker compose up -d            (the published image, from ghcr.io)
+#   docker compose up -d --build    (or built from this checkout instead)
 #   docker compose run --rm koru admin user add admin -c /etc/koru/koru.toml
 # then open https://localhost:9443 (self-signed certificate; its fingerprint
 # is in `docker compose logs koru`).
@@ -10,7 +11,8 @@
 # cannot take.
 services:
   koru:
-    image: koru:0.1.0
+    image: ghcr.io/koru-project/koru:0.1.0
+    pull_policy: missing
     build: { context: ../../.., target: full }
     restart: unless-stopped
     user: "${KORU_UID:-1000}:${KORU_GID:-1000}"
